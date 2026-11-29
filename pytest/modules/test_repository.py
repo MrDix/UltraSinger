@@ -1233,6 +1233,43 @@ class TestSyncPlugins:
         assert rp._own_copies == []
         assert sorted(p.name for p in root.iterdir()) == ["plugins", "plugins.json", other.name]
 
+    def test_a_copy_that_cannot_be_removed_keeps_its_lock_file_for_a_later_run(
+            self, repo, tmp_path, monkeypatch):
+        import os
+        import time
+
+        # (a plugin keeps a file of its own open until the program ends: the folder cannot be removed)
+        repo.files = dict(self.FILES)
+        root = tmp_path / "owner__repo"
+        own = rp.sync_plugins("owner/repo", cache=tmp_path)
+        lock = rp._lock_of(own)
+        with monkeypatch.context() as patched:
+            patched.setattr(repository.shutil, "rmtree", lambda folder, ignore_errors=False: None)
+            rp._remove_own_copies()
+        # the lock is given back, and its file is left with the folder
+        assert own.is_dir() and lock.exists() and repository.lock_state(lock) is False
+        # a later run that holds the lock of the cache removes both, once they are old
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert own.is_dir()  # (not yet: it may be in the making)
+        old = time.time() - repository.LEFTOVER_AGE_S - 60
+        for path in (own, lock):
+            os.utime(path, (old, old))
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert not own.exists() and not lock.exists()
+        rp._remove_own_copies()
+        assert sorted(p.name for p in root.iterdir()) == ["plugins", "plugins.json"]
+
+    def test_a_copy_in_the_making_that_cannot_be_removed_keeps_its_lock_file(self, repo, tmp_path, monkeypatch):
+        repo.files = dict(self.FILES)
+        cached = synced(tmp_path)
+        rp._remove_own_copies()
+        (cached / "first.lyrics.py").write_bytes(b"import os  # changed on this computer")
+        repo.fail = urllib.error.URLError("no network")
+        monkeypatch.setattr(repository.shutil, "rmtree", lambda folder, ignore_errors=False: None)
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        left, = [p for p in (tmp_path / "owner__repo").glob("plugins.run.*") if p.is_dir()]
+        assert rp._lock_of(left).exists() and repository.lock_state(rp._lock_of(left)) is False
+
     def test_the_copies_are_removed_when_the_program_ends(self, tmp_path):
         import subprocess
         import sys

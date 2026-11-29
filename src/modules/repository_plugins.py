@@ -88,8 +88,7 @@ def _remove_own_copies(copies: list[tuple[Path, int | None]] | None = None) -> N
     copies = _own_copies if copies is None else copies
     while copies:
         folder, held = copies.pop()
-        shutil.rmtree(folder, ignore_errors=True)
-        repository.drop_lock(_lock_of(folder), held)
+        repository.remove_own_folder(folder, held)
         repository.remove_empty_folder(folder.parent)
 
 
@@ -381,7 +380,9 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
     folder: the cached folder may be changed by another run while this one
     still reads its plugins. A run that could not take the lock makes its
     copy all the same, each file compared with the list it goes by, and
-    changes nothing in the cache: only the run that holds the lock does."""
+    changes nothing in the cache: only the run that holds the lock does. So
+    where files cannot be locked at all, nothing is cached: the plugins are
+    downloaded for each run."""
     token = token or os.environ.get(repository.TOKEN_ENV) or None
     name = repository.repository_of(spec)
     if name is None:
@@ -458,8 +459,7 @@ def _own_copy(owner: str, repo: str, token: str | None, root: Path, files: dict[
             if budget < 0:
                 raise ValueError(f"the plugin files have more than {MAX_PLUGIN_BYTES} bytes together")
     except BaseException:
-        shutil.rmtree(folder, ignore_errors=True)
-        repository.drop_lock(_lock_of(folder), held)
+        repository.remove_own_folder(folder, held)
         raise
     _own_copies.append((folder, held))
     return folder

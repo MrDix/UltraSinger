@@ -501,6 +501,22 @@ def drop_lock(lock_file: Path, fd: int | None) -> None:
     _remove(lock_file)
 
 
+def remove_own_folder(folder: Path, held: int | None) -> None:
+    """Remove a folder that is a run's own and give its lock back (``held``,
+    see ``hold_lock`` and ``lock_of``). The lock file is only removed with
+    the folder: when the folder cannot be removed (a file in it is still
+    open), the lock is given back and its file left, so that a later run
+    that holds the lock of the cache can tell that the folder is no longer
+    in use, and remove it (see ``remove_abandoned``)."""
+    shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        if held is not None:
+            _os_unlock(held)
+            _close(held)
+        return
+    drop_lock(lock_of(folder), held)
+
+
 def lock_is_held(lock_file: Path) -> bool:
     """Whether a run holds the lock ``lock_file`` right now (this one, through
     another open file, or another one)."""
@@ -704,6 +720,8 @@ def fetch_file(spec: str, default_file: str, what: str, check: Callable[[Path], 
     it uses the cached copy when that is the file of the repository, and
     otherwise downloads the file for itself, checked like any download, into
     a folder of its own that is removed when the run ends (see ``_fetch_own``).
+    So where files cannot be locked at all (no run can hold the lock there),
+    nothing is cached: the file is downloaded for each run.
 
     ``kind`` keeps the cached files of one kind apart from those of another
     (each kind has a ``check`` of its own); without it, the entries are the
@@ -782,8 +800,7 @@ def _remove_own_downloads(downloads: list[tuple[Path, int | None]] | None = None
     downloads = _own_downloads if downloads is None else downloads
     while downloads:
         folder, held = downloads.pop()
-        shutil.rmtree(folder, ignore_errors=True)
-        drop_lock(lock_of(folder), held)
+        remove_own_folder(folder, held)
         remove_empty_folder(folder.parent)
         remove_empty_folder(folder.parent.parent)
 
@@ -836,8 +853,7 @@ def _own_download(url: str, token: str | None, target: Path, sha: str, size: int
         own = folder / target.name
         download(url, token, own, sha, size, check=check)
     except BaseException:
-        shutil.rmtree(folder, ignore_errors=True)
-        drop_lock(lock_of(folder), held)
+        remove_own_folder(folder, held)
         raise
     _own_downloads.append((folder, held))
     return own

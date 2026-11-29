@@ -144,6 +144,10 @@ plugins/my_source/words.json     a file a plugin ships for itself
   cached folder (next to it, removed when the conversion ends), so a second
   conversion that updates the cache at the same time does not change the files
   under it.
+* Only one conversion at a time changes the cached models and plugins; it holds
+  a lock of the operating system for that. On a system where files cannot be
+  locked, nothing is cached: models and plugins are downloaded for each
+  conversion.
 
 **Plugins are programs that run on your computer with your rights, and everyone
 who can write to the repository can change them.** Only switch the plugins on

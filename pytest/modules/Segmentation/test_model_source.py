@@ -922,6 +922,47 @@ class TestFetchUnderTheLock:
         assert not own.parent.exists() and not repository.lock_of(own.parent).exists()
         assert cached_files(path) == before
 
+    def test_a_download_of_the_run_that_cannot_be_removed_keeps_its_lock_file_for_a_later_run(
+            self, github, tmp_path, monkeypatch):
+        import os
+        import time
+        from modules import repository
+
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        github.content = b"MODEL-2"
+        with monkeypatch.context() as patched:
+            patched.setattr(repository, "_acquire_lock", lambda lock_file: None)
+            own = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+            # (the model file is still open when the program ends: the folder cannot be removed)
+            patched.setattr(repository.shutil, "rmtree", lambda folder, ignore_errors=False: None)
+            repository._remove_own_downloads()
+        lock = repository.lock_of(own.parent)
+        assert own.exists() and lock.exists() and repository.lock_state(lock) is False
+        # a later run that holds the lock of the cache removes both, once they are old
+        ms.fetch_model("owner/repo", cache=tmp_path)
+        assert own.exists()
+        old = time.time() - repository.LEFTOVER_AGE_S - 60
+        for file in (own.parent, lock):
+            os.utime(file, (old, old))
+        ms.fetch_model("owner/repo", cache=tmp_path)
+        assert not own.parent.exists() and not lock.exists()
+        assert sorted(p.name for p in path.parent.iterdir()) == ["segmentation.pt", "segmentation.pt.sha"]
+
+    def test_a_folder_of_a_run_is_removed_with_its_lock_file(self, tmp_path, monkeypatch):
+        from modules import repository
+
+        folder = tmp_path / "run.1-abcdef012345"
+        held = repository.hold_lock(repository.lock_of(folder))
+        folder.mkdir()
+        (folder / "model.pt").write_bytes(b"MODEL")
+        repository.remove_own_folder(folder, held)
+        assert not folder.exists() and not repository.lock_of(folder).exists()
+        # where files cannot be locked (no lock is held), a folder that stays has no lock file
+        folder.mkdir()
+        monkeypatch.setattr(repository.shutil, "rmtree", lambda folder, ignore_errors=False: None)
+        repository.remove_own_folder(folder, None)
+        assert folder.is_dir() and not repository.lock_of(folder).exists()
+
     def test_without_the_lock_and_without_a_cached_copy_the_model_is_the_runs_own(
             self, github, tmp_path, monkeypatch):
         from modules import repository
