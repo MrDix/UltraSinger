@@ -57,12 +57,17 @@ def parse_repo_spec(spec: str, default_file: str) -> tuple[str, str, str]:
     if re.match(r"https?://", spec):
         path = urllib.parse.unquote(re.sub(r"^(?:blob|tree|raw)/[^/]+(?:/|$)", "", path)).strip("/")
     path = path or default_file
-    # (a backslash or a colon is a folder or a drive on Windows: the cached copy,
-    # which keeps the name of the file, would lie outside the cache folder)
-    if (any(sign in path for sign in ("\0", "\\", ":"))
-            or any(part in ("", ".", "..") for part in path.split("/"))):
+    if _names_a_local_path(path) or any(part in ("", ".", "..") for part in path.split("/")):
         raise ValueError(f"not a file path in the repository: {path!r}")
     return owner, repo, path
+
+
+def _names_a_local_path(path: str) -> bool:
+    """Whether a path of a repository has a sign that is a folder or a drive
+    on Windows (a backslash, a colon): the cached copy, which keeps the name
+    of the file, would lie outside the cache folder there. Such a path is
+    taken on no system, so that a reference means the same everywhere."""
+    return any(sign in path for sign in ("\0", "\\", ":"))
 
 
 def repository_of(spec: str | None) -> str | None:
@@ -96,8 +101,11 @@ def cache_path(cache: Path, owner: str, repo: str, path: str, kind: str = "") ->
     key = hashlib.sha256(f"{kind}:{owner}/{repo}/{path}".encode("utf-8") if kind
                          else f"{owner}/{repo}/{path}".encode("utf-8")).hexdigest()[:16]
     folder = cache / f"{owner}__{repo}" / key
-    target = folder / PurePosixPath(path).name
-    if target.name in ("", ".", "..") or target.resolve().parent != folder.resolve():
+    name = PurePosixPath(path).name
+    if name in ("", ".", "..") or _names_a_local_path(name):
+        raise ValueError(f"not a file path in the repository: {path!r}")
+    target = folder / name
+    if target.resolve().parent != folder.resolve():
         raise ValueError(f"not a file path in the repository: {path!r}")
     return target
 
@@ -188,14 +196,21 @@ def repository_reachable(owner: str, repo: str, token: str | None) -> bool:
         return False
 
 
+def is_sha(sha: str) -> bool:
+    """Whether a text is a SHA that can be checked: a SHA-1 or a SHA-256 in
+    hexadecimal digits."""
+    return len(sha) in (40, 64) and re.fullmatch(r"[0-9A-Fa-f]+", sha) is not None
+
+
 def matches_sha(file: Path, sha: str, name: str | None = None) -> bool:
     """Whether the file's content has the git blob SHA ``sha`` (the SHA the
     repository reports for it). A SHA that is neither SHA-1 nor SHA-256 cannot
     be checked and counts as matching, with a warning that names the file
-    ``name`` (default: the file's name)."""
+    ``name`` (default: the file's name). (A SHA that was noted on this
+    computer is only taken when it can be checked, see ``is_sha``.)"""
     sha = sha.lower()
     hash_type = {40: hashlib.sha1, 64: hashlib.sha256}.get(len(sha))
-    if hash_type is None or not re.fullmatch(r"[0-9a-f]+", sha):
+    if hash_type is None or not is_sha(sha):
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the repository reports no SHA-1 or SHA-256 "
               f"for {name or file.name}, so its content is not checked")
         return True
@@ -254,38 +269,43 @@ def _remove(file: Path) -> None:
         pass
 
 
-def _cached_sha(target: Path, sha_file: Path, staged: Path, what: str) -> str | None:
+def _cached_sha(target: Path, sha_file: Path, staged: Path, what: str) -> tuple[str | None, bool]:
     """The SHA of the cached copy ``target``, None when there is no copy that
     can be used: none at all, one that does not have the SHA noted next to
-    it (cut short, damaged), or one that cannot be read.
+    it (cut short, damaged), or one that cannot be read. A note that is no
+    SHA that can be checked (cut short, see ``is_sha``) notes nothing.
 
     The SHA is noted in ``sha_file``. An update notes the new SHA in
     ``staged`` before it replaces the copy, and moves it to ``sha_file``
     after (see ``fetch_file``): a copy that has the staged SHA is the one of
     an update that was broken off between the two, and is used.
+
+    Also returns whether the SHA is noted in ``sha_file``. It is not when
+    the staged note could not be moved there: the next update would write
+    over the only note of the copy, so none may be started.
     """
     told = False
     try:
         if not target.is_file():
-            return None
+            return None, True
         for noted in (sha_file, staged):
             if not noted.is_file():
                 continue
             told = True
             sha = noted.read_text(encoding="utf-8").strip()
-            if sha and matches_sha(target, sha):
+            if is_sha(sha) and matches_sha(target, sha):
                 if noted is staged:
                     try:
                         os.replace(staged, sha_file)
                     except OSError:
-                        pass  # it is found there again the next time
-                return sha
+                        return sha, False  # it is found there again the next time
+                return sha, True
     except (OSError, ValueError):  # (a note that is no text is a ValueError)
         told = True
     if told:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the cached {what} is incomplete "
               f"or damaged - downloading it again")
-    return None
+    return None, True
 
 
 def fetch_file(spec: str, default_file: str, what: str, check: Callable[[Path], None] | None = None,
@@ -314,7 +334,11 @@ def fetch_file(spec: str, default_file: str, what: str, check: Callable[[Path], 
         return None
     sha_file = target.with_name(target.name + ".sha")
     staged = target.with_name(target.name + ".sha.new")
-    cached_sha = _cached_sha(target, sha_file, staged, what)
+    cached_sha, noted = _cached_sha(target, sha_file, staged, what)
+    if cached_sha is not None and not noted:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the SHA of the cached {what} could not be "
+              f"noted in {sha_file.name} - using the cached copy without looking for a newer one")
+        return str(target)
     try:
         sha, size = remote_file(owner, repo, path, token)
         if sha != cached_sha:

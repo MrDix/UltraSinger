@@ -60,6 +60,8 @@ PLUGIN_KINDS: dict[str, PluginKind] = {
     )
 }
 
+# The folder Python writes next to the modules it loaded
+_PYTHON_CACHE = "__pycache__"
 # Files in the plugins folder that are no plugins and need no telling
 _SILENT_NAMES = ("readme", "license", "licence", "changelog", "notice")
 
@@ -160,13 +162,27 @@ def _is_cached_file(folder: Path, path: str) -> bool:
 
 
 def _remove_others(folder: Path, paths: set[str]) -> None:
-    """Remove what lies in the folder and is not one of the files ``paths``
-    (and not what Python wrote next to a plugin it loaded)."""
+    """Remove what lies in the folder and is not one of the files ``paths``.
+    What Python wrote next to a plugin it loaded (``__pycache__``) stays in
+    the folder and in the subfolders that stay; in a subfolder that goes
+    (also one a file takes the place of), it goes with it."""
     if not folder.is_dir():
         return
+    # The folders that stay: the one of the plugins and those of its files
+    staying = {""}
+    for path in paths:
+        parts = path.split("/")
+        staying.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
     for found in sorted(folder.rglob("*"), reverse=True):
         relative = found.relative_to(folder)
-        if "__pycache__" in relative.parts:
+        if _PYTHON_CACHE in relative.parts:
+            holder = "/".join(relative.parts[:relative.parts.index(_PYTHON_CACHE)])
+            if holder in staying:
+                continue
+            if found.is_dir() and not found.is_symlink():
+                found.rmdir()  # (emptied before: what lies in it comes first)
+            else:
+                found.unlink()
             continue
         if found.is_dir() and not found.is_symlink():
             if not any(found.iterdir()):
@@ -191,7 +207,9 @@ def _cached(root: Path) -> Path | None:
             return None
         for path, sha in files.items():
             target = _inside(folder, _checked_path(path))
-            if not _is_cached_file(folder, path) or not repository.matches_sha(target, str(sha)):
+            # (a SHA that cannot be checked, e.g. cut short, notes nothing)
+            if (not _is_cached_file(folder, path) or not repository.is_sha(str(sha))
+                    or not repository.matches_sha(target, str(sha))):
                 return None
         _remove_others(folder, set(files))
     except (OSError, ValueError, KeyError, TypeError):
@@ -233,6 +251,8 @@ def _mirror(owner: str, repo: str, token: str | None, root: Path, files: list[Re
         _remove_others(folder, {file.path for file in files})
         for part, target in staged:
             target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)  # (a folder that was left where the file belongs)
             os.replace(part, target)
         root.mkdir(parents=True, exist_ok=True)
         folder.mkdir(exist_ok=True)

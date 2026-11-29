@@ -55,9 +55,12 @@ loads as a pitch context model:
 uv run python src/UltraSinger.py -i "song.mp3" --segmentation_model_repo owner/models-repo --pitch_context balanced
 ```
 
+In the GUI, leave **Pitch Context Model** empty and set **Model Repository**:
+the file `pitch_context.npz` in the root of that repository is used.
+
 `--pitch_context_model_repo owner/repo/path/to/model.npz` picks another file or
-repository. In the GUI, leave **Pitch Context Model** empty and set **Model
-Repository**.
+repository. This option is for the command line only; the GUI has no field
+for it.
 
 In the GUI, steps 1 to 3 can be done in the training window (**Train...** next to
 the Segmentation Model setting): **Start Training** extracts the examples and trains
@@ -317,4 +320,4 @@ to train a new one.
 |---|---|---|---|
 | `--pitch_context off\|balanced\|strong` | Pitch Context | off | Strength of the step |
 | `--pitch_context_model <file>` | Pitch Context Model | | The trained model file (`.npz`) |
-| `--pitch_context_model_repo owner/repo[/path]` | Model Repository | `pitch_context.npz` of the repository of `--segmentation_model_repo` | The model file in a repository, used when no local file is set |
+| `--pitch_context_model_repo owner/repo[/path]` | (command line only) | `pitch_context.npz` of the repository of `--segmentation_model_repo` | Another model file in a repository, used when no local file is set. The GUI has no field for it: its Model Repository supplies the default file `pitch_context.npz` |

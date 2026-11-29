@@ -358,6 +358,50 @@ class TestSyncPlugins:
         rp.sync_plugins("owner/repo", cache=tmp_path)
         assert (folder / "__pycache__" / "first.lyrics.cpython-312.pyc").exists()
 
+    def test_a_file_in_the_place_of_a_folder_python_wrote_into(self, repo, tmp_path):
+        repo.files = {"plugins/a.lyrics.py": source(), "plugins/helpers/tools.py": b"X = 1\n",
+                      "plugins/kept/tools.py": b"Y = 2\n", "plugins/gone/deep/tools.py": b"Z = 3\n"}
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        # as after a run that loaded the plugins and their helpers
+        for holder in ("", "helpers", "kept", "gone/deep"):
+            (folder / holder / "__pycache__").mkdir()
+            (folder / holder / "__pycache__" / "tools.cpython-312.pyc").write_bytes(b"compiled")
+        repo.files = {"plugins/a.lyrics.py": source(), "plugins/helpers": b"now a file",
+                      "plugins/kept/tools.py": b"Y = 2\n"}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert (folder / "helpers").read_bytes() == b"now a file"
+        assert not (folder / "gone").exists()
+        # where the folder stays, what Python wrote stays
+        assert (folder / "__pycache__" / "tools.cpython-312.pyc").exists()
+        assert (folder / "kept" / "__pycache__" / "tools.cpython-312.pyc").exists()
+        # the copy is whole: nothing is downloaded again, and it is used without network access
+        downloads = repo.downloads()
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert repo.downloads() == downloads
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+
+    def test_a_folder_left_where_a_file_belongs(self, repo, tmp_path):
+        # (as an earlier version left it: the folder not emptied, the list of files gone)
+        repo.files = {"plugins/a.lyrics.py": source(), "plugins/helpers": b"a file"}
+        root = tmp_path / "owner__repo"
+        (root / "plugins" / "helpers" / "__pycache__").mkdir(parents=True)
+        (root / "plugins" / "helpers" / "__pycache__" / "tools.cpython-312.pyc").write_bytes(b"compiled")
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(folder) == {"a.lyrics.py": source(), "helpers": b"a file"}
+
+    @pytest.mark.parametrize("note", ["abc", "g" * 40, ""])
+    def test_offline_a_sha_note_cut_short_notes_nothing(self, repo, tmp_path, note):
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        manifest = tmp_path / "owner__repo" / "plugins.json"
+        files = json.loads(manifest.read_text(encoding="utf-8"))["files"]
+        files["first.lyrics.py"] = note
+        manifest.write_text(json.dumps({"files": files}), encoding="utf-8")
+        (folder / "first.lyrics.py").write_bytes(b"import os  # changed on this computer\n")
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+
     def test_a_folder_in_the_place_of_a_file_and_the_other_way(self, repo, tmp_path):
         repo.files = {"plugins/a.lyrics.py": source(), "plugins/b/data.txt": b"data"}
         folder = rp.sync_plugins("owner/repo", cache=tmp_path)

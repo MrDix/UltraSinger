@@ -111,7 +111,8 @@ class TestParseSpec:
         with pytest.raises(ValueError):
             ms.parse_repo_spec(spec)
 
-    # a backslash is a folder and a colon a drive on Windows: the cached copy would leave the cache
+    # a backslash is a folder and a colon a drive on Windows: the cached copy would leave the cache.
+    # Such a path is refused on every system (a reference means the same everywhere)
     OUT_OF_THE_CACHE = [
         "owner/repo/..\\..\\..\\evil.npz",
         "owner/repo/models\\evil.npz",
@@ -148,6 +149,14 @@ class TestParseSpec:
             ms.cache_path(tmp_path, "owner", "repo", f"models/{name}")
         inside = ms.cache_path(tmp_path, "owner", "repo", "models/v2.pt")
         assert inside.name == "v2.pt" and inside.is_relative_to(tmp_path)
+
+    def test_the_signs_are_refused_on_every_system(self):
+        from modules import repository
+
+        # (not left to what the file system of this computer takes for a folder or a drive)
+        assert repository._names_a_local_path("sub\\evil.npz")
+        assert repository._names_a_local_path("D:evil.npz")
+        assert not repository._names_a_local_path("models/v2 final (1).pt")
 
     @pytest.mark.parametrize("spec", ["", "noslash", "a b/c", "owner/repo/../x.pt",
                                       "owner/repo/models/..", "owner/repo/a//b.pt",
@@ -282,6 +291,65 @@ class TestFetch:
         downloads = github.downloads()
         assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
         assert github.downloads() == downloads
+
+    def test_a_recovered_copy_whose_sha_cannot_be_noted_is_kept_through_a_failed_update(
+            self, github, tmp_path, monkeypatch, capsys):
+        from modules import repository
+
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        sha_file, staged = path.with_name(path.name + ".sha"), path.with_name(path.name + ".sha.new")
+        real_replace = repository.os.replace
+
+        def the_sha_cannot_be_noted(src, dst):
+            if str(dst).endswith(".sha"):
+                raise OSError("the note cannot be written")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(repository.os, "replace", the_sha_cannot_be_noted)
+        # the update to MODEL-2 is broken off after the copy was replaced: its SHA is only staged
+        github.content = b"MODEL-2"
+        ms.fetch_model("owner/repo", cache=tmp_path)
+        assert path.read_bytes() == b"MODEL-2" and staged.read_text(encoding="utf-8") == blob_sha(b"MODEL-2")
+        # the repository has a MODEL-3 whose download fails: no update is started over the only note
+        github.content, github.served = b"MODEL-3", b"MOD"
+        downloads = github.downloads()
+        capsys.readouterr()
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert "without looking for a newer one" in capsys.readouterr().out
+        assert github.downloads() == downloads
+        assert path.read_bytes() == b"MODEL-2" and staged.read_text(encoding="utf-8") == blob_sha(b"MODEL-2")
+        # so the next run without network access still has MODEL-2
+        github.fail = urllib.error.URLError("no network")
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        # once the SHA can be noted, the update goes on as ever
+        monkeypatch.setattr(repository.os, "replace", real_replace)
+        github.fail, github.served = None, None
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert path.read_bytes() == b"MODEL-3"
+        assert sha_file.read_text(encoding="utf-8") == blob_sha(b"MODEL-3") and not staged.exists()
+
+    @pytest.mark.parametrize("note", ["abc", blob_sha(b"MODEL-1")[:39], blob_sha(b"MODEL-1") + "0", "g" * 40, ""])
+    def test_a_sha_note_cut_short_notes_nothing(self, github, tmp_path, capsys, note):
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        sha_file = path.with_name(path.name + ".sha")
+        sha_file.write_text(note, encoding="utf-8")
+        path.write_bytes(b"something else")
+        # without network access the copy is not used: nothing says it is the model
+        github.fail = urllib.error.URLError("no network")
+        assert ms.fetch_model("owner/repo", cache=tmp_path) is None
+        out = capsys.readouterr().out
+        assert "incomplete or damaged" in out and "is not checked" not in out
+        # with it, the model is downloaded again
+        github.fail = None
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert path.read_bytes() == b"MODEL-1"
+        assert sha_file.read_text(encoding="utf-8") == blob_sha(b"MODEL-1")
+
+    def test_a_sha_note_in_upper_case_is_one(self, github, tmp_path):
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        path.with_name(path.name + ".sha").write_text(blob_sha(b"MODEL-1").upper() + "\n", encoding="utf-8")
+        github.fail = urllib.error.URLError("no network")
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
 
     def test_an_update_broken_off_before_the_copy_was_replaced(self, github, tmp_path, capsys):
         path = Path(ms.fetch_model("owner/repo", cache=tmp_path))

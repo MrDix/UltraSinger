@@ -2267,8 +2267,11 @@ def _lookup_lyrics(process_data: ProcessData):
     and, with ``--repository_plugins``, those of the repository)."""
     from modules.lyrics_sources import default_sources_dir, find_song_lyrics
 
+    # The plugins are only brought up to date for a lookup that asks them: not for the
+    # user's own lyrics, nor for a song without artist or title (it is not looked up)
     plugins = {}
-    if settings.lyrics_lookup and getattr(process_data, "own_lyrics", None) is None:
+    if (settings.lyrics_lookup and getattr(process_data, "own_lyrics", None) is None
+            and (process_data.media_info.artist or "").strip() and (process_data.media_info.title or "").strip()):
         try:
             plugins_dir = _repository_plugins_dir()
         except Exception as e:  # noqa: BLE001 - the lyrics are looked up without the plugins then

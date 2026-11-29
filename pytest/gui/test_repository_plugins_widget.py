@@ -32,6 +32,13 @@ from src.UltraSinger import init_settings
 _app = QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def _settings_as_new():
+    """The tests set options on the settings all tests share: none stays for a later test."""
+    yield
+    init_settings(["-i", "test.mp3"])
+
+
 def _cli(args):
     return init_settings(args[args.index("-i"):] if "-i" in args else ["-i", "test.mp3"] + args)
 
@@ -48,6 +55,11 @@ class TestCliOptions(unittest.TestCase):
         self.assertTrue(settings.repository_plugins)
         self.assertEqual(settings.pitch_context_model_repo, "owner/repo/pc/v3.npz")
         self.assertEqual(settings.segmentation_model_repo, "owner/repo")
+        # (the next run starts from the defaults: no option stays on the shared settings)
+        settings = init_settings(["-i", "test.mp3"])
+        self.assertEqual((settings.repository_plugins, settings.segmentation_model_repo,
+                          settings.pitch_context_model_repo), (False, None, None))
+        self.assertIs(settings, us.settings)
 
     def test_the_help_names_the_options_and_warns(self):
         from modules import common_print
@@ -324,6 +336,17 @@ class TestConversionLoadsThePluginsOfTheRepository(unittest.TestCase):
         self.assertNotIn("repository_plugins_dir", find.call_args.kwargs)
         self.assertEqual(find.call_args.kwargs["sources_dir"], "D:/sources")
         self.assertIn("the plugins of the repository are not used (PermissionError", out.getvalue())
+
+    def test_not_downloaded_for_a_song_without_artist_or_title(self):
+        # (such a song is not looked up: find_song_lyrics has nothing to ask the plugins)
+        for artist, title in (("", "Song"), ("Artist", ""), ("  ", "Song"), ("Artist", " \t"), (None, "Song"),
+                              ("Artist", None)):
+            data = SimpleNamespace(**{**vars(self.DATA), "media_info": SimpleNamespace(artist=artist, title=title)})
+            with self.subTest(artist=artist, title=title):
+                kwargs, plugins = self._lookup(data=data, segmentation_model_repo="owner/repo",
+                                               repository_plugins=True)
+                plugins.assert_not_called()
+                self.assertNotIn("repository_plugins_dir", kwargs)
 
     def test_no_plugins_folder_and_the_lookup_goes_on(self):
         with _settings(segmentation_model_repo="owner/repo", repository_plugins=True), \
