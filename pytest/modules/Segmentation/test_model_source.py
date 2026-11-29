@@ -550,7 +550,46 @@ class TestCacheLock:
         for _ in range(2):  # (however old or new the file is)
             with repository.cache_lock(lock, "model") as held:
                 assert held and clock.slept == 0
+            tmp_path.mkdir(exist_ok=True)  # (the folder goes with the lock when it is empty)
             lock.write_text("left again", encoding="utf-8")
+
+    def test_a_folder_that_was_made_for_the_lock_is_not_left_behind_empty(self, tmp_path, monkeypatch):
+        from modules import repository
+
+        folder = tmp_path / "cache" / "entry"
+        with repository.cache_lock(folder / "model.pt.lock", "model") as held:
+            assert held and folder.is_dir()
+        assert not folder.exists() and (tmp_path / "cache").is_dir()  # (only the folder of the lock)
+        # a folder that holds something stays
+        folder.mkdir()
+        (folder / "model.pt").write_bytes(b"MODEL")
+        with repository.cache_lock(folder / "model.pt.lock", "model"):
+            pass
+        assert [p.name for p in folder.iterdir()] == ["model.pt"]
+        # also when the lock could not be taken (the folder was made for the try)
+        (folder / "model.pt").unlink()
+        monkeypatch.setattr(repository, "_os_lock", lambda fd: (_ for _ in ()).throw(OSError("no locking")))
+        with repository.cache_lock(folder / "model.pt.lock", "model") as held:
+            assert not held
+        monkeypatch.undo()
+        assert not folder.exists() or [p.name for p in folder.iterdir()] == ["model.pt.lock"]
+
+    def test_a_folder_removed_while_the_lock_is_taken_is_made_again(self, tmp_path, monkeypatch):
+        from modules import repository
+
+        # (the run that gave the lock back removed the empty folder between the two steps)
+        folder = tmp_path / "entry"
+        real_open, state = repository.os.open, {"calls": 0}
+
+        def the_folder_is_gone_the_first_time(path, flags, *args, **kwargs):
+            state["calls"] += 1
+            if state["calls"] == 1:
+                folder.rmdir()
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(repository.os, "open", the_folder_is_gone_the_first_time)
+        with repository.cache_lock(folder / "model.pt.lock", "model") as held:
+            assert held and state["calls"] == 2
 
     def test_the_lock_of_a_run_that_was_killed_is_free_at_once(self, tmp_path, monkeypatch):
         import subprocess
@@ -806,18 +845,27 @@ class TestFetchUnderTheLock:
         assert not staged_notes(Path(fetched))
 
     @staticmethod
-    def _the_staged_note_is_lost(monkeypatch):
+    def _the_staged_note_is_lost(monkeypatch, times=None):
+        """The staged note is gone when it is moved into place: every time, or the first
+        ``times`` times (``state["left"]``); after that, moving a note fails and leaves it."""
         from modules import repository
 
-        real_replace = repository.os.replace
+        real_replace, state = repository.os.replace, {"left": times, "moved": []}
 
         def the_note_is_lost(src, dst):
             if str(dst).endswith(".sha"):
-                Path(src).unlink()
-                raise OSError("the note is gone")
+                state["moved"].append(Path(src).name)
+                if state["left"] is None or state["left"] > 0:
+                    if state["left"] is not None:
+                        state["left"] -= 1
+                    Path(src).unlink()
+                    raise OSError("the note is gone")
+                if state.get("then") == "fails":
+                    raise OSError("the note cannot be moved")
             return real_replace(src, dst)
 
         monkeypatch.setattr(repository.os, "replace", the_note_is_lost)
+        return state
 
     @staticmethod
     def _no_note_can_be_written(monkeypatch):
@@ -829,15 +877,115 @@ class TestFetchUnderTheLock:
         monkeypatch.setattr(repository, "_write_note", no_note)
 
     def test_a_download_whose_staged_note_is_lost_gets_its_note_anew(self, github, tmp_path, monkeypatch):
-        self._the_staged_note_is_lost(monkeypatch)
+        state = self._the_staged_note_is_lost(monkeypatch, times=1)
         for content in (b"MODEL-1", b"MODEL-2"):  # a first download, and an update over a cached copy
-            github.content = content
+            github.content, state["left"] = content, 1
+            state["moved"].clear()
             fetched = ms.fetch_model("owner/repo", cache=tmp_path)
             assert fetched is not None and Path(fetched).read_bytes() == content
             assert Path(fetched + ".sha").read_text(encoding="utf-8") == blob_sha(content)
-            assert not staged_notes(Path(fetched))
+            # the note was written under a name of its own and moved into place: never a part of it
+            assert len(state["moved"]) == 2 and state["moved"][0] != state["moved"][1]
+            assert all(name.startswith("segmentation.pt.sha.new.") for name in state["moved"])
+            assert sorted(p.name for p in Path(fetched).parent.iterdir()) == ["segmentation.pt",
+                                                                             "segmentation.pt.sha"]
         github.fail = urllib.error.URLError("no network")
         assert ms.fetch_model("owner/repo", cache=tmp_path) == fetched
+
+    def test_a_note_written_anew_that_cannot_be_moved_into_place_is_left_staged(
+            self, github, tmp_path, monkeypatch, capsys):
+        state = self._the_staged_note_is_lost(monkeypatch, times=1)
+        state["then"] = "fails"
+        fetched = ms.fetch_model("owner/repo", cache=tmp_path)
+        assert fetched is not None and Path(fetched).read_bytes() == b"MODEL-1"
+        assert "it is noted the next time" in capsys.readouterr().out
+        assert not Path(fetched + ".sha").exists()  # (no part of a note in its place)
+        staged, = staged_notes(Path(fetched))
+        assert staged.read_text(encoding="utf-8") == blob_sha(b"MODEL-1")
+        # the next run finds the model by it, also without network access
+        monkeypatch.undo()
+        monkeypatch.setattr(ms.urllib.request, "urlopen", github.urlopen)
+        github.fail = urllib.error.URLError("no network")
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == fetched
+        assert Path(fetched + ".sha").read_text(encoding="utf-8") == blob_sha(b"MODEL-1")
+
+    def test_no_note_is_written_anew_for_a_copy_that_is_another_file(self, github, tmp_path, monkeypatch):
+        from modules import repository
+
+        # (the staged note is lost, and the copy is not the file that was downloaded any more)
+        self._the_staged_note_is_lost(monkeypatch, times=1)
+        real_download = repository.download
+
+        def replaced_by_another_run_after(url, token, target, sha, size, check=None, max_bytes=None):
+            real_download(url, token, target, sha, size, check=check, max_bytes=max_bytes)
+            target.write_bytes(b"MODEL-X")
+
+        monkeypatch.setattr(repository, "download", replaced_by_another_run_after)
+        written = []
+        real_write = repository._write_note
+        monkeypatch.setattr(repository, "_write_note", lambda *a: written.append(a) or real_write(*a))
+        assert ms.fetch_model("owner/repo", cache=tmp_path) is None
+        assert written == [] and not list(tmp_path.rglob("*.sha*"))
+
+    def test_without_the_lock_no_note_is_moved_into_place_for_a_copy_another_run_replaced(
+            self, github, tmp_path, monkeypatch, capsys):
+        from modules import repository
+
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        sha_file = path.with_name(path.name + ".sha")
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        real_download = repository.download
+
+        def replaced_by_another_run_after(url, token, target, sha, size, check=None, max_bytes=None):
+            real_download(url, token, target, sha, size, check=check, max_bytes=max_bytes)
+            target.write_bytes(b"MODEL-X")  # (the other run has not noted its SHA yet)
+
+        monkeypatch.setattr(repository, "download", replaced_by_another_run_after)
+        github.content = b"MODEL-2"
+        capsys.readouterr()
+        assert ms.fetch_model("owner/repo", cache=tmp_path) is None
+        assert "using the cached copy" not in capsys.readouterr().out
+        # the note is not the one of MODEL-2, which the copy is not
+        assert sha_file.read_text(encoding="utf-8") == blob_sha(b"MODEL-1") and not staged_notes(path)
+
+    def test_under_the_lock_the_copy_is_not_read_a_second_time_for_its_note(self, github, tmp_path, monkeypatch):
+        from modules import repository
+
+        checked = []
+        real_matches = repository.matches_sha
+        monkeypatch.setattr(repository, "matches_sha",
+                            lambda file, sha, name=None: checked.append(Path(file).name) or real_matches(file, sha, name))
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        assert path.name not in checked  # (only the download was checked, before it took its place)
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        github.content = b"MODEL-2"
+        checked.clear()
+        ms.fetch_model("owner/repo", cache=tmp_path)
+        assert checked.count(path.name) == 2  # (the cached copy before, and the new one before its note)
+
+    def test_no_empty_folder_is_left_in_the_cache(self, github, tmp_path, monkeypatch):
+        from modules import repository
+
+        cache = tmp_path / "cache"
+        cache.mkdir()
+        github.served = b"MOD"  # the download breaks off
+        assert ms.fetch_model("owner/repo", cache=cache) is None
+        github.served, github.fail = None, urllib.error.URLError("no network")
+        assert ms.fetch_model("owner/repo", cache=cache) is None
+        assert list(cache.iterdir()) == []
+        # also for a run that went on without the lock
+        monkeypatch.setattr(repository, "_os_lock", lambda fd: False)
+        monkeypatch.setattr(repository, "LOCK_WAIT_S", 0.0)
+        assert ms.fetch_model("owner/repo", cache=cache) is None
+        monkeypatch.undo()
+        leftover = [p.relative_to(cache).as_posix() for p in cache.rglob("*") if p.is_dir()]
+        assert [p for p in cache.rglob("*") if p.is_file() and p.suffix != ".lock"] == [] and len(leftover) <= 2
+        # a model that was fetched keeps its folder
+        monkeypatch.setattr(ms.urllib.request, "urlopen", github.urlopen)
+        monkeypatch.setattr(ms, "_check_loads", lambda file: None)
+        github.fail = None
+        path = Path(ms.fetch_model("owner/repo", cache=cache))
+        assert path.is_file() and path.parent.parent.parent == cache
 
     def test_a_first_download_without_any_note_is_not_used(self, github, tmp_path, monkeypatch, capsys):
         # (nothing says which model the copy is: the next run could not use it either)

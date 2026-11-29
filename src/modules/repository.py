@@ -377,6 +377,12 @@ def _acquire_lock(lock_file: Path) -> int | None:
         try:
             lock_file.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(lock_file, os.O_RDWR | os.O_CREAT)
+        except FileNotFoundError:
+            # (the folder was removed as empty by a run that gave the lock back just now)
+            replaced += 1
+            if replaced > _LOCK_RETRIES:
+                return None
+            continue
         except OSError:
             return None
         try:
@@ -438,6 +444,17 @@ def cache_lock(lock_file: Path, what: str):
     finally:
         if fd is not None:
             _release_lock(lock_file, fd)
+        # (the folder was made for the lock, if it was not there: it is not left behind empty)
+        remove_empty_folder(lock_file.parent)
+
+
+def remove_empty_folder(folder: Path) -> None:
+    """Remove the folder when nothing lies in it (a folder with files, or
+    one that is not there, is left as it is)."""
+    try:
+        folder.rmdir()
+    except OSError:
+        pass
 
 
 def remove_leftovers(folder: Path, pattern: str, keep: Path | None = None) -> None:
@@ -579,14 +596,18 @@ def fetch_file(spec: str, default_file: str, what: str, check: Callable[[Path], 
         return None
     # One run at a time looks at a cached copy and updates it: the notes of the copy, the SHA
     # of the repository and the download belong together, and are of one moment under the lock
-    with cache_lock(target.with_name(target.name + ".lock"), what):
-        return _fetch(owner, repo, path, token, target, what, check)
+    try:
+        with cache_lock(target.with_name(target.name + ".lock"), what) as locked:
+            return _fetch(owner, repo, path, token, target, what, check, locked)
+    finally:
+        # (the folder of the repository in the cache, when nothing was cached in it)
+        remove_empty_folder(target.parent.parent)
 
 
 def _fetch(owner: str, repo: str, path: str, token: str | None, target: Path, what: str,
-           check: Callable[[Path], None] | None) -> str | None:
-    """``fetch_file`` for the cache location ``target``, under its lock (or
-    without it, when it could not be taken)."""
+           check: Callable[[Path], None] | None, locked: bool = True) -> str | None:
+    """``fetch_file`` for the cache location ``target``, under its lock
+    (``locked``) or without it, when it could not be taken."""
     sha_file = target.with_name(target.name + ".sha")
     cached_sha, noted = _cached_sha(target, sha_file, what)
     updating = False
@@ -597,7 +618,7 @@ def _fetch(owner: str, repo: str, path: str, token: str | None, target: Path, wh
         if sha != cached_sha:
             updating = True
             _update(contents_url(owner, repo, path), token, target, sha_file, sha, size, check,
-                    f"{what} {blue_highlighted(f'{owner}/{repo}/{path}')}", what)
+                    f"{what} {blue_highlighted(f'{owner}/{repo}/{path}')}", what, locked)
         return str(target)
     except Exception as e:  # noqa: BLE001 - fall back to the cache, never abort the conversion
         if updating:
@@ -616,8 +637,25 @@ def _fetch(owner: str, repo: str, path: str, token: str | None, target: Path, wh
         return None
 
 
-def _write_note(sha_file: Path, sha: str) -> None:
-    sha_file.write_text(sha, encoding="utf-8")
+def _write_note(sha_file: Path, sha: str) -> bool:
+    """Note the SHA ``sha`` in ``sha_file``, whole or not at all: it is
+    written into a staged note of this run's own name and moved into place.
+    Returns whether it is noted in its place. When it is not, the staged
+    note is left (a copy with its SHA is found by it the next time, see
+    ``_cached_sha``).
+
+    Raises:
+        OSError: The SHA could not be noted at all.
+    """
+    staged = sha_file.with_name(f"{sha_file.name}.new.{run_id()}")
+    staged.write_text(sha, encoding="utf-8")
+    try:
+        os.replace(staged, sha_file)
+    except OSError:
+        if not staged.is_file():
+            raise
+        return False
+    return True
 
 
 def _is_noted_copy(target: Path, note: Path, sha: str) -> bool:
@@ -637,7 +675,7 @@ def _unnoted(target: Path, sha_file: Path, what: str) -> str:
 
 
 def _update(url: str, token: str | None, target: Path, sha_file: Path, sha: str, size: int | None,
-            check: Callable[[Path], None] | None, named: str, what: str) -> None:
+            check: Callable[[Path], None] | None, named: str, what: str, locked: bool = True) -> None:
     """Replace the cached copy ``target`` by the file at ``url`` with the SHA
     ``sha`` (see ``download``).
 
@@ -650,8 +688,12 @@ def _update(url: str, token: str | None, target: Path, sha_file: Path, sha: str,
     When the copy was replaced and only the note cannot be moved, the copy
     is the new file all the same: it is used when it (still) has the SHA of
     the note that is left, and the note is moved the next time. When the
-    staged note is lost as well, the SHA is written into ``sha_file`` as it
-    is.
+    staged note is lost as well, the SHA is noted anew (see ``_write_note``).
+
+    A note is only written for a copy that has its SHA. Under the lock
+    (``locked``) the copy is the file this run downloaded and checked.
+    Without it, another run may have replaced the copy since: it is
+    compared with the SHA once more before the note is moved into place.
 
     Raises:
         OSError, ValueError: The copy was not replaced, or it was and no
@@ -666,14 +708,22 @@ def _update(url: str, token: str | None, target: Path, sha_file: Path, sha: str,
     except BaseException:
         _remove(staged)
         raise
+    if not locked and not matches_sha(target, sha):
+        _remove(staged)
+        raise ValueError(f"another run replaced the cached {what} meanwhile")
     try:
         _note_sha(staged, sha_file, sha)
+        noted = True
     except OSError:
-        if _is_noted_copy(target, staged, sha):
-            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the SHA of the downloaded {what} could "
-                  f"not be noted in {sha_file.name} - it is noted the next time")
-            return
-        # (the staged note is lost: the copy, which is the file with this SHA, gets its note anew)
-        _write_note(sha_file, sha)
+        noted = False
+        if not _is_noted_copy(target, staged, sha):
+            # The staged note is lost: the copy gets its note anew, when it is the file with this SHA
+            if not is_sha(sha) or not matches_sha(target, sha):
+                raise
+            noted = _write_note(sha_file, sha)
+    if not noted:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the SHA of the downloaded {what} could "
+              f"not be noted in {sha_file.name} - it is noted the next time")
+        return
     remove_leftovers(target.parent, glob.escape(sha_file.name) + ".new*")
     remove_leftovers(target.parent, "*.part")

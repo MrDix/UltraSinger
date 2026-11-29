@@ -317,6 +317,10 @@ def _mirror(owner: str, repo: str, token: str | None, root: Path, files: list[Re
             os.replace(part, target)
         root.mkdir(parents=True, exist_ok=True)
         folder.mkdir(exist_ok=True)
+        # The list is only written for a folder that holds its files (a run that went on
+        # without the lock may have changed them beside this one)
+        if not _holds(folder, {file.path: file.sha for file in files}, noted=False):
+            raise ValueError("the cached plugins were changed by another run meanwhile")
         tmp = manifest.with_name(f"{manifest.name}.{repository.run_id()}.part")
         tmp.write_text(json.dumps({"files": {file.path: file.sha for file in files}}), encoding="utf-8")
         os.replace(tmp, manifest)

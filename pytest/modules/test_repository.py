@@ -907,6 +907,52 @@ class TestSyncPlugins:
         out = capsys.readouterr().out
         assert "HTTP 404" in out and "access token" in out and "has no folder" not in out
 
+    def test_no_empty_folder_is_left_in_the_cache(self, repo, tmp_path):
+        cache = tmp_path / "cache"
+        cache.mkdir()
+        repo.files = {"segmentation.pt": b"SEG"}  # a repository without plugins folder
+        assert rp.sync_plugins("owner/repo", cache=cache) is None
+        assert list(cache.iterdir()) == []
+        repo.fail = urllib.error.URLError("no network")  # nothing cached, and no network
+        assert rp.sync_plugins("owner/repo", cache=cache) is None
+        assert list(cache.iterdir()) == []
+        repo.fail = None
+        repo.files = {"plugins/a.lyrics.py": b"#" * 500}  # a first download that breaks off
+        repo.reported_sizes = {"a.lyrics.py": 50}
+        assert rp.sync_plugins("owner/repo", cache=cache) is None
+        assert list(cache.iterdir()) == []
+        # a folder that was cached and is gone from the repository goes whole
+        repo.reported_sizes = {}
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=cache)
+        assert folder.is_dir()
+        repo.files = {"segmentation.pt": b"SEG"}
+        assert rp.sync_plugins("owner/repo", cache=cache) is None
+        assert list(cache.iterdir()) == []
+
+    def test_the_list_of_the_files_is_not_written_for_a_folder_another_run_changed(
+            self, repo, tmp_path, monkeypatch, capsys):
+        # (a run that went on without the lock; another one changes a file after this one put it in place)
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        repo.files = dict(self.FILES)
+        folder = tmp_path / "owner__repo" / "plugins"
+        real_replace = repository.os.replace
+
+        def changed_by_another_run_after(src, dst):
+            real_replace(src, dst)
+            if Path(dst) == folder / "first.lyrics.py":
+                Path(dst).write_bytes(b"# of another run\n")
+
+        monkeypatch.setattr(repository.os, "replace", changed_by_another_run_after)
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert "could not download the plugins" in capsys.readouterr().out
+        assert not (tmp_path / "owner__repo" / "plugins.json").exists()
+        # the next run brings the folder up to date and notes it
+        monkeypatch.undo()
+        monkeypatch.setattr(repository.urllib.request, "urlopen", repo.urlopen)
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert files_in(folder) == self.PLUGINS
+
     def test_without_the_lock_the_sync_goes_on_as_ever(self, repo, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
         repo.files = dict(self.FILES)
