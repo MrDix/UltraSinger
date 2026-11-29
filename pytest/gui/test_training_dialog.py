@@ -314,6 +314,26 @@ class TestTrainingDialog(unittest.TestCase):
         self.assertTrue(dialog._start.isEnabled() and dialog._start_pitch.isEnabled())
         self.assertIn("pitch context model from the start", dialog._status.text())
 
+    def test_a_failed_training_shows_what_the_tool_said(self):
+        dialog = TrainingDialog({})
+        dialog._remember_line("only 12 usable songs in D:/Work/data, a model needs at least 100")
+        dialog._remember_line("   ")
+        dialog._on_finished(1)
+        self.assertEqual(dialog._status.text(), "Training failed: only 12 usable songs in D:/Work/data, "
+                                                "a model needs at least 100 - see the training log.")
+        dialog._last_line = ""
+        dialog._on_finished(1)
+        self.assertEqual(dialog._status.text(), "Training failed (exit code 1) - see the training log.")
+        # the window's own lines are no reason; a new tool forgets the output of the one before
+        dialog._remember_line("12 songs extracted")
+        dialog._remember_line("[GUI] Running: python train_segmentation.py train D:/Work")
+        dialog._on_finished(1)
+        self.assertEqual(dialog._status.text(), "Training failed (exit code 1) - see the training log.")
+        dialog._remember_line("[Error] [WinError 2] file not found")
+        dialog._on_finished(-1)
+        self.assertEqual(dialog._status.text(),
+                         "Training failed: [Error] [WinError 2] file not found - see the training log.")
+
     def test_the_status_names_the_pass_of_the_pitch_context_training(self):
         dialog = TrainingDialog({})
         dialog._on_progress("measure", 0, 0)

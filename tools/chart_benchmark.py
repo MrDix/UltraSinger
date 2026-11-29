@@ -643,6 +643,50 @@ def lyrics_metrics(ref: list[ChartWord], gen: list[ChartWord]) -> dict:
 # ---------------------------------------------------------------------------
 
 _HEADER_RE = re.compile(r"^#([A-Za-z0-9_]+):(.*)$")
+# A chart that UltraSinger made names it as its creator ("UltraSinger [GitHub]",
+# src/modules/Ultrastar/ultrastar_txt.py). A chart it re-pitched keeps the creator of
+# the chart it read, with the score UltraSinger calculated appended
+# (src/modules/Ultrastar/ultrastar_writer.py, add_score_to_ultrastar_txt and
+# add_game_score_to_ultrastar_txt).
+_GENERATED_CREATOR_RE = re.compile(r"\s*ultrasinger\b", re.IGNORECASE)
+_GENERATED_SCORE_RE = re.compile(r"\|\s*(?:Game score \(Medium\)|Score: total):")
+
+
+def is_generated_chart(text: str) -> bool:
+    """Whether the ``#CREATOR`` of a chart says that UltraSinger made it (names it as the
+    creator) or re-pitched it (carries the score UltraSinger appends): no hand-made chart."""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        hm = _HEADER_RE.match(line)
+        if not hm:
+            return False  # the headers end where the notes begin
+        if hm.group(1).upper() == "CREATOR":
+            creator = hm.group(2)
+            return bool(_GENERATED_CREATOR_RE.match(creator) or _GENERATED_SCORE_RE.search(creator))
+    return False
+
+
+def chart_file_is_generated(path: str | Path) -> bool | None:
+    """``is_generated_chart`` for a chart file; None when it cannot be read."""
+    try:
+        return is_generated_chart(read_chart_text(path))
+    except (OSError, ValueError):
+        return None
+
+
+def generated_song_ids(songs: list[dict]) -> tuple[set[str], int]:
+    """The ids of the songs of a training ``songs.json`` whose chart UltraSinger made,
+    and how many charts could not be read to tell (their songs are not in the set)."""
+    generated, unread = set(), 0
+    for song in songs:
+        made = chart_file_is_generated(song["txt"]) if song.get("txt") else None
+        if made is None:
+            unread += 1
+        elif made:
+            generated.add(str(song["id"]))
+    return generated, unread
 
 
 def inspect_song_folder(folder: Path, prefer_video: bool = False) -> dict | None:

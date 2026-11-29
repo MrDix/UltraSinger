@@ -62,10 +62,26 @@ Repository**.
 In the GUI, steps 1 to 3 can be done in the training window (**Train...** next to
 the Segmentation Model setting): **Start Training** extracts the examples and trains
 the segmentation model, **Train Pitch Context Model** then trains this model from the
-same work folder and sets it as Pitch Context Model. Settings → Experimental
-Features → **Pitch Context Model** (the file) and **Pitch Context** (Off / Balanced /
-Strong) use it. Both are also in the
-settings of a single song, so one song can be converted with and without it.
+same work folder and sets it as Pitch Context Model. Choose where to save it under
+**Model File** first (for example `pitch_context.npz` in the work folder); the field
+starts empty on purpose. Settings → Experimental Features → **Pitch Context Model**
+(the file) and **Pitch Context** (Off / Balanced / Strong) use the model. Both are
+also in the settings of a single song, so one song can be converted with and
+without it.
+
+**Train on hand-made charts only.** The model learns which pitch a person writes
+for a sung note. A folder of songs converted with UltraSinger is no training data:
+the model would learn the conversion's own pitches and make the charts worse.
+Examples of charts whose `#CREATOR` names UltraSinger (as every chart it converts
+does) or carries the score UltraSinger appends (as a chart it re-pitched with a
+score does) are left out, found through the `songs.json` of the work folder (the
+extraction skips such charts as well, see
+[segmentation-model.md](segmentation-model.md#which-songs-make-good-training-data));
+without a `songs.json` beside the examples they cannot be told apart, and the tool
+says so. A chart edited by hand after a conversion still names UltraSinger and is
+left out as well; a chart re-pitched without a score leaves no mark, and charts
+from other tools are not recognised. The training stops with a message when fewer
+than 50 usable songs are left (`--min-songs`).
 
 ## What the model sees and decides
 
@@ -251,10 +267,11 @@ the hand-made chart, generated notes do not.
 | `--val-fraction` | 0.1 | Share of the songs held out for the measurement (0: no measurement) |
 | `--min-ref-fit` | 0.6 | Skip songs whose chart fits the vocal worse than this |
 | `--trees` | 300 | Trees per model output at most |
+| `--min-songs` | 50 | Refuse to train on fewer usable songs (at least 2) |
 | `--limit` | 0 | Only use the first N examples (0 = all) |
 | `--seed` | 0 | Seed of the held-out choice and of the training |
 
-A small library is enough to start with: a model trained on 80 songs gave
+A small library of hand-made charts is enough to start with: a model trained on 80 songs gave
 most of the gain of the one trained on 1255 (exact pitch +1.9 and +4.2
 instead of +2.3 and +4.5 in the table above). More songs make it somewhat
 better and more careful: it then moves fewer notes for a larger gain, and
