@@ -259,6 +259,21 @@ def source(text: str = "la la") -> bytes:
     return SOURCE.format(text=text).encode()
 
 
+def synced(cache: Path, same: bool = True) -> Path | None:
+    """Bring the plugins of owner/repo up to date as ``sync_plugins`` does. Returns the
+    cached folder (None when the run got no plugins): the run got a copy of its own of it,
+    with the same files (``same``; not what Python wrote next to plugins it loaded)."""
+    own = rp.sync_plugins("owner/repo", cache=cache)
+    if own is None:
+        return None
+    cached = cache / "owner__repo" / "plugins"
+    assert own.parent == cached.parent and own.name.startswith("plugins.run."), own
+    if same:
+        assert files_in(own) == {path: content for path, content in files_in(cached).items()
+                                 if "__pycache__" not in path}
+    return cached
+
+
 def files_in(folder: Path) -> dict[str, bytes]:
     return {path.relative_to(folder).as_posix(): path.read_bytes()
             for path in folder.rglob("*") if path.is_file()}
@@ -307,7 +322,7 @@ class TestSyncPlugins:
 
     def test_the_folder_is_mirrored_with_its_subfolders(self, repo, tmp_path, capsys):
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         assert folder == tmp_path / "owner__repo" / "plugins"
         assert files_in(folder) == self.PLUGINS
         assert repo.downloads() == len(self.PLUGINS)
@@ -330,13 +345,13 @@ class TestSyncPlugins:
 
     def test_new_changed_and_deleted_files(self, repo, tmp_path):
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         downloads = repo.downloads()
         repo.files["plugins/second.lyrics.py"] = source("second, changed")
         repo.files["plugins/third.lyrics.py"] = source("third")
         del repo.files["plugins/first.lyrics.py"]
         del repo.files["plugins/first/deep/more.txt"]
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert repo.downloads() == downloads + 2
         assert files_in(folder) == {path[len("plugins/"):]: content for path, content in repo.files.items()
                                     if path.startswith("plugins/")}
@@ -344,7 +359,7 @@ class TestSyncPlugins:
 
     def test_a_file_changed_in_the_cache_is_downloaded_again(self, repo, tmp_path):
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         (folder / "first.lyrics.py").write_bytes(b"import os  # changed on this computer\n")
         (folder / "added.lyrics.py").write_bytes(b"# put here on this computer\n")
         rp.sync_plugins("owner/repo", cache=tmp_path)
@@ -352,7 +367,7 @@ class TestSyncPlugins:
 
     def test_what_python_wrote_next_to_a_plugin_stays(self, repo, tmp_path):
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         (folder / "__pycache__").mkdir()
         (folder / "__pycache__" / "first.lyrics.cpython-312.pyc").write_bytes(b"compiled")
         rp.sync_plugins("owner/repo", cache=tmp_path)
@@ -361,14 +376,14 @@ class TestSyncPlugins:
     def test_a_file_in_the_place_of_a_folder_python_wrote_into(self, repo, tmp_path):
         repo.files = {"plugins/a.lyrics.py": source(), "plugins/helpers/tools.py": b"X = 1\n",
                       "plugins/kept/tools.py": b"Y = 2\n", "plugins/gone/deep/tools.py": b"Z = 3\n"}
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         # as after a run that loaded the plugins and their helpers
         for holder in ("", "helpers", "kept", "gone/deep"):
             (folder / holder / "__pycache__").mkdir()
             (folder / holder / "__pycache__" / "tools.cpython-312.pyc").write_bytes(b"compiled")
         repo.files = {"plugins/a.lyrics.py": source(), "plugins/helpers": b"now a file",
                       "plugins/kept/tools.py": b"Y = 2\n"}
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert (folder / "helpers").read_bytes() == b"now a file"
         assert not (folder / "gone").exists()
         # where the folder stays, what Python wrote stays
@@ -376,10 +391,10 @@ class TestSyncPlugins:
         assert (folder / "kept" / "__pycache__" / "tools.cpython-312.pyc").exists()
         # the copy is whole: nothing is downloaded again, and it is used without network access
         downloads = repo.downloads()
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert repo.downloads() == downloads
         repo.fail = urllib.error.URLError("no network")
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
 
     def test_a_folder_left_where_a_file_belongs(self, repo, tmp_path):
         # (as an earlier version left it: the folder not emptied, the list of files gone)
@@ -387,13 +402,13 @@ class TestSyncPlugins:
         root = tmp_path / "owner__repo"
         (root / "plugins" / "helpers" / "__pycache__").mkdir(parents=True)
         (root / "plugins" / "helpers" / "__pycache__" / "tools.cpython-312.pyc").write_bytes(b"compiled")
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         assert files_in(folder) == {"a.lyrics.py": source(), "helpers": b"a file"}
 
     @pytest.mark.parametrize("note", ["abc", "g" * 40, ""])
     def test_offline_a_sha_note_cut_short_notes_nothing(self, repo, tmp_path, note):
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         manifest = tmp_path / "owner__repo" / "plugins.json"
         files = json.loads(manifest.read_text(encoding="utf-8"))["files"]
         files["first.lyrics.py"] = note
@@ -404,36 +419,36 @@ class TestSyncPlugins:
 
     def test_a_folder_in_the_place_of_a_file_and_the_other_way(self, repo, tmp_path):
         repo.files = {"plugins/a.lyrics.py": source(), "plugins/b/data.txt": b"data"}
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         repo.files = {"plugins/a.lyrics.py/inner.txt": b"inner", "plugins/b": b"now a file"}
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert files_in(folder) == {"a.lyrics.py/inner.txt": b"inner", "b": b"now a file"}
 
     def test_a_file_renamed_in_other_case(self, repo, tmp_path):
         # on a disk that ignores case the old name is found for the new one
         repo.files = {"plugins/Foo.lyrics.py": source("foo"), "plugins/Data/Words.json": b"{}",
                       "plugins/b.lyrics.py": source("b")}
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         repo.files = {"plugins/foo.lyrics.py": source("foo"), "plugins/data/Words.json": b"{}",
                       "plugins/b.lyrics.py": source("b")}
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert files_in(folder) == {"foo.lyrics.py": source("foo"), "data/Words.json": b"{}",
                                     "b.lyrics.py": source("b")}
         assert sorted(p.name for p in folder.iterdir()) == ["b.lyrics.py", "data", "foo.lyrics.py"]
         assert [rp.plugin_name(p.name) for p in rp.plugin_files(folder, ".lyrics.py")] == ["b", "foo"]
         # the copy is whole: it is used without network access, and nothing is downloaded again
         downloads = repo.downloads()
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert repo.downloads() == downloads
         repo.fail = urllib.error.URLError("no network")
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert sorted(p.name for p in folder.iterdir()) == ["b.lyrics.py", "data", "foo.lyrics.py"]
 
     def test_files_of_no_kind_are_told_and_not_used(self, repo, tmp_path, capsys):
         repo.files = {"plugins/a.lyrics.py": source(), "plugins/helper.py": b"X = 1\n",
                       "plugins/b.themes.json": b"{}", "plugins/LICENSE": b"text", "plugins/.gitignore": b"*.pyc",
                       "plugins/data/helper.py": b"Y = 2\n"}
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         out = capsys.readouterr().out
         assert "plugins/helper.py is no plugin of a kind this version knows (*.lyrics.py): not used" in out
         assert "plugins/b.themes.json is no plugin" in out
@@ -442,7 +457,7 @@ class TestSyncPlugins:
 
     def test_a_repository_without_plugins_folder(self, repo, tmp_path, capsys):
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         repo.files = {"segmentation.pt": b"SEG"}
         assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
         assert "has no folder plugins" in capsys.readouterr().out
@@ -455,9 +470,9 @@ class TestSyncPlugins:
 
     def test_offline_uses_the_cached_copy(self, repo, tmp_path, capsys):
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         repo.fail = urllib.error.URLError("no network")
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert "using the cached copy" in capsys.readouterr().out
         assert files_in(folder) == self.PLUGINS
 
@@ -469,29 +484,34 @@ class TestSyncPlugins:
     def test_no_access_is_not_taken_for_no_plugins(self, repo, tmp_path, capsys):
         # a private repository answers 404 to a wrong token, for the folder and for itself
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         repo.fail = urllib.error.HTTPError("u", 404, "Not Found", {}, None)
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert files_in(folder) == self.PLUGINS
 
     def test_offline_a_changed_cached_copy_is_not_used(self, repo, tmp_path):
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         (folder / "first.lyrics.py").write_bytes(b"import os  # changed on this computer\n")
         repo.fail = urllib.error.URLError("no network")
         assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
 
-    def test_offline_a_file_put_into_the_cached_copy_is_removed(self, repo, tmp_path):
+    def test_offline_a_file_put_into_the_cached_copy_is_not_loaded(self, repo, tmp_path):
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         (folder / "added.lyrics.py").write_bytes(b"# put here on this computer\n")
         repo.fail = urllib.error.URLError("no network")
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        # the run gets the files that were downloaded, and no other
+        own = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(own) == self.PLUGINS and own != folder
+        # (with network access again, the file goes from the cached folder)
+        repo.fail = None
+        assert synced(tmp_path) == folder
         assert files_in(folder) == self.PLUGINS
 
     def test_a_download_that_fails_changes_nothing(self, repo, tmp_path, monkeypatch, capsys):
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         repo.files["plugins/first.lyrics.py"] = source("first, changed")
         repo.files["plugins/second.lyrics.py"] = source("second, changed")
         real = repo.urlopen
@@ -502,7 +522,7 @@ class TestSyncPlugins:
             return real(req, timeout)
 
         monkeypatch.setattr(repository.urllib.request, "urlopen", second_blob_fails)
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert "using the cached copy" in capsys.readouterr().out
         assert files_in(folder) == self.PLUGINS  # also the first file is the one from before
         assert not list((tmp_path / "owner__repo").glob("plugins.staging*"))
@@ -551,17 +571,17 @@ class TestSyncPlugins:
     def test_subfolders_that_differ_in_more_than_case_are_taken(self, repo, tmp_path):
         repo.files = {"plugins/a.lyrics.py": source(), "plugins/data/a.json": b"[]", "plugins/data/b.json": b"{}",
                       "plugins/data2/a.json": b"[]", "plugins/Other/data/a.json": b"[]"}
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         assert set(files_in(folder)) == {path[len("plugins/"):] for path in repo.files}
         downloads = repo.downloads()
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert repo.downloads() == downloads
 
     def test_links_are_not_downloaded(self, repo, tmp_path, capsys):
         repo.files = {"plugins/a.lyrics.py": source(), "plugins/link.lyrics.py": b"../../elsewhere.py"}
         repo.links = {"link.lyrics.py"}
         repo.extra_entries = [{"path": "module", "type": "commit", "mode": "160000", "sha": "c" * 40}]
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         assert files_in(folder) == {"a.lyrics.py": source()}
         out = capsys.readouterr().out
         assert "plugins/link.lyrics.py is a link" in out and "plugins/module is a link" in out
@@ -666,7 +686,7 @@ class TestSyncPlugins:
         assert sorted(p.name for p in root.iterdir() if not p.name.startswith("plugins.run.")) == [
             "plugins", "plugins.json"]
         repo.fail = urllib.error.URLError("no network")
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         repo.fail = None
 
     def test_two_runs_at_once_and_one_download_fails(self, repo, tmp_path, monkeypatch):
@@ -681,7 +701,7 @@ class TestSyncPlugins:
             repo.reported_sizes = {}
 
         self._second_run_inside_a_download_of_the_first(repo, monkeypatch, failing_run)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         assert results["second"] is None  # (nothing was cached yet that it could fall back to)
         # the run that failed removed only its own downloads: those of the other are all there
         self._whole(repo, tmp_path, folder)
@@ -689,7 +709,7 @@ class TestSyncPlugins:
     def test_two_runs_at_once_over_a_cached_copy(self, repo, tmp_path, monkeypatch):
         self._no_waiting(monkeypatch)
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         repo.files["plugins/first.lyrics.py"] = source("first, changed")
         repo.files["plugins/second.lyrics.py"] = source("second, changed")
         repo.files["plugins/third.lyrics.py"] = source("third")
@@ -701,7 +721,7 @@ class TestSyncPlugins:
             repo.reported_sizes = {}
 
         self._second_run_inside_a_download_of_the_first(repo, monkeypatch, failing_run)
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         # the copy from before, which was whole then: in a folder of its own, which the run that
         # holds the lock does not change (the cached folder has the new files by now)
         assert results["second"] != folder and results["second"].parent == folder.parent
@@ -715,7 +735,7 @@ class TestSyncPlugins:
         results = {}
         self._second_run_inside_a_download_of_the_first(
             repo, monkeypatch, lambda: results.update(second=rp.sync_plugins("owner/repo", cache=tmp_path)))
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         assert results["second"] != folder and files_in(results["second"]) == self.PLUGINS
         self._whole(repo, tmp_path, folder)
 
@@ -730,7 +750,7 @@ class TestSyncPlugins:
             return real_acquire(lock_file)
 
         monkeypatch.setattr(repository, "_acquire_lock", the_other_run_syncs_while_this_one_waits)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         assert repo.downloads() == len(self.PLUGINS)  # each file once, by the other run
         self._whole(repo, tmp_path, folder)
 
@@ -747,10 +767,11 @@ class TestSyncPlugins:
         old = time.time() - repository.LEFTOVER_AGE_S - 60
         for staging in (ended, root / "plugins.staging"):
             os.utime(staging, (old, old))
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         assert files_in(folder) == self.PLUGINS
         # (what a run that was ended left, long ago, is removed)
-        assert sorted(p.name for p in root.iterdir()) == ["plugins", "plugins.json", at_work.name]
+        assert sorted(p.name for p in root.iterdir() if not p.name.startswith("plugins.run.")) == [
+            "plugins", "plugins.json", at_work.name]
         assert (at_work / "first.lyrics.py").read_bytes() == b"in the making"
 
     @staticmethod
@@ -786,15 +807,15 @@ class TestSyncPlugins:
         monkeypatch.setattr(repository, "_acquire_lock", acquire)
         monkeypatch.setattr(repository.urllib.request, "urlopen", urlopen)
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)  # all files are downloaded
+        folder = synced(tmp_path)  # all files are downloaded
         downloads = repo.downloads()
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder  # nothing to change: no download
+        assert synced(tmp_path) == folder  # nothing to change: no download
         assert repo.downloads() == downloads
         repo.files["plugins/third.lyrics.py"] = source("third")
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder  # a new file
+        assert synced(tmp_path) == folder  # a new file
         repo.fail = urllib.error.URLError("no network")
         asked_before = len(asked_under_the_lock)
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder  # the cached copy
+        assert synced(tmp_path) == folder  # the cached copy
         assert asked_under_the_lock[asked_before:] == [True]  # (asked once, under the lock)
         repo.fail = None
         repo.files = {"segmentation.pt": b"SEG"}
@@ -808,7 +829,7 @@ class TestSyncPlugins:
     def test_the_cached_folder_is_only_read_and_changed_under_the_lock(self, repo, tmp_path, monkeypatch):
         lock = tmp_path / "owner__repo" / "plugins.lock"
         seen = []
-        for name in ("_is_up_to_date", "_mirror", "_cached", "_remove_cache"):
+        for name in ("_is_up_to_date", "_mirror", "_own_copy", "_cached_copy", "_remove_cache"):
             real = getattr(rp, name)
             monkeypatch.setattr(rp, name, lambda *args, _real=real, _name=name, **kwargs: (
                 seen.append((_name, self._is_locked(lock))), _real(*args, **kwargs))[1])
@@ -820,14 +841,15 @@ class TestSyncPlugins:
         repo.fail = None
         repo.files = {"segmentation.pt": b"SEG"}
         rp.sync_plugins("owner/repo", cache=tmp_path)
-        assert {name for name, _ in seen} == {"_is_up_to_date", "_mirror", "_cached", "_remove_cache"}
+        assert {name for name, _ in seen} == {"_is_up_to_date", "_mirror", "_own_copy", "_cached_copy",
+                                              "_remove_cache"}
         assert all(locked for _, locked in seen)
 
     def test_a_run_that_waited_lists_the_folder_only_then(self, repo, tmp_path, monkeypatch):
         # While this run waits for the lock, the repository gets a new file and the other run
         # fetches it: this run must not go by a list it asked for before it waited (and remove it)
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         real_acquire, state = repository._acquire_lock, {"waited": False}
 
         def the_other_run_syncs_while_this_one_waits(lock_file):
@@ -840,7 +862,7 @@ class TestSyncPlugins:
 
         repo.requests.clear()
         monkeypatch.setattr(repository, "_acquire_lock", the_other_run_syncs_while_this_one_waits)
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert (folder / "third.lyrics.py").read_bytes() == source("third")
         assert repo.downloads() == 1
         self._whole(repo, tmp_path, folder)
@@ -849,7 +871,7 @@ class TestSyncPlugins:
             self, repo, tmp_path, monkeypatch, capsys):
         # (only the list of the folder says that the folder is gone; the repository answers here)
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         repo.files["plugins/first.lyrics.py"] = source("first, changed")
         real = repo.urlopen
 
@@ -860,20 +882,20 @@ class TestSyncPlugins:
 
         monkeypatch.setattr(repository.urllib.request, "urlopen", the_file_is_not_found)
         capsys.readouterr()
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         out = capsys.readouterr().out
         assert "using the cached copy" in out and "has no folder" not in out
         assert files_in(folder) == self.PLUGINS  # the copy from before, whole
         monkeypatch.setattr(repository.urllib.request, "urlopen", real)
         repo.fail = urllib.error.URLError("no network")
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
 
     def test_a_list_of_the_files_that_is_not_found_does_not_remove_the_cache(
             self, repo, tmp_path, monkeypatch, capsys):
         # The folder is there (the repository says so), but the list of its files is not found
         # right after: that is an error of this moment, not a folder that is gone
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         real = repo.urlopen
 
         def the_list_is_not_found(req, timeout=None):
@@ -883,7 +905,7 @@ class TestSyncPlugins:
 
         monkeypatch.setattr(repository.urllib.request, "urlopen", the_list_is_not_found)
         capsys.readouterr()
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         out = capsys.readouterr().out
         assert "using the cached copy" in out and "has no folder" not in out
         assert files_in(folder) == self.PLUGINS
@@ -930,10 +952,13 @@ class TestSyncPlugins:
         # a folder that was cached and is gone from the repository goes whole
         repo.reported_sizes = {}
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=cache)
+        folder = synced(cache)
         assert folder.is_dir()
         repo.files = {"segmentation.pt": b"SEG"}
         assert rp.sync_plugins("owner/repo", cache=cache) is None
+        # (but for the copy the run before made for itself, which goes when that run ends)
+        assert [p.name for p in (cache / "owner__repo").iterdir() if not p.name.startswith("plugins.run.")] == []
+        rp._remove_own_copies()
         assert list(cache.iterdir()) == []
 
     def test_the_list_of_the_files_is_not_written_for_a_folder_another_run_changed(
@@ -956,7 +981,7 @@ class TestSyncPlugins:
         # the next run brings the folder up to date and notes it
         monkeypatch.undo()
         monkeypatch.setattr(repository.urllib.request, "urlopen", repo.urlopen)
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert files_in(folder) == self.PLUGINS
 
     def test_without_the_lock_the_sync_goes_on_as_ever(self, repo, tmp_path, monkeypatch, capsys):
@@ -980,7 +1005,7 @@ class TestSyncPlugins:
         # to the next while the run without the lock collects its files: each file it takes
         # from the cached folder is compared with the one list it goes by
         repo.files = dict(self.FILES)
-        cached = rp.sync_plugins("owner/repo", cache=tmp_path)
+        cached = synced(tmp_path)
         old = dict(self.PLUGINS)
         new = {"first.lyrics.py": source("first, changed"), "second.lyrics.py": source("second, changed")}
         for name, content in new.items():
@@ -1020,12 +1045,80 @@ class TestSyncPlugins:
         # nor is a cached folder removed for a repository that has none any more
         monkeypatch.undo()
         monkeypatch.setattr(repository.urllib.request, "urlopen", repo.urlopen)
-        cached = rp.sync_plugins("owner/repo", cache=tmp_path)
+        cached = synced(tmp_path)
         monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
         monkeypatch.setattr(repository, "_is_held_by_another", lambda lock_file: True)
         repo.files = {"segmentation.pt": b"SEG"}
         assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
         assert files_in(cached) == self.PLUGINS
+
+    def test_every_run_gets_a_copy_of_its_own(self, repo, tmp_path):
+        repo.files = dict(self.FILES)
+        cached = tmp_path / "owner__repo" / "plugins"
+        first = rp.sync_plugins("owner/repo", cache=tmp_path)
+        second = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert first != second and cached not in (first, second)
+        assert first.parent == second.parent == cached.parent
+        assert files_in(first) == files_in(second) == files_in(cached) == self.PLUGINS
+        assert repo.downloads() == len(self.PLUGINS)  # (the copies are made from the cached folder)
+        # a later run updates the cached folder: the run before still has the files it was given
+        repo.files["plugins/first.lyrics.py"] = source("first, changed")
+        del repo.files["plugins/second.lyrics.py"]
+        third = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(first) == files_in(second) == self.PLUGINS
+        assert files_in(third) == files_in(cached) != self.PLUGINS
+        # and what Python writes next to the plugins it loaded is the run's own as well
+        (first / "__pycache__").mkdir()
+        (first / "__pycache__" / "first.lyrics.cpython-312.pyc").write_bytes(b"compiled")
+        fourth = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert not (fourth / "__pycache__").exists() and not (cached / "__pycache__").exists()
+
+    def test_the_copy_is_made_under_the_lock_from_files_that_are_compared(self, repo, tmp_path, monkeypatch):
+        repo.files = dict(self.FILES)
+        cached = synced(tmp_path)
+        lock = tmp_path / "owner__repo" / "plugins.lock"
+        copied_under_the_lock = []
+        real_copy = rp.shutil.copyfile
+
+        def copyfile(src, dst):
+            copied_under_the_lock.append(self._is_locked(lock))
+            return real_copy(src, dst)
+
+        monkeypatch.setattr(rp.shutil, "copyfile", copyfile)
+        own = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert copied_under_the_lock == [True] * len(self.PLUGINS)
+        assert files_in(own) == self.PLUGINS
+        # a cached file that is not the one of the list (changed on this computer) is not handed on:
+        # offline the run gets no plugins, with network access the file is fetched again
+        monkeypatch.setattr(rp.shutil, "copyfile", real_copy)
+        (cached / "first.lyrics.py").write_bytes(b"import os  # changed on this computer\n")
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        repo.fail = None
+        assert files_in(rp.sync_plugins("owner/repo", cache=tmp_path)) == self.PLUGINS
+
+    def test_the_copies_of_a_run_are_removed_when_it_ends(self, repo, tmp_path, monkeypatch):
+        import atexit
+
+        monkeypatch.setattr(rp, "_own_copies", [])
+        repo.files = dict(self.FILES)
+        root = tmp_path / "owner__repo"
+        first = rp.sync_plugins("owner/repo", cache=tmp_path)
+        second = rp.sync_plugins("owner/repo", cache=tmp_path)
+        other = root / "plugins.run.4242-0123456789ab"  # (the copy of another run)
+        other.mkdir()
+        assert rp._own_copies == [first, second]
+        rp._remove_own_copies()  # (registered to run when the program ends)
+        assert not first.exists() and not second.exists() and other.exists()
+        assert rp._own_copies == [] and (root / "plugins").is_dir()
+        # nothing is left for it of a run that got no plugins
+        (root / "plugins" / "first.lyrics.py").write_bytes(b"import os  # changed on this computer")
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert rp._own_copies == []
+        assert sorted(p.name for p in root.iterdir()) == ["plugins", "plugins.json", other.name]
+        atexit.unregister(rp._remove_own_copies)
+        atexit.register(rp._remove_own_copies)
 
     def test_the_copies_of_runs_of_long_ago_are_removed(self, repo, tmp_path, monkeypatch):
         import os
@@ -1046,10 +1139,10 @@ class TestSyncPlugins:
     def test_a_folder_without_its_list_of_files_is_brought_up_to_date(self, repo, tmp_path):
         # (as a run that was ended while it changed the folder leaves it)
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         (tmp_path / "owner__repo" / "plugins.json").unlink()
         downloads = repo.downloads()
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert synced(tmp_path) == folder
         assert repo.downloads() == downloads  # (the files are there: only the list is written)
         self._whole(repo, tmp_path, folder)
 
@@ -1060,7 +1153,7 @@ class TestSyncPlugins:
         root = tmp_path / "owner__repo"
         root.mkdir(parents=True)
         (root / "plugins.lock").write_text("left behind", encoding="utf-8")
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = synced(tmp_path)
         assert files_in(folder) == self.PLUGINS and slept == []
         assert not (root / "plugins.lock").exists()
 

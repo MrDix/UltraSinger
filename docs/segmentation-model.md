@@ -140,7 +140,10 @@ plugins/my_source/words.json     a file a plugin ships for itself
   SHA, and a file deleted in the repository goes from the cache. Without
   network access the cached copy is used, when its files still have the content
   that was downloaded. A folder with more than 200 files or more than 20 MB is
-  not taken.
+  not taken. Each conversion loads the plugins from a copy of its own of the
+  cached folder (next to it, removed when the conversion ends), so a second
+  conversion that updates the cache at the same time does not change the files
+  under it.
 
 **Plugins are programs that run on your computer with your rights, and everyone
 who can write to the repository can change them.** Only switch the plugins on

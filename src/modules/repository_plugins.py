@@ -18,6 +18,11 @@ gone from the repository goes from the cache. Without network access the
 cached copy is used, when its files still have the content that was
 downloaded.
 
+A run does not load the plugins from the cached folder, which another run
+may change beside it, but from a copy of its own (see ``_own_copy``): the
+files of one list, each compared with its SHA. The copy is removed when the
+run ends.
+
 Plugins are programs that run with the user's rights. They are only
 downloaded when the user asked for it (``--repository_plugins``), from the
 repository the user named.
@@ -25,6 +30,7 @@ repository the user named.
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -62,9 +68,23 @@ PLUGIN_KINDS: dict[str, PluginKind] = {
 # The folder a run downloads into before the cached folder is changed: each run has one
 # of its own name (plugins.staging.<run>), so two runs at once do not empty each other's
 _STAGING = "plugins.staging"
-# The folder of a run that could not take the lock: its own copy of the plugins, which no
-# other run changes (plugins.run.<run>)
+# The folder of a run: its own copy of the plugins, which no other run changes
+# (plugins.run.<run>). It is removed when the run ends
 _OWN_COPY = "plugins.run"
+_own_copies: list[Path] = []
+
+
+def _remove_own_copies() -> None:
+    """Remove the copies of the plugins this run made for itself (at its
+    end; one that is ended at once leaves them to a later run, see
+    ``_remove_leftovers``)."""
+    while _own_copies:
+        folder = _own_copies.pop()
+        shutil.rmtree(folder, ignore_errors=True)
+        repository.remove_empty_folder(folder.parent)
+
+
+atexit.register(_remove_own_copies)
 # The folder Python writes next to the modules it loaded
 _PYTHON_CACHE = "__pycache__"
 # Files in the plugins folder that are no plugins and need no telling
@@ -245,7 +265,8 @@ def _holds(folder: Path, files: dict[str, str], noted: bool) -> bool:
 
 
 def _has_others(folder: Path, paths: set[str]) -> bool:
-    """Whether a file lies in the folder that ``_remove_others`` would remove."""
+    """Whether a file lies in the folder that ``_remove_others`` would remove
+    (one that is not of the list of its files)."""
     staying = _staying_folders(paths)
     try:
         for found in folder.rglob("*"):
@@ -268,20 +289,6 @@ def _is_up_to_date(root: Path, files: dict[str, str], noted: bool) -> bool:
     folder = root / PLUGINS_FOLDER
     return (_noted_files(root) == files and folder.is_dir() and _holds(folder, files, noted)
             and not _has_others(folder, set(files)))
-
-
-def _cached(root: Path) -> Path | None:
-    """The cached plugins folder, when it is whole: all its files have the
-    content that was downloaded. Files that were not downloaded are removed."""
-    folder = root / PLUGINS_FOLDER
-    files = _noted_files(root)
-    if files is None or not _holds(folder, files, noted=True):
-        return None
-    try:
-        _remove_others(folder, set(files))
-    except OSError:
-        return None
-    return folder
 
 
 def _tell_unclaimed(files: list[RemoteFile]) -> None:
@@ -346,7 +353,8 @@ def plugins_cache_dir() -> Path:
 
 def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None) -> Path | None:
     """The local copy of the plugins folder of the repository ``spec``
-    (``owner/repo``; a path in it is ignored), brought up to date. None when
+    (``owner/repo``; a path in it is ignored), brought up to date: a folder
+    of this run's own with the files of the cached one (see below). None when
     the repository has none, or one that is not taken (see ``_checked_files``).
     On any network or access error the cached copy is used if there is a
     whole one.
@@ -357,11 +365,13 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
     A folder that is up to date is used as it is, so a run that waited for
     another downloads nothing.
 
-    A run that could not take the lock gets a copy of the plugins of its
-    own (see ``_own_copy``), so that it never loads files of two states of
-    the folder: the cached folder may be changed beside it by the run that
-    holds the lock. While another run holds the lock, it does not change the
-    cached folder itself."""
+    The run is given a copy of the plugins of its own (see ``_own_copy``),
+    made under the lock, so that it never loads files of two states of the
+    folder: the cached folder may be changed by another run while this one
+    still reads its plugins. A run that could not take the lock makes its
+    copy all the same, each file compared with the list it goes by; while
+    another run holds the lock, it does not change the cached folder
+    itself."""
     token = token or os.environ.get(repository.TOKEN_ENV) or None
     name = repository.repository_of(spec)
     if name is None:
@@ -373,18 +383,19 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
     with repository.cache_lock(root / "plugins.lock", "plugins") as locked:
         # Without the lock: the cached folder is still brought up to date where files cannot be
         # locked at all (there is no run that holds a lock to disturb, and no cache otherwise)
-        return _sync(owner, repo, token, root, cached=bool(locked) or not locked.busy, own=not locked)
+        return _sync(owner, repo, token, root, cached=bool(locked) or not locked.busy)
 
 
 def _own_copy(owner: str, repo: str, token: str | None, root: Path, files: dict[str, tuple[str, int | None]],
               download: bool, noted: bool) -> Path:
     """A folder of this run's own with the plugin files ``files`` (path: SHA
-    and size), for a run without the lock. Each file is copied from the
-    cached folder and the copy compared with its SHA; a file that is not
-    cached with this content is downloaded (``download``). So the folder
-    holds the files of one list, whatever happens to the cached folder
-    meanwhile, and no other run changes it. It is removed by a later run,
-    long after (see ``_remove_leftovers``).
+    and size). Each file is copied from the cached folder and the copy
+    compared with its SHA; a file that is not cached with this content is
+    downloaded (``download``). So the folder holds the files of one list,
+    whatever happens to the cached folder meanwhile, and no other run
+    changes it. It is removed when the run ends (see
+    ``_remove_own_copies``), or by a later run, long after (see
+    ``_remove_leftovers``).
 
     ``noted``: the SHAs are those of the list on this computer; one that
     cannot be checked notes nothing.
@@ -419,16 +430,16 @@ def _own_copy(owner: str, repo: str, token: str | None, root: Path, files: dict[
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
+    _own_copies.append(folder)
     return folder
 
 
-def _sync(owner: str, repo: str, token: str | None, root: Path, cached: bool = True,
-          own: bool = False) -> Path | None:
+def _sync(owner: str, repo: str, token: str | None, root: Path, cached: bool = True) -> Path | None:
     """``sync_plugins`` for the cache folder ``root`` of a repository.
 
     ``cached``: the cached folder is brought up to date (under the lock, or
-    where there is none to be had). ``own``: the run is given a copy of its
-    own (see ``_own_copy``), not the cached folder: it does not hold the lock.
+    where there is none to be had). The run is given a copy of its own in
+    either case (see ``_own_copy``).
     """
     name = f"{owner}/{repo}"
     try:
@@ -449,15 +460,13 @@ def _sync(owner: str, repo: str, token: str | None, root: Path, cached: bool = T
         _tell_unclaimed(files)
         if cached and not _is_up_to_date(root, {file.path: file.sha for file in files}, noted=False):
             _mirror(owner, repo, token, root, files)
-        if own:
-            return _own_copy(owner, repo, token, root, {file.path: (file.sha, file.size) for file in files},
-                             download=True, noted=False)
-        return root / PLUGINS_FOLDER
+        return _own_copy(owner, repo, token, root, {file.path: (file.sha, file.size) for file in files},
+                         download=True, noted=False)
     except UnusableFolder as e:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the plugins folder of {name} is not used: {e}")
         return None
     except Exception as e:  # noqa: BLE001 - fall back to the cache, never abort the conversion
-        folder = _cached_copy(owner, repo, root) if own else _cached(root)
+        folder = _cached_copy(owner, repo, root)
         if folder is not None:
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} could not check {name} for newer plugins "
                   f"({repository.describe_error(e)}) - using the cached copy")
@@ -470,8 +479,8 @@ def _sync(owner: str, repo: str, token: str | None, root: Path, cached: bool = T
 def _cached_copy(owner: str, repo: str, root: Path) -> Path | None:
     """A copy of this run's own of the cached plugins folder (see
     ``_own_copy``), when the cached folder is whole: all its files have the
-    content that was downloaded. For a run without the lock; the cached
-    folder is not changed."""
+    content that was downloaded. The cached folder is not changed (a file
+    in it that was not downloaded is not copied)."""
     files = _noted_files(root)
     if files is None:
         return None
