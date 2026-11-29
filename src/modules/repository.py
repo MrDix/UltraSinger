@@ -49,6 +49,12 @@ JSON_MEDIA_TYPE = "application/vnd.github+json"
 LOCK_WAIT_S = 120.0
 LOCK_POLL_S = 0.25
 _LOCK_RETRIES = 5  # times a lock file may be found replaced while it is taken
+# The folder of a lock is removed when it is left empty, and made again by the next run. For
+# a moment in between it can neither be made nor a file be made in it (on Windows a folder
+# that is being removed is still there, but taken for none; the lock file likewise). That
+# passes within this time; a folder that still cannot be written then is one that never can
+_LOCK_FOLDER_WAIT_S = 2.0
+_LOCK_FOLDER_POLL_S = 0.05
 # Files in the making this old are those of a run that was ended, and are removed
 LEFTOVER_AGE_S = 3600.0
 
@@ -365,7 +371,9 @@ def _acquire_lock(lock_file: Path) -> int | None:
     """Take the lock ``lock_file``, waiting up to ``LOCK_WAIT_S`` for another
     run to give it back. Returns the open lock file, which holds the lock
     until ``_release_lock``; None when the lock could not be taken: another
-    run still holds it, or the file cannot be opened or locked here.
+    run still holds it, or the file cannot be opened or locked here (a
+    folder that cannot be written is told from one that is just being
+    removed by trying for ``_LOCK_FOLDER_WAIT_S``).
 
     The lock is one of the operating system on the open file (see
     ``_os_lock``): when the run that holds it is ended (the conversion is
@@ -373,18 +381,25 @@ def _acquire_lock(lock_file: Path) -> int | None:
     left behind locks nothing."""
     deadline = time.monotonic() + LOCK_WAIT_S
     replaced = 0
+    folder_deadline = None
     while True:
         try:
             lock_file.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(lock_file, os.O_RDWR | os.O_CREAT)
-        except FileNotFoundError:
-            # (the folder was removed as empty by a run that gave the lock back just now)
-            replaced += 1
-            if replaced > _LOCK_RETRIES:
+        except (FileNotFoundError, FileExistsError, PermissionError):
+            # The folder, or the lock file in it, is being removed by a run that gave the lock
+            # back just now: it is tried again in a moment, so that this run does not go on
+            # without the lock beside the next holder (see _LOCK_FOLDER_WAIT_S)
+            now = time.monotonic()
+            if folder_deadline is None:
+                folder_deadline = now + _LOCK_FOLDER_WAIT_S
+            if now >= min(folder_deadline, deadline):
                 return None
+            time.sleep(_LOCK_FOLDER_POLL_S)
             continue
         except OSError:
             return None
+        folder_deadline = None
         try:
             locked = _os_lock(fd)
         except OSError:

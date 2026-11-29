@@ -627,8 +627,74 @@ class TestCacheLock:
         clock = FakeClock(monkeypatch)
         monkeypatch.setattr(repository.os, "open", no_file)
         with repository.cache_lock(tmp_path / "model.pt.lock", "model") as held:
-            assert not held and clock.slept == 0
+            assert not held
+            # (tried for a moment, as for a folder that is just being removed: not for as long
+            # as for a lock another run holds)
+            assert clock.slept == pytest.approx(repository._LOCK_FOLDER_WAIT_S, abs=2 * repository._LOCK_FOLDER_POLL_S)
+            assert repository._LOCK_FOLDER_WAIT_S < repository.LOCK_WAIT_S / 10
         assert "going on without the lock" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("error", [
+        FileExistsError(17, "Cannot create a file when that file already exists"),  # (WinError 183 of mkdir)
+        PermissionError(13, "Access is denied"),
+        FileNotFoundError(2, "No such file or directory"),
+    ])
+    @pytest.mark.parametrize("step", ["mkdir", "open"])
+    def test_a_folder_that_is_just_being_removed_is_tried_again(self, tmp_path, monkeypatch, error, step):
+        from modules import repository
+
+        # The run that gave the lock back removes the empty folder. On Windows it is still
+        # there for a moment, but nothing can be made in it and it cannot be made anew: this
+        # run must not go on without the lock for that, beside the run that takes it next
+        clock = FakeClock(monkeypatch)
+        folder = tmp_path / "entry"
+        lock = folder / "model.pt.lock"
+        failures = {"left": 3}
+        real_mkdir, real_open = Path.mkdir, repository.os.open
+
+        def mkdir(self, *args, **kwargs):
+            if step == "mkdir" and self == folder and failures["left"] > 0:
+                failures["left"] -= 1
+                raise error
+            return real_mkdir(self, *args, **kwargs)
+
+        def open_(path, flags, *args, **kwargs):
+            if step == "open" and Path(path) == lock and failures["left"] > 0:
+                failures["left"] -= 1
+                raise error
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "mkdir", mkdir)
+        monkeypatch.setattr(repository.os, "open", open_)
+        with repository.cache_lock(lock, "model") as held:
+            assert held and failures["left"] == 0
+            assert clock.slept == pytest.approx(3 * repository._LOCK_FOLDER_POLL_S)
+            assert is_locked(lock)
+
+    def test_the_wait_for_the_folder_starts_anew_after_the_file_could_be_opened(self, tmp_path, monkeypatch):
+        from modules import repository
+
+        # (the folder is removed twice while this run waits for the lock of another one)
+        clock = FakeClock(monkeypatch)
+        lock = tmp_path / "entry" / "model.pt.lock"
+        other = repository._acquire_lock(lock)
+        polls_per_wait = round(repository._LOCK_FOLDER_WAIT_S / repository._LOCK_FOLDER_POLL_S)
+        real_open, state = repository.os.open, {"calls": 0}
+
+        def open_(path, flags, *args, **kwargs):
+            state["calls"] += 1
+            # most of the wait for the folder, then the file opens (and is held by the other run), twice
+            if state["calls"] % polls_per_wait != 0 and state["calls"] < 2 * polls_per_wait:
+                raise PermissionError(13, "Access is denied")
+            if state["calls"] == 2 * polls_per_wait + 1:
+                repository._release_lock(lock, other)
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(repository.os, "open", open_)
+        held = repository._acquire_lock(lock)
+        assert held is not None  # (it did not give up after the first wait for the folder was used up)
+        assert clock.slept > repository._LOCK_FOLDER_WAIT_S
+        repository._release_lock(lock, held)
 
     def test_a_system_without_file_locking_is_no_error(self, tmp_path, monkeypatch, capsys):
         from modules import repository
