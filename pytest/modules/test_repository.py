@@ -106,14 +106,15 @@ def repo(monkeypatch):
     monkeypatch.setattr(rp, "_synced", {})
     monkeypatch.setattr(lyrics_sources, "_loaded_sources", {})
     # The copies of the plugins the runs of a test make for themselves are removed with the
-    # test, also when it fails (and those of a test that put the list of the program back)
+    # test, also when it fails: those in this list, which is the test's own through its end (a
+    # test undoes patches of its own in a monkeypatch.context(), not all of them)
     copies = []
     monkeypatch.setattr(rp, "_own_copies", copies)
     try:
         yield fake
     finally:
+        assert rp._own_copies is copies, "a test put the list of the program back before its end"
         rp._remove_own_copies(copies)
-        rp._remove_own_copies()
 
 
 def pitch_model_bytes(tmp_path, value=0.5) -> bytes:
@@ -809,9 +810,24 @@ class TestSyncPlugins:
                 seen.append(repository.lock_state(rp._lock_of(staging)))
             return real(req, timeout)
 
+        # ... and while the downloads are put in their places and the list of the files is written
+        published = []
+        real_replace = repository.os.replace
+
+        def replace(src, dst):
+            src, dst = Path(src), Path(dst)
+            if dst.parent == root or (root / "plugins") in dst.parents:  # the list, a file in its place
+                staging, = [p for p in root.glob("plugins.staging.*") if p.is_dir()]
+                published.append((dst.name, repository.lock_state(rp._lock_of(staging))))
+            return real_replace(src, dst)
+
         monkeypatch.setattr(repository.urllib.request, "urlopen", urlopen)
+        monkeypatch.setattr(repository.os, "replace", replace)
         synced(tmp_path)
         assert seen == [True] * len(self.PLUGINS)
+        assert sorted(published) == sorted([(Path(path).name, True) for path in self.PLUGINS]
+                                           + [("plugins.json", True)])
+        assert published[-1] == ("plugins.json", True)  # (the list last, still under the lock)
         assert not list(root.glob("plugins.staging*"))  # (the folder and its lock go with the update)
 
     def test_where_files_cannot_be_locked_no_folder_is_removed_for_its_age(self, repo, tmp_path, monkeypatch):
@@ -1027,7 +1043,6 @@ class TestSyncPlugins:
     def test_the_list_of_the_files_is_not_written_for_a_folder_another_run_changed(
             self, repo, tmp_path, monkeypatch, capsys):
         # (a run that went on without the lock; another one changes a file after this one put it in place)
-        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
         repo.files = dict(self.FILES)
         folder = tmp_path / "owner__repo" / "plugins"
         real_replace = repository.os.replace
@@ -1037,13 +1052,13 @@ class TestSyncPlugins:
             if Path(dst) == folder / "first.lyrics.py":
                 Path(dst).write_bytes(b"# of another run\n")
 
-        monkeypatch.setattr(repository.os, "replace", changed_by_another_run_after)
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
-        assert "could not download the plugins" in capsys.readouterr().out
-        assert not (tmp_path / "owner__repo" / "plugins.json").exists()
+        with monkeypatch.context() as patched:
+            patched.setattr(repository, "_acquire_lock", lambda lock_file: None)
+            patched.setattr(repository.os, "replace", changed_by_another_run_after)
+            assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+            assert "could not download the plugins" in capsys.readouterr().out
+            assert not (tmp_path / "owner__repo" / "plugins.json").exists()
         # the next run brings the folder up to date and notes it
-        monkeypatch.undo()
-        monkeypatch.setattr(repository.urllib.request, "urlopen", repo.urlopen)
         assert synced(tmp_path) == folder
         assert files_in(folder) == self.PLUGINS
 
@@ -1098,21 +1113,21 @@ class TestSyncPlugins:
         assert (cached / "first.lyrics.py").read_bytes() == old["first.lyrics.py"]
 
     def test_while_another_run_holds_the_lock_the_cached_folder_is_left_alone(self, repo, tmp_path, monkeypatch):
-        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
-        monkeypatch.setattr(repository, "_is_held_by_another", lambda lock_file: True)
         root = tmp_path / "owner__repo"
         repo.files = dict(self.FILES)
-        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
-        assert files_in(folder) == self.PLUGINS and folder.name.startswith("plugins.run.")
-        assert not (root / "plugins").exists() and not (root / "plugins.json").exists()
+        with monkeypatch.context() as patched:
+            patched.setattr(repository, "_acquire_lock", lambda lock_file: None)
+            patched.setattr(repository, "_is_held_by_another", lambda lock_file: True)
+            folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+            assert files_in(folder) == self.PLUGINS and folder.name.startswith("plugins.run.")
+            assert not (root / "plugins").exists() and not (root / "plugins.json").exists()
         # nor is a cached folder removed for a repository that has none any more
-        monkeypatch.undo()
-        monkeypatch.setattr(repository.urllib.request, "urlopen", repo.urlopen)
         cached = synced(tmp_path)
-        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
-        monkeypatch.setattr(repository, "_is_held_by_another", lambda lock_file: True)
-        repo.files = {"segmentation.pt": b"SEG"}
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        with monkeypatch.context() as patched:
+            patched.setattr(repository, "_acquire_lock", lambda lock_file: None)
+            patched.setattr(repository, "_is_held_by_another", lambda lock_file: True)
+            repo.files = {"segmentation.pt": b"SEG"}
+            assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
         assert files_in(cached) == self.PLUGINS
 
     def test_every_run_gets_a_copy_of_its_own(self, repo, tmp_path):
@@ -1161,7 +1176,6 @@ class TestSyncPlugins:
         assert files_in(rp.sync_plugins("owner/repo", cache=tmp_path)) == self.PLUGINS
 
     def test_the_copies_of_a_run_are_removed_when_it_ends(self, repo, tmp_path, monkeypatch):
-        monkeypatch.setattr(rp, "_own_copies", [])
         repo.files = dict(self.FILES)
         root = tmp_path / "owner__repo"
         first = rp.sync_plugins("owner/repo", cache=tmp_path)
@@ -1260,7 +1274,6 @@ class TestSyncPlugins:
         import time
 
         # (the same run looks lyrics up a second time, more than an hour into its conversion)
-        monkeypatch.setattr(rp, "_own_copies", [])
         repo.files = dict(self.FILES)
         first = rp.sync_plugins("owner/repo", cache=tmp_path)
         long_ago = time.time() - repository.LEFTOVER_AGE_S - 3600

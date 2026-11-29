@@ -257,13 +257,21 @@ def matches_sha(file: Path, sha: str, name: str | None = None) -> bool:
 
 
 def download(url: str, token: str | None, target: Path, sha: str, size: int | None,
-             check: Callable[[Path], None] | None = None, max_bytes: int | None = None) -> None:
+             check: Callable[[Path], None] | None = None, max_bytes: int | None = None,
+             part: Path | None = None) -> None:
     """Download the raw content at ``url`` to ``target``. Only a complete copy
     with the SHA ``sha`` that passes ``check`` (it raises ``ValueError`` for a
-    file that is not what it should be) replaces it. A download of more than
-    ``max_bytes`` is broken off."""
+    file that is not what it should be) replaces it, in one step (see
+    ``os.replace``): at ``target`` there is never a file in the making. A
+    download of more than ``max_bytes`` is broken off.
+
+    ``part``: the file the download is written to before (next to
+    ``target``; by default one of a name of its own)."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(target.parent), suffix=".part")
+    if part is None:
+        fd, tmp = tempfile.mkstemp(dir=str(target.parent), suffix=".part")
+    else:
+        fd, tmp = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), str(part)
     try:
         received = 0
         with os.fdopen(fd, "wb") as out, \
@@ -716,6 +724,11 @@ def _fetch(owner: str, repo: str, path: str, token: str | None, target: Path, wh
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the cached {what} was replaced by "
                   f"another run meanwhile, and its SHA is not noted yet - it is not used")
             return None
+        # The path is handed out, not an open file: another run may replace the copy before the
+        # caller opens it. That is no harm: the only writer of this path is download(), which puts
+        # a file there in one step (os.replace) and only one that arrived complete, has the SHA
+        # of the repository and passed the check of its kind. So whichever file the caller
+        # opens, it is a whole model of this kind, never one in the making.
         return str(target)
     except Exception as e:  # noqa: BLE001 - fall back to the cache, never abort the conversion
         if updating or not locked:
@@ -781,7 +794,8 @@ def _update(url: str, token: str | None, target: Path, sha_file: Path, sha: str,
     the note moved to ``sha_file`` last: whichever of the two SHAs the copy
     has after an update that was broken off, it is one that was checked. The
     staged note and the file being downloaded have names no other run uses,
-    so a run that fails beside this one removes only its own.
+    so a run that fails beside this one removes only its own; the update
+    holds a lock of its own for as long as it has them in the making.
 
     When the copy was replaced and only the note cannot be moved, the copy
     is the new file all the same: it is used when it (still) has the SHA of
@@ -799,10 +813,70 @@ def _update(url: str, token: str | None, target: Path, sha_file: Path, sha: str,
     """
     print(f"{ULTRASINGER_HEAD} Downloading {named}")
     target.parent.mkdir(parents=True, exist_ok=True)
-    staged = sha_file.with_name(f"{sha_file.name}.new.{run_id()}")
+    update = run_id()
+    staged, part = _staged_note_of(sha_file, update), _part_of(target, update)
+    # The files this update has in the making are its own for as long as it holds this lock: a
+    # later run only removes such files of an update whose lock it could take (see
+    # _remove_abandoned_updates)
+    lock = _update_lock_of(target, update)
+    held = hold_lock(lock)
+    try:
+        if _update_with(url, token, target, sha_file, sha, size, check, what, locked, staged, part):
+            _remove_abandoned_updates(target, sha_file)
+    finally:
+        drop_lock(lock, held)
+
+
+def _staged_note_of(sha_file: Path, update: str) -> Path:
+    return sha_file.with_name(f"{sha_file.name}.new.{update}")
+
+
+def _part_of(target: Path, update: str) -> Path:
+    return target.with_name(f"{target.name}.{update}.part")
+
+
+def _update_lock_of(target: Path, update: str) -> Path:
+    return target.with_name(f"{target.name}.update.{update}.lock")
+
+
+def _remove_abandoned_updates(target: Path, sha_file: Path) -> None:
+    """Remove what updates of the cached copy ``target`` left in the making
+    whose run was ended at once: the staged SHA note and the part file of an
+    update whose lock is older than ``LEFTOVER_AGE_S`` and can be taken.
+    The lock is held while they are removed. Files of an update whose lock
+    is held, or cannot be taken or told (no lock file, no file locking
+    here), are left: their age alone does not say that the run was ended."""
+    prefix, suffix = f"{target.name}.update.", ".lock"
+    try:
+        locks = list(target.parent.glob(glob.escape(prefix) + "*" + suffix))
+    except OSError:
+        return
+    for lock in locks:
+        update = lock.name[len(prefix):-len(suffix)]
+        try:
+            if time.time() - lock.stat().st_mtime <= LEFTOVER_AGE_S:
+                continue
+        except OSError:
+            continue
+        held = hold_lock(lock)
+        if held is None:
+            continue
+        try:
+            _remove(_staged_note_of(sha_file, update))
+            _remove(_part_of(target, update))
+        finally:
+            drop_lock(lock, held)
+
+
+def _update_with(url: str, token: str | None, target: Path, sha_file: Path, sha: str, size: int | None,
+                 check: Callable[[Path], None] | None, what: str, locked: bool, staged: Path,
+                 part: Path) -> bool:
+    """The steps of ``_update`` with the files of the update, ``staged`` and
+    ``part``. Returns whether the SHA is noted in ``sha_file`` (not when it
+    is only noted in ``staged``, which is left then)."""
     staged.write_text(sha, encoding="utf-8")
     try:
-        download(url, token, target, sha, size, check=check)
+        download(url, token, target, sha, size, check=check, part=part)
     except BaseException:
         _remove(staged)
         raise
@@ -822,8 +896,4 @@ def _update(url: str, token: str | None, target: Path, sha_file: Path, sha: str,
     if not noted:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the SHA of the downloaded {what} could "
               f"not be noted in {sha_file.name} - it is noted the next time")
-        return
-    if locked:
-        # (without the lock, an old file in the making may be of a run that is still at work)
-        remove_leftovers(target.parent, glob.escape(sha_file.name) + ".new*")
-        remove_leftovers(target.parent, "*.part")
+    return noted
