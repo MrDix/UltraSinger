@@ -75,6 +75,7 @@ _DEFAULTS = {
     "training_exclude": "",
     "training_model": "",
     "training_epochs": 30,
+    "training_pitch_context_model": "",
     "keep_numbers": False,
     # Lyrics Lookup
     "disable_lyrics_lookup": False,

@@ -580,6 +580,7 @@ class MainWindow(QMainWindow):
         if self._training_dialog is None:
             dialog = TrainingDialog(self._config, self)
             dialog.model_ready.connect(self._settings_tab.set_segmentation_model)
+            dialog.pitch_context_model_ready.connect(self._settings_tab.set_pitch_context_model)
             dialog.running_changed.connect(self._settings_tab.set_training_running)
             dialog.ended.connect(lambda message: self._queue_tab.append_log(f"[Training] {message}"))
             self._training_dialog = dialog

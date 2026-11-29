@@ -44,8 +44,12 @@ you already use will do (`--segmentation_model` or
 it does not have to be trained from the same examples as the pitch context
 model.
 
-In the GUI: Settings → Experimental Features → **Pitch Context Model** (the
-file) and **Pitch Context** (Off / Balanced / Strong). Both are also in the
+In the GUI, steps 1 to 3 can be done in the training window (**Train...** next to
+the Segmentation Model setting): **Start Training** extracts the examples and trains
+the segmentation model, **Train Pitch Context Model** then trains this model from the
+same work folder and sets it as Pitch Context Model. Settings → Experimental
+Features → **Pitch Context Model** (the file) and **Pitch Context** (Off / Balanced /
+Strong) use it. Both are also in the
 settings of a single song, so one song can be converted with and without it.
 
 ## What the model sees and decides
