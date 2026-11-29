@@ -662,7 +662,9 @@ class TestSyncPlugins:
         root = tmp_path / "owner__repo"
         assert files_in(folder) == {path[len("plugins/"):]: content for path, content in repo.files.items()
                                     if path.startswith("plugins/")}
-        assert sorted(p.name for p in root.iterdir()) == ["plugins", "plugins.json"]
+        # (a run that could not take the lock keeps the copy of its own: it is not in the making)
+        assert sorted(p.name for p in root.iterdir() if not p.name.startswith("plugins.run.")) == [
+            "plugins", "plugins.json"]
         repo.fail = urllib.error.URLError("no network")
         assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
         repo.fail = None
@@ -700,8 +702,12 @@ class TestSyncPlugins:
 
         self._second_run_inside_a_download_of_the_first(repo, monkeypatch, failing_run)
         assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
-        assert results["second"] == folder  # (the copy from before, which was whole then)
+        # the copy from before, which was whole then: in a folder of its own, which the run that
+        # holds the lock does not change (the cached folder has the new files by now)
+        assert results["second"] != folder and results["second"].parent == folder.parent
+        assert files_in(results["second"]) == self.PLUGINS
         self._whole(repo, tmp_path, folder)
+        assert files_in(folder) != self.PLUGINS
 
     def test_two_runs_at_once_that_both_succeed(self, repo, tmp_path, monkeypatch):
         self._no_waiting(monkeypatch)
@@ -710,7 +716,7 @@ class TestSyncPlugins:
         self._second_run_inside_a_download_of_the_first(
             repo, monkeypatch, lambda: results.update(second=rp.sync_plugins("owner/repo", cache=tmp_path)))
         folder = rp.sync_plugins("owner/repo", cache=tmp_path)
-        assert results["second"] == folder
+        assert results["second"] != folder and files_in(results["second"]) == self.PLUGINS
         self._whole(repo, tmp_path, folder)
 
     def test_a_run_that_waited_for_the_lock_downloads_nothing(self, repo, tmp_path, monkeypatch):
@@ -954,13 +960,88 @@ class TestSyncPlugins:
         assert files_in(folder) == self.PLUGINS
 
     def test_without_the_lock_the_sync_goes_on_as_ever(self, repo, tmp_path, monkeypatch, capsys):
+        # (no run holds the lock: files cannot be locked here)
         monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
         repo.files = dict(self.FILES)
+        cached = tmp_path / "owner__repo" / "plugins"
         folder = rp.sync_plugins("owner/repo", cache=tmp_path)
         assert files_in(folder) == self.PLUGINS
         assert "going on without the lock" in capsys.readouterr().out
+        # the cached folder is brought up to date all the same (each file was downloaded once),
+        # and the run is given a copy of its own
+        assert files_in(cached) == self.PLUGINS and folder != cached
+        assert repo.downloads() == len(self.PLUGINS)
         repo.fail = urllib.error.URLError("no network")
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        offline = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(offline) == self.PLUGINS and offline not in (cached, folder)
+
+    def test_a_run_without_the_lock_never_gets_files_of_two_states(self, repo, tmp_path, monkeypatch):
+        # The run that holds the lock brings the cached folder from one state of the repository
+        # to the next while the run without the lock collects its files: each file it takes
+        # from the cached folder is compared with the one list it goes by
+        repo.files = dict(self.FILES)
+        cached = rp.sync_plugins("owner/repo", cache=tmp_path)
+        old = dict(self.PLUGINS)
+        new = {"first.lyrics.py": source("first, changed"), "second.lyrics.py": source("second, changed")}
+        for name, content in new.items():
+            repo.files["plugins/" + name] = content
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        monkeypatch.setattr(repository, "_is_held_by_another", lambda lock_file: True)
+        real_copy = rp.shutil.copyfile
+
+        def changed_by_the_holder_meanwhile(src, dst):
+            # (after this run listed the old state offline, or the new one online)
+            (cached / "second.lyrics.py").write_bytes(
+                old["second.lyrics.py"] if online else new["second.lyrics.py"])
+            return real_copy(src, dst)
+
+        monkeypatch.setattr(rp.shutil, "copyfile", changed_by_the_holder_meanwhile)
+        # with network access: the list is the new one; what is cached of the old one is downloaded
+        online = True
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(folder) == {**old, **new} and folder != cached
+        # without: the list is the one of the cached folder; a file that is another one by now
+        # cannot be had, and the run gets no plugins rather than files of two states
+        online = False
+        (cached / "second.lyrics.py").write_bytes(old["second.lyrics.py"])
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        # the cached folder was not changed by the run without the lock (another run holds it)
+        assert (cached / "first.lyrics.py").read_bytes() == old["first.lyrics.py"]
+
+    def test_while_another_run_holds_the_lock_the_cached_folder_is_left_alone(self, repo, tmp_path, monkeypatch):
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        monkeypatch.setattr(repository, "_is_held_by_another", lambda lock_file: True)
+        root = tmp_path / "owner__repo"
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(folder) == self.PLUGINS and folder.name.startswith("plugins.run.")
+        assert not (root / "plugins").exists() and not (root / "plugins.json").exists()
+        # nor is a cached folder removed for a repository that has none any more
+        monkeypatch.undo()
+        monkeypatch.setattr(repository.urllib.request, "urlopen", repo.urlopen)
+        cached = rp.sync_plugins("owner/repo", cache=tmp_path)
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        monkeypatch.setattr(repository, "_is_held_by_another", lambda lock_file: True)
+        repo.files = {"segmentation.pt": b"SEG"}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert files_in(cached) == self.PLUGINS
+
+    def test_the_copies_of_runs_of_long_ago_are_removed(self, repo, tmp_path, monkeypatch):
+        import os
+        import time
+
+        repo.files = dict(self.FILES)
+        root = tmp_path / "owner__repo"
+        long_ago, at_work = root / "plugins.run.17-ba9876543210", root / "plugins.run.4242-0123456789ab"
+        for folder in (long_ago, at_work):
+            folder.mkdir(parents=True)
+            (folder / "first.lyrics.py").write_bytes(b"a copy")
+        old = time.time() - repository.LEFTOVER_AGE_S - 60
+        os.utime(long_ago, (old, old))
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert not long_ago.exists() and at_work.exists()
 
     def test_a_folder_without_its_list_of_files_is_brought_up_to_date(self, repo, tmp_path):
         # (as a run that was ended while it changed the folder leaves it)

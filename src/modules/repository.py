@@ -444,18 +444,48 @@ def _release_lock(lock_file: Path, fd: int) -> None:
         _remove(lock_file)
 
 
+class LockState:
+    """Whether a run holds a lock (it is true then). ``busy``: it does not,
+    because another run holds it (and not because files cannot be locked
+    here, or the lock file cannot be written)."""
+
+    def __init__(self, held: bool, busy: bool = False):
+        self.held, self.busy = held, busy and not held
+
+    def __bool__(self) -> bool:
+        return self.held
+
+
+def _is_held_by_another(lock_file: Path) -> bool:
+    """Whether another holder has the lock right now."""
+    try:
+        fd = os.open(lock_file, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        if _os_lock(fd):
+            _os_unlock(fd)
+            return False
+        return True
+    except OSError:
+        return False
+    finally:
+        _close(fd)
+
+
 @contextmanager
 def cache_lock(lock_file: Path, what: str):
     """Hold the lock ``lock_file`` while cached files are changed, so that
     one run at a time changes them. Fails open: when the lock cannot be
     taken (see ``_acquire_lock``), that is told and the run goes on without
-    it. Yields whether the lock is held."""
+    it. Yields whether the lock is held (a ``LockState``)."""
     fd = _acquire_lock(lock_file)
+    state = LockState(fd is not None, busy=fd is None and _is_held_by_another(lock_file))
     if fd is None:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the cached {what} could not be locked for the "
               f"update (another run may be updating it) - going on without the lock")
     try:
-        yield fd is not None
+        yield state
     finally:
         if fd is not None:
             _release_lock(lock_file, fd)
@@ -497,12 +527,16 @@ def _staged_notes(sha_file: Path) -> list[Path]:
     """The staged SHA notes next to a cached copy (see ``_cached_sha``), the
     newest first. Each run stages a note of its own name
     (``<file>.sha.new.<run>``)."""
-    notes = []
     try:
-        for note in sha_file.parent.glob(glob.escape(sha_file.name) + ".new*"):
-            notes.append((note.stat().st_mtime, note.name, note))
+        found = list(sha_file.parent.glob(glob.escape(sha_file.name) + ".new*"))
     except OSError:
-        pass
+        found = []
+    notes = []
+    for note in found:
+        try:
+            notes.append((note.stat().st_mtime, note.name, note))
+        except OSError:
+            continue  # (gone since it was listed, moved into place by its run: the others are still read)
     return [note for _mtime, _name, note in sorted(notes, reverse=True)]
 
 
@@ -636,9 +670,10 @@ def _fetch(owner: str, repo: str, path: str, token: str | None, target: Path, wh
                     f"{what} {blue_highlighted(f'{owner}/{repo}/{path}')}", what, locked)
         return str(target)
     except Exception as e:  # noqa: BLE001 - fall back to the cache, never abort the conversion
-        if updating:
-            # The update may have failed before or after the copy was replaced: the file that
-            # is there now is only used when a note says which one it is
+        if updating or not locked:
+            # The update may have failed before or after the copy was replaced, and without the
+            # lock another run may have replaced it since it was read: the file that is there
+            # now is only used when a note says which one it is
             try:
                 cached_sha = _cached_sha(target, sha_file, what, tell=False)[0]
             except Exception:  # noqa: BLE001

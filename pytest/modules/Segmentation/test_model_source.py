@@ -1014,6 +1014,69 @@ class TestFetchUnderTheLock:
         # the note is not the one of MODEL-2, which the copy is not
         assert sha_file.read_text(encoding="utf-8") == blob_sha(b"MODEL-1") and not staged_notes(path)
 
+    def test_without_the_lock_the_copy_is_checked_again_before_it_is_handed_out_offline(
+            self, github, tmp_path, monkeypatch, capsys):
+        from modules import repository
+
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        # the copy is as it was noted: it is used without network access
+        github.fail = urllib.error.URLError("no network")
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert "using the cached copy" in capsys.readouterr().out
+
+        # While this run asks the repository, another run puts a new model in the place of the
+        # copy and has not noted its SHA yet: the file is not the model this run read the note of
+        def replaced_by_another_run_meanwhile(req, timeout=None):
+            path.write_bytes(b"MODEL-2")
+            raise urllib.error.URLError("no network")
+
+        monkeypatch.setattr(ms.urllib.request, "urlopen", replaced_by_another_run_meanwhile)
+        assert ms.fetch_model("owner/repo", cache=tmp_path) is None
+        out = capsys.readouterr().out
+        assert "using the cached copy" not in out and "could not download the segmentation model" in out
+
+    def test_the_state_of_the_lock(self, tmp_path, monkeypatch):
+        from modules import repository
+
+        FakeClock(monkeypatch)
+        lock = tmp_path / "entry" / "model.pt.lock"
+        with repository.cache_lock(lock, "model") as first:
+            assert first and not first.busy
+            with repository.cache_lock(lock, "model") as second:
+                assert not second and second.busy  # (another run holds it)
+        monkeypatch.setattr(repository, "_os_lock", lambda fd: (_ for _ in ()).throw(OSError("no locking")))
+        with repository.cache_lock(lock, "model") as third:
+            assert not third and not third.busy  # (files cannot be locked here)
+
+    def test_a_staged_note_that_is_gone_when_it_is_looked_at_does_not_hide_the_others(
+            self, github, tmp_path, monkeypatch):
+        import os
+        import time
+        from modules import repository
+
+        # An update was broken off after the copy was replaced: its staged note is the only one
+        # that fits. Another staged note, listed with it, is moved away by its run meanwhile
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        sha_file = path.with_name(path.name + ".sha")
+        path.write_bytes(b"MODEL-2")
+        older = path.with_name(path.name + ".sha.new.17-ba9876543210")
+        older.write_text(blob_sha(b"MODEL-2"), encoding="utf-8")
+        before = time.time() - 60
+        os.utime(older, (before, before))
+        newest = path.with_name(path.name + ".sha.new.99-ffffffffffff")
+        newest.write_text(blob_sha(b"MODEL-3"), encoding="utf-8")
+        gone = path.with_name(path.name + ".sha.new.4242-0123456789ab")
+        real_glob = Path.glob
+
+        def listed_with_one_that_is_gone(self, pattern, *args, **kwargs):
+            found = list(real_glob(self, pattern, *args, **kwargs))
+            return [found[0], gone, *found[1:]] if self == path.parent and ".new" in pattern else found
+
+        monkeypatch.setattr(Path, "glob", listed_with_one_that_is_gone)
+        assert repository._staged_notes(sha_file) == [newest, older]  # the newest first, as ever
+        assert repository._cached_sha(path, sha_file, "model") == (blob_sha(b"MODEL-2"), True)
+
     def test_under_the_lock_the_copy_is_not_read_a_second_time_for_its_note(self, github, tmp_path, monkeypatch):
         from modules import repository
 
@@ -1036,6 +1099,7 @@ class TestFetchUnderTheLock:
         cache.mkdir()
         github.served = b"MOD"  # the download breaks off
         assert ms.fetch_model("owner/repo", cache=cache) is None
+        assert list(cache.iterdir()) == []  # (right after it, not only after a later fetch)
         github.served, github.fail = None, urllib.error.URLError("no network")
         assert ms.fetch_model("owner/repo", cache=cache) is None
         assert list(cache.iterdir()) == []
