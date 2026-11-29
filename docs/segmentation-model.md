@@ -120,6 +120,22 @@ skipped as well (it reports how many songs it skipped). Charts with sloppy timin
 model can only be as good as the charts it learns from. Several hundred
 well-timed songs are a good start; more data keeps helping.
 
+**Only hand-made charts.** The model learns how charts made by people look. A
+folder of songs converted with UltraSinger is no training data: the model would
+learn the mistakes of the conversion and make the charts worse. Charts whose
+`#CREATOR` names UltraSinger (as every chart it converts does) or carries the
+score that UltraSinger appends to it (as a chart it re-pitched with a score does)
+are skipped:
+`extract` leaves them out and reports how many (when resuming, it removes the
+data it extracted for them before), and `train` leaves out their examples in a
+work folder extracted before (it finds the charts through the work folder's
+`songs.json`). A chart edited by hand after a conversion still names UltraSinger
+and is skipped as well. A chart re-pitched without a score leaves no mark, and
+charts from other tools are not recognised, so keep them out of the library you
+train on. `extract` warns when fewer than 100 songs are left to extract. `train` stops with a message when fewer than
+100 usable songs are left (`--min-songs`); in the GUI the training window shows
+that message.
+
 The model learns the **style** of your charts too — how long held notes are,
 whether runs are split into many notes, what is marked as freestyle.
 
@@ -152,7 +168,7 @@ uv run python tools/chart_benchmark.py compare "D:\ChartBench" baseline model
 
 | Option | Meaning |
 |---|---|
-| `--exclude FILE ...` | `songs.json` files (e.g. a chart benchmark sample) whose songs are skipped — also when resuming; data already extracted for them is removed |
+| `--exclude FILE ...` | `songs.json` files (e.g. a chart benchmark sample) whose songs are skipped — also when resuming; data already extracted for them is removed (as for charts that UltraSinger made, which are always skipped) |
 | `--limit N` | only process the first N songs |
 
 `train WORKDIR --out MODEL.pt`
@@ -164,6 +180,7 @@ uv run python tools/chart_benchmark.py compare "D:\ChartBench" baseline model
 | `--batch-size` | 24 | 10-second windows per step |
 | `--val-fraction` | 0.05 | share of songs held out for validation and threshold tuning |
 | `--min-ref-fit` | 0.5 | skip songs whose chart fits the vocal worse than this |
+| `--min-songs` | 100 | refuse to train on fewer usable songs (at least 4) |
 | `--seed` | 42 | random seed (validation split, training order) |
 | `--cpu` | off | train on the CPU (much slower) |
 

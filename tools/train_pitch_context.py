@@ -31,7 +31,11 @@ Workflow::
         --pitch_context balanced --pitch_context_model D:/SegTrain/pitch_context.npz
 
 Songs of a chart benchmark sample must not be trained on (``extract
---exclude`` of the segmentation tool, or ``--exclude`` here). Training needs
+--exclude`` of the segmentation tool, or ``--exclude`` here). The model can only
+learn from hand-made charts: examples of charts that UltraSinger made or
+re-pitched (``#CREATOR:UltraSinger ...``, or a creator with the score UltraSinger
+appends; told by the work folder's songs.json) are left out,
+and fewer than ``--min-songs`` usable songs (50) are refused. Training needs
 scikit-learn, which is installed with UltraSinger. See docs/pitch-context-model.md.
 """
 
@@ -49,7 +53,9 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import chart_benchmark as cb  # noqa: E402
 from modules.Pitcher import pitch_context  # noqa: E402
 from modules.Pitcher.pitch_context import (  # noqa: E402
     N_OUTPUTS, SHIFTS, STRENGTHS, PitchContextModel, PitchTrack, choose_shifts, note_features, track_pitch,
@@ -60,6 +66,12 @@ FRAME_MS = 10  # the grid the charts are compared on (as tools/chart_benchmark.p
 PITCHED_KIND_CODES = (0, 1)
 MIN_NOTES = 50  # pitched notes a song needs to be learned from
 _KEEP = SHIFTS.index(0)
+
+
+# Fewer songs than this teach a model too little to rely on: a model trained on 80
+# songs gave most of the gain of one trained on 1255 (docs/pitch-context-model.md),
+# fewer were not measured
+MIN_TRAINING_SONGS = 50
 
 
 def require_outside_repo(path: Path, what: str) -> Path:
@@ -184,6 +196,32 @@ def find_examples(data: Path) -> list[Path]:
     inner = data / "data"
     files = sorted(inner.glob("*.npz")) if inner.is_dir() else []
     return files or sorted(data.glob("*.npz"))
+
+
+def work_folder_songs(data: Path) -> Path:
+    """The songs.json of the work folder whose examples ``data`` holds: the work
+    folder itself, or the work folder of its ``data`` folder."""
+    if not (data / "songs.json").is_file() and data.name.lower() == "data" and not any(
+            (data / "data").glob("*.npz")):
+        return data.parent / "songs.json"
+    return data / "songs.json"
+
+
+def generated_example_ids(data: Path) -> set[str]:
+    """The names of the examples whose chart UltraSinger made; says what it found."""
+    songs_path = work_folder_songs(data)
+    if not songs_path.is_file():
+        print(f"no songs.json beside the examples in {data}: charts that UltraSinger made cannot "
+              f"be told apart and are used as well", flush=True)
+        return set()
+    try:
+        generated, unread = cb.generated_song_ids(json.loads(songs_path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        raise SystemExit(f"{songs_path} cannot be read ({e})") from None
+    if unread:
+        print(f"{unread} charts of {songs_path} could not be read to check whether UltraSinger made "
+              f"them; their examples are used", flush=True)
+    return generated
 
 
 def excluded_ids(values: list[str] | None) -> set[str]:
@@ -341,6 +379,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="skip songs whose chart fits the vocal worse than this (0-1)")
     p.add_argument("--trees", type=int, default=300, help="trees per model output at most")
     p.add_argument("--limit", type=int, default=0, help="only use the first N examples (0 = all)")
+    p.add_argument("--min-songs", type=int, default=MIN_TRAINING_SONGS,
+                   help=f"refuse to train on fewer usable songs (default {MIN_TRAINING_SONGS})")
     p.add_argument("--seed", type=int, default=0)
     return p
 
@@ -354,6 +394,8 @@ def main(argv: list[str] | None = None) -> int:
     most_trees = pitch_context._MAX_TREES // N_OUTPUTS  # (a model file with more trees is refused)
     if not 1 <= args.trees <= most_trees:
         raise SystemExit(f"--trees must be at least 1 and at most {most_trees}")
+    if args.min_songs < 2:
+        raise SystemExit("--min-songs must be at least 2")
     if not 0.0 <= args.val_fraction < 1.0:
         raise SystemExit("--val-fraction must be at least 0 and below 1")
     try:
@@ -369,14 +411,22 @@ def main(argv: list[str] | None = None) -> int:
         kept = [f for f in files if f.stem not in excluded]
         print(f"{len(files) - len(kept)} of {len(files)} examples left out (--exclude)", flush=True)
         files = kept
+    generated = generated_example_ids(data)
+    kept = [f for f in files if f.stem not in generated]
+    if len(kept) < len(files):
+        print(f"{len(files) - len(kept)} examples left out whose chart UltraSinger made: a model learns "
+              f"only from hand-made charts", flush=True)
+        files = kept
     if args.limit:
         files = files[:args.limit]
     if not files:
         raise SystemExit(f"no training examples (*.npz) in {data} - run 'train_segmentation.py extract' first")
     started = time.time()
     songs = load_songs(files, args.min_ref_fit)
-    if len(songs) < 2:
-        raise SystemExit(f"only {len(songs)} usable songs in {data}")
+    if len(songs) < args.min_songs:
+        raise SystemExit(f"only {len(songs)} usable songs in {data}, a model needs at least "
+                         f"{args.min_songs}: hand-made charts that fit their vocal (see "
+                         f"docs/pitch-context-model.md)")
     names = sorted(songs)
     everything = stacked([songs[name] for name in names])
     already = evaluate_unchanged(everything)

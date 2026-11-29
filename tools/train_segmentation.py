@@ -20,6 +20,11 @@ Workflow::
 Use ``extract --exclude D:/ChartBench/songs.json`` so that songs of a chart
 benchmark sample are never trained on - otherwise the benchmark result is
 meaningless. See docs/segmentation-model.md.
+
+The model can only learn from hand-made charts: charts that UltraSinger made
+or re-pitched (``#CREATOR:UltraSinger ...``, or a creator with the score UltraSinger
+appends) are skipped, by ``extract`` and by ``train``, and
+``train`` refuses to run on fewer than ``--min-songs`` usable songs (100).
 """
 
 from __future__ import annotations
@@ -66,6 +71,11 @@ def require_outside_repo(path: Path, what: str) -> Path:
     except ValueError:
         return path
     raise SystemExit(f"the {what} must be outside the repository (it holds data derived from your library)")
+
+
+# Fewer songs than this teach a model too little: it would make the charts worse,
+# not better (several hundred well-timed songs are a good start)
+MIN_TRAINING_SONGS = 100
 
 
 def folder_key(folder: str) -> str:
@@ -133,20 +143,37 @@ def cmd_extract(args) -> int:
     if songs_path.exists():
         # Resuming: apply --exclude here too, and drop examples already extracted
         # for excluded songs - otherwise a benchmark could silently be trained on.
+        # Charts that UltraSinger made are dropped as well (a work folder extracted
+        # before they were skipped).
         songs = json.loads(songs_path.read_text(encoding="utf-8"))
+        generated_ids, _ = cb.generated_song_ids(songs)
         dropped = [s for s in songs if folder_key(s["folder"]) in excluded]
-        if dropped:
-            for s in dropped:
+        generated = [s for s in songs if str(s["id"]) in generated_ids and s not in dropped]
+        if dropped or generated:
+            for s in dropped + generated:
                 (data / f"{s['id']}.npz").unlink(missing_ok=True)
-            songs = [s for s in songs if folder_key(s["folder"]) not in excluded]
+            songs = [s for s in songs if s not in dropped and s not in generated]
             songs_path.write_text(json.dumps(songs, indent=1, ensure_ascii=False), encoding="utf-8")
+        if dropped:
             print(f"removed {len(dropped)} excluded songs (and their extracted data) from {songs_path}",
                   flush=True)
+        if generated:
+            print(f"removed {len(generated)} songs whose chart UltraSinger made (and their extracted "
+                  f"data) from {songs_path}", flush=True)
     else:
         cands = [c for c in cb.find_candidates(library) if folder_key(c["folder"]) not in excluded]
+        generated = [c for c in cands if cb.chart_file_is_generated(c["txt"])]
+        cands = [c for c in cands if c not in generated]
         songs = [{"id": f"tr_{i:05d}", **c} for i, c in enumerate(cands)]
         songs_path.write_text(json.dumps(songs, indent=1, ensure_ascii=False), encoding="utf-8")
         print(f"{len(songs)} training songs ({len(excluded)} excluded folders)", flush=True)
+        if generated:
+            print(f"skipped {len(generated)} charts that UltraSinger made: a model learns only from "
+                  f"hand-made charts", flush=True)
+    if len(songs) < MIN_TRAINING_SONGS:
+        # (the pitch context model needs fewer: tools/train_pitch_context.py)
+        print(f"warning: only {len(songs)} songs to extract; training a segmentation model needs at "
+              f"least {MIN_TRAINING_SONGS} usable songs (see docs/segmentation-model.md)", flush=True)
     if args.limit:
         songs = songs[:args.limit]
 
@@ -211,14 +238,26 @@ def frame_labels(d: dict, n_frames: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def load_dataset(workdir: Path, min_fit: float) -> list[tuple]:
-    """Usable examples; only songs still listed in songs.json (if present) are used."""
-    listed = None
+    """Usable examples; only songs still listed in songs.json (if present) are used,
+    and none whose chart UltraSinger made."""
+    listed, generated = None, set()
     songs_path = workdir / "songs.json"
     if songs_path.exists():
-        listed = {s["id"] for s in json.loads(songs_path.read_text(encoding="utf-8"))}
+        songs = json.loads(songs_path.read_text(encoding="utf-8"))
+        listed = {str(s["id"]) for s in songs}
+        generated, unread = cb.generated_song_ids(songs)
+        if generated:
+            print(f"skipped {len(generated)} songs whose chart UltraSinger made: a model learns only "
+                  f"from hand-made charts", flush=True)
+        if unread:
+            print(f"{unread} charts of {songs_path} could not be read to check whether UltraSinger "
+                  f"made them; their examples are used", flush=True)
+    else:
+        print(f"no songs.json in {workdir}: charts that UltraSinger made cannot be told apart "
+              f"and are used as well", flush=True)
     items, appended = [], 0
     for p in sorted((workdir / "data").glob("*.npz")):
-        if listed is not None and p.stem not in listed:
+        if listed is not None and (p.stem not in listed or p.stem in generated):
             continue
         d = load_example(p)
         if float(d["ref_fit"]) < min_fit:
@@ -314,9 +353,15 @@ def cmd_train(args) -> int:
     if args.epochs < 1 or args.steps < 1:
         raise SystemExit("--epochs and --steps must be at least 1")
     device ="cuda" if torch.cuda.is_available() and not args.cpu else "cpu"
+    if args.min_songs < 4:
+        raise SystemExit("--min-songs must be at least 4")
     items = load_dataset(workdir, args.min_ref_fit)
-    if len(items) < 4:
-        raise SystemExit(f"only {len(items)} usable songs in {workdir / 'data'} - run 'extract' first")
+    if not items:
+        raise SystemExit(f"no usable songs in {workdir / 'data'} - run 'extract' first")
+    if len(items) < args.min_songs:
+        raise SystemExit(f"only {len(items)} usable songs in {workdir / 'data'}, a model needs at least "
+                         f"{args.min_songs}: hand-made charts that fit their vocal (see "
+                         f"docs/segmentation-model.md, 'Which songs make good training data')")
     ids = sorted(i[0] for i in items)
     n_val = max(1, min(len(ids) // 2, round(len(ids) * args.val_fraction)))
     val_ids = set(random.Random(args.seed).sample(ids, n_val))
@@ -387,6 +432,8 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--val-fraction", type=float, default=0.05)
     t.add_argument("--min-ref-fit", type=float, default=0.5,
                    help="skip songs whose reference chart fits the vocal worse than this (0-1)")
+    t.add_argument("--min-songs", type=int, default=MIN_TRAINING_SONGS,
+                   help=f"refuse to train on fewer usable songs (default {MIN_TRAINING_SONGS})")
     t.add_argument("--seed", type=int, default=42)
     t.add_argument("--cpu", action="store_true", help="train on the CPU even if a GPU is available")
     t.set_defaults(func=cmd_train)

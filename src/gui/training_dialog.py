@@ -278,6 +278,7 @@ class TrainingDialog(QDialog):
         self._worker: TrainingWorker | None = None
         self._model_in_training = ""
         self._kind = SEGMENTATION  # what the current or last run trains
+        self._last_line = ""  # the last output line of the current run (shown when it fails)
         self._phase = ""  # the pass of a pitch context training ("Measuring", "Final model")
         self._project_root = _find_project_root()
         self._input_rows: list[QWidget] = []
@@ -289,15 +290,19 @@ class TrainingDialog(QDialog):
             "Learns from the hand-made charts in your song library where notes start, how long "
             "they are and which passages are charted at all. Every song is separated once (GPU "
             "recommended, about 20-40 s per song), then the model is trained (about 30 minutes "
-            "for 1000 songs on a GPU). Use well-timed charts: the model learns their style. The "
+            "for 1000 songs on a GPU). Use several hundred well-timed charts made by people: "
+            "the model learns their style. Charts that UltraSinger made are skipped (a model "
+            "would learn the conversion's mistakes), and fewer than 100 usable songs are "
+            "refused. The "
             "work folder and the model are derived from your library - keep them private. "
             "You can close this window while the training runs; it continues in the background, "
             "and the finished model is set as Segmentation Model in the settings."
         )
         self._library = self._path_row(
             card, "Song Library", "training_library", folder=True,
-            tooltip="Folder with your UltraStar songs (searched recursively). "
-                    "Solo charts with at least 100 notes and their audio are used.",
+            tooltip="Folder with your UltraStar songs (searched recursively). Hand-made "
+                    "solo charts with at least 100 notes and their audio are used; charts that "
+                    "UltraSinger made are skipped.",
             browse_tooltip="Pick the folder with your UltraStar songs.")
         self._workdir = self._path_row(
             card, "Work Folder", "training_workdir", folder=True,
@@ -329,7 +334,8 @@ class TrainingDialog(QDialog):
             "Learns from the same extracted training data which pitch the hand-made charts write "
             "for a note sung beside it, for the Pitch Context setting. It needs the Work Folder "
             "above with extracted songs (Start Training extracts them), no GPU and only a few "
-            "minutes. The finished model is set as Pitch Context Model in the settings; the "
+            "minutes, and at least 50 usable songs (charts that UltraSinger made are left "
+            "out). The finished model is set as Pitch Context Model in the settings; the "
             "step itself stays off until you choose a strength there."
         )
         self._pitch_model_out = self._path_row(
@@ -472,6 +478,7 @@ class TrainingDialog(QDialog):
             logger.debug("could not save training settings", exc_info=True)
         self._kind = kind
         self._model_in_training = model
+        self._last_line = ""
         self._phase = ""
         self._log.clear_log()
         self._set_inputs_enabled(False)
@@ -485,6 +492,7 @@ class TrainingDialog(QDialog):
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.line_output.connect(self._log.append_line)
+        self._worker.line_output.connect(self._remember_line)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished.connect(self._on_finished)
         self._thread.start()
@@ -522,6 +530,10 @@ class TrainingDialog(QDialog):
                 "read": "Reading examples"}.get(stage, "Step")
         self._status.setText(f"{name} {current} / {total}")
 
+    def _remember_line(self, line: str):
+        if line.strip():
+            self._last_line = line.strip()
+
     def _on_finished(self, code: int):
         self._set_start_buttons_enabled(True)
         self._stop.setEnabled(False)
@@ -543,7 +555,10 @@ class TrainingDialog(QDialog):
         elif code == -2:
             self._status.setText("Stopped. Starting again continues the extraction where it stopped.")
         else:
-            self._status.setText(f"Training failed (exit code {code}) - see the training log.")
+            # the tools end with what went wrong, e.g. too few usable songs
+            reason = self._last_line
+            reason = f": {reason[:300]}" if reason else f" (exit code {code})"
+            self._status.setText(f"Training failed{reason} - see the training log.")
         if self._thread:
             self._thread.quit()
             self._thread.wait()
