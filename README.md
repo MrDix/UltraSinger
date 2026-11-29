@@ -364,8 +364,15 @@ _Not all options working now!_
                             without it.
     --pitch_context_model   Path to a trained pitch context model (.npz). Train your own on the hand-made charts of
                             your UltraStar library with tools/train_pitch_context.py (see docs/pitch-context-model.md).
-                            No model is shipped.
-                            Only used together with --pitch_context balanced or strong.
+                            No model is shipped. Only used together with --pitch_context balanced or strong. Without
+                            it, the model of the repository is used when one is set (--segmentation_model_repo).
+    --pitch_context_model_repo  Repository of the pitch context model, as owner/repo[/path/model.npz] (default file
+                            pitch_context.npz). Only needed when the model is not pitch_context.npz in the root
+                            of the repository of --segmentation_model_repo.
+    --repository_plugins    Download the folder plugins of the repository (--segmentation_model_repo) and load
+                            the plugins in it (plugins/name.lyrics.py: a lyrics source). Plugins are programs
+                            that run with your rights: only use this with a repository that you control.
+                            Off by default.
     --disable_lyrics_lookup Disable LRCLIB lyrics lookup. Enabled by default, fetches verified reference
                             lyrics to correct Whisper transcription errors. No API key needed. When LRCLIB
                             has no lyrics of the song, far too few, only plain ones, or ones with few of the
@@ -880,7 +887,11 @@ def find_lyrics(artist, title, duration):
 - A source that fails, or takes longer than 20 seconds to load or to answer, is reported and left out for the rest of the conversion, which goes on.
 - No source is asked while the lyrics lookup is off (`--disable_lyrics_lookup`).
 
-**A lyrics source is a program that runs with your rights.** Only put files into that folder that you wrote or trust. UltraSinger only ever loads sources from the folder you name, never from the folder of a song or a download.
+A file can also be named `<name>.lyrics.py`, as a lyrics source is named in a repository; the source is then called `<name>`.
+
+**Lyrics sources from your repository:** to use the same sources on several computers, put them into the folder `plugins` of your [model repository](#model-based-note-segmentation---segmentation_model) as `plugins/<name>.lyrics.py` and switch the plugins on (`--repository_plugins`, GUI: "Repository Plugins"; off by default). Several lyrics sources can lie there side by side. They are asked along with the local ones, all in the order of their names. A local file of the same name (`<name>.py` or `<name>.lyrics.py`) is used in the place of the one of the repository, and a name that starts with `_` switches a source off — a local `_<name>.py` also the one of the repository.
+
+**A lyrics source is a program that runs with your rights.** Only put files into that folder that you wrote or trust, and only switch the plugins on for a repository that you control. UltraSinger only ever loads sources from the folder you name and from the plugins folder of the repository you name, never from the folder of a song or a download.
 
 ### Freestyle Detection
 
@@ -1075,6 +1086,27 @@ To share one model between computers, keep it in a (private) GitHub repository a
 ```commandline
 -i XYZ --segmentation_model_repo owner/models-repo
 ```
+
+**One repository for the models and the plugins:** the same repository also serves the [pitch context model](#note-pitches-from-their-musical-context---pitch_context) and, when you switch that on, plugins. Its layout:
+
+```
+segmentation.pt                  the segmentation model
+pitch_context.npz                the pitch context model
+plugins/my_source.lyrics.py      a plugin: a lyrics source
+plugins/my_source/words.json     a file a plugin ships for itself
+```
+
+- `segmentation.pt` and `pitch_context.npz` in the root are found by their names. `--segmentation_model_repo owner/repo/path/model.pt` and `--pitch_context_model_repo owner/repo/path/model.npz` name other files. A local model file (`--segmentation_model`, `--pitch_context_model`) is used in the place of the one of the repository.
+- The folder `plugins` holds the plugins of all kinds side by side. The kind of a plugin is the ending of its file name:
+
+| File name in `plugins/` | Kind of plugin | Used as |
+|---|---|---|
+| `<name>.lyrics.py` | Lyrics source | A Python file with `find_lyrics(artist, title, duration)`, asked like the files of the local lyrics sources folder |
+
+- Only the files directly in `plugins` are plugins. Its subfolders are downloaded with them, so a plugin can read its own files next to itself (`Path(__file__).parent / "my_source" / "words.json"`). A file whose ending no kind claims is told and not used; a `README.md` there is passed over. A plugin whose name starts with `_` is switched off.
+- The plugins are only downloaded and loaded with `--repository_plugins` (GUI: Settings → Experimental Features → "Repository Plugins"), which is off by default and does nothing without a repository. The folder is cached per user and mirrored as a whole: a file is only downloaded when its content changed (each file is checked against its SHA), a file deleted in the repository goes from the cache, and without network access the cached copy is used. Each conversion loads the plugins from a copy of its own of that folder, so a second conversion that updates the cache at the same time does not change the files under it. On a system where files cannot be locked, nothing is cached: models and plugins are downloaded for each conversion. A folder with more than 200 files or more than 20 MB is not taken.
+
+**Plugins are programs that run on your computer with your rights, and everyone who can write to the repository can change them.** Only switch the plugins on for a repository that you control, and keep its access token to yourself.
 **Syllables on the notes of a word:** the hyphenation that splits the words knows where a word is broken in print. It leaves short words whole ("only", "baby", "never") and splits off no single letter ("a-way"), so a word sung on two notes showed as `only` `~`. A word is therefore spread over its notes in as many syllables as it is spoken with (counted from its phonemes by eSpeak NG, which comes with UltraSinger): `on` `ly`. The words are placed onto the notes as before (the syllables of the hyphenation are placed; only a word with an apostrophe that the hyphenation cut there, like "you-'re", and the few words whose spoken syllables cut them at other places are placed as one), and a word on one note stays whole. Measured on 100 songs with hand-made reference charts (`syllable_notes_pct` of the [Chart Benchmark Tool](#chart-benchmark-tool), mean over the songs): of the words that a reference chart writes on two or more syllable notes, 83 % have as many in the generated chart (52 % before); in the English songs 81 % (40 %), in the German ones 88 % (86 %), in the 10 Spanish ones 89 % (84 %), in the 3 Italian ones 82 % (68 %). 93 songs gained, none lost; the notes are the same in 97 of the 100 songs (in the other three the note metrics differ by hundredths of a point), and 0.4 points more of the words start within 100 ms of the reference. Where eSpeak NG has no voice for the language of the song, the hyphenation alone splits the words, so a word such as "only" can stay whole. With `--disable_hyphenation` the words are placed whole.
 
 **Lead-vocal pitch** (on by default with a model; `--disable_lead_vocal_pitch`, GUI: "Lead Vocal Pitch"): harmonies, backing vocals and duet parts make the pitch tracker follow the loudest voice. The vocal stem is therefore split once more into lead and backing vocals with a karaoke separation model, and the note pitches are taken from the lead vocal — but only when the lead stem kept at least 80 % of the singing (otherwise the separation misjudged the melody and the full vocal stem is used). The pitch refinement and the game-score report then compare the notes with the lead stem as well. Where the lead stem has no tone, the full vocal stem counts instead (for the refinement in notes without a detected tone, for the game score in every moment without one): the separation takes a chorus sung by several voices for backing vocals, and its notes would otherwise score as all missed. On a 100-song benchmark this raised the median agreement with hand-made charts by about 1.7 points, mainly on songs with several voices. The separation needs about 2.2 GB of free GPU memory; with less it is skipped, since it would run in shared system memory and take very long, and the note pitches come from the full vocal stem.
@@ -1109,6 +1141,12 @@ No model is shipped. Train your own with **Train Pitch Context Model** in the tr
 
 ```commandline
 -i XYZ --segmentation_model D:\Models\segmentation.pt --pitch_context balanced --pitch_context_model D:\Models\pitch_context.npz
+```
+
+With a [model repository](#model-based-note-segmentation---segmentation_model) (`--segmentation_model_repo`, GUI: "Model Repository") the pitch context model can come from it as well: without a local model file, the file `pitch_context.npz` in the root of the repository is downloaded with the same access token, cached, and only kept when it arrived complete and loads as a pitch context model. `--pitch_context_model_repo owner/repo[/path/model.npz]` names another file or repository. Without a usable model the conversion says why and goes on without the step.
+
+```commandline
+-i XYZ --segmentation_model_repo owner/models-repo --pitch_context balanced
 ```
 
 GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and is the last one that changes pitches; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. Without a usable model file, or when anything goes wrong, the conversion says so and keeps the note pitches as they are.

@@ -240,9 +240,14 @@ def run() -> tuple[str, Score, Score]:
     elif settings.segmentation_model_repo:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Model-based note segmentation: model from repository {settings.segmentation_model_repo}')}")
     if settings.pitch_context != PITCH_CONTEXT_OFF:
-        pitch_context_model = (os.path.basename(settings.pitch_context_model) if settings.pitch_context_model
-                               else "no model file set")
+        pitch_context_model = _pitch_context_model_name() or "no model file set"
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Note pitches from their musical context ({settings.pitch_context}): {pitch_context_model}')}")
+    if settings.repository_plugins:
+        if _model_repository():
+            print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Plugins from repository {_model_repository()}')}")
+        else:
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} --repository_plugins has no effect without a "
+                  f"repository (--segmentation_model_repo)")
     if settings.golden_notes:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Golden note generation enabled')}")
     if settings.vocal_runs_as_notes:
@@ -1253,6 +1258,49 @@ def _stem_pitch_track(process_data: ProcessData, stem_path: str) -> PitchedData 
     return pitched_data
 
 
+def _model_repository() -> str | None:
+    """The model repository (``owner/repo``): the one of
+    ``--segmentation_model_repo``. The plugins only ever come from it, never
+    from the repository of ``--pitch_context_model_repo`` (that one names a
+    model file, which may lie in a repository of someone else). None when no
+    repository is set."""
+    from modules.repository import repository_of
+
+    return repository_of(settings.segmentation_model_repo)
+
+
+def _pitch_context_repo_spec() -> str | None:
+    """The repository reference of the pitch context model, None when a local
+    model file is set (it wins) or no repository is."""
+    from modules.Pitcher.pitch_context_source import repo_spec
+
+    if settings.pitch_context_model:
+        return None
+    return repo_spec(settings.pitch_context_model_repo, settings.segmentation_model_repo)
+
+
+def _pitch_context_model_name() -> str | None:
+    """What names the pitch context model in the messages: the name of the
+    local file, else the file of the repository. None when neither is set."""
+    from modules.Pitcher.pitch_context_source import describe
+
+    if settings.pitch_context_model:
+        return os.path.basename(settings.pitch_context_model)
+    spec = _pitch_context_repo_spec()
+    return f"repository {describe(spec)}" if spec else None
+
+
+def _repository_plugins_dir():
+    """The local copy of the plugins folder of the repository (see
+    ``modules.repository_plugins``). None unless the user asked for the
+    plugins of the repository (``--repository_plugins``) and set one."""
+    if not settings.repository_plugins or not _model_repository():
+        return None
+    from modules.repository_plugins import repository_plugins_folder
+
+    return repository_plugins_folder(_model_repository(), settings.segmentation_model_token)
+
+
 def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
                                model_segmentation_used: bool, notes_refit: bool = False) -> "PitchContextResult":
     """Run the pitch context step (``--pitch_context``) where it applies; the
@@ -1277,9 +1325,27 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
     if reason:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} pitch context not applied: {reason}")
         return PitchContextResult(False, reason=reason)
+    # A local model file wins; otherwise fetch (or reuse the cached copy of)
+    # the model from the repository, if one is set.
+    model_path = settings.pitch_context_model
+    repo_spec = _pitch_context_repo_spec()
+    if repo_spec:
+        from modules.Pitcher.pitch_context_source import fetch_pitch_context_model
+
+        try:
+            model_path = fetch_pitch_context_model(repo_spec, settings.segmentation_model_token)
+        except Exception as e:  # noqa: BLE001 - the step is an improvement, never a requirement
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the pitch context model could not be "
+                  f"fetched ({e!r})")
+            model_path = None
+        if not model_path:
+            reason = f"no model could be had from the {_pitch_context_model_name()}"
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} pitch context not applied: {reason} "
+                  f"- the note pitches stay as they are")
+            return PitchContextResult(False, reason=reason)
     # The stem is only pitched for a model file that is there (without one the step says so)
     track = None
-    if settings.pitch_context_model and os.path.isfile(settings.pitch_context_model):
+    if model_path and os.path.isfile(model_path):
         try:
             track = _stem_pitch_track(process_data, note_pitch_audio)
         except Exception as e:  # noqa: BLE001 - the step is an improvement, never a requirement
@@ -1288,7 +1354,7 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
                   f"- the note pitches stay as they are")
             return PitchContextResult(False, reason=reason)
     return correct_note_pitches(
-        process_data.midi_segments, track, settings.pitch_context_model, settings.pitch_context)
+        process_data.midi_segments, track, model_path, settings.pitch_context)
 
 
 def _cover_of_special_version(process_data: ProcessData) -> None:
@@ -1659,8 +1725,7 @@ def _write_settings_info_file(
             if settings.pitch_context == PITCH_CONTEXT_OFF:
                 f.write("  Pitch context:            off\n")
             else:
-                pitch_context_model = (os.path.basename(settings.pitch_context_model)
-                                       if settings.pitch_context_model else "no model file")
+                pitch_context_model = _pitch_context_model_name() or "no model file"
                 f.write(f"  Pitch context:            {settings.pitch_context} ({pitch_context_model}): "
                         f"{pitch_context_result or 'not applied'}\n")
             f.write(f"  Freestyle detection:      {settings.freestyle_detection}\n")
@@ -1738,6 +1803,10 @@ def _write_settings_info_file(
             f.write(f"  Enabled:                  {settings.lyrics_lookup}\n")
             f.write(f"  Lyrics file:              {lyrics_file or 'none'}\n")
             f.write(f"  Lyrics sources folder:    {settings.lyrics_sources_dir or 'default'}\n")
+            if settings.repository_plugins:
+                f.write(f"  Repository plugins:       {_model_repository() or 'no repository set'}\n")
+            else:
+                f.write("  Repository plugins:       off\n")
             if lyrics_lookup_result is not None:
                 f.write(f"  Words corrected:          {lyrics_lookup_result.words_corrected}\n")
                 f.write(f"  Words kept:               {lyrics_lookup_result.words_kept}\n")
@@ -2194,9 +2263,23 @@ def _lyrics_wanted(process_data: ProcessData) -> bool:
 
 def _lookup_lyrics(process_data: ProcessData):
     """The lyrics of the song (LyricsInfo or None): of the user's file, else
-    of the lyrics databases and the user's lyrics sources."""
+    of the lyrics databases and the user's lyrics sources (the local ones
+    and, with ``--repository_plugins``, those of the repository)."""
     from modules.lyrics_sources import default_sources_dir, find_song_lyrics
 
+    # The plugins are only brought up to date for a lookup that asks them: not for the
+    # user's own lyrics, nor for a song without artist or title (it is not looked up)
+    plugins = {}
+    if (settings.lyrics_lookup and getattr(process_data, "own_lyrics", None) is None
+            and (process_data.media_info.artist or "").strip() and (process_data.media_info.title or "").strip()):
+        try:
+            plugins_dir = _repository_plugins_dir()
+        except Exception as e:  # noqa: BLE001 - the lyrics are looked up without the plugins then
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the plugins of the repository are not "
+                  f"used ({e!r})")
+            plugins_dir = None
+        if plugins_dir is not None:
+            plugins["repository_plugins_dir"] = plugins_dir
     return find_song_lyrics(
         process_data.media_info.artist, process_data.media_info.title,
         duration=audio_length(process_data.process_data_paths.whisper_audio_path),
@@ -2204,6 +2287,7 @@ def _lookup_lyrics(process_data: ProcessData):
         own_lyrics_file=getattr(process_data, "lyrics_file", None),
         sources_dir=settings.lyrics_sources_dir or default_sources_dir(),
         lookup=settings.lyrics_lookup,
+        **plugins,
     )
 
 
@@ -3411,6 +3495,8 @@ def init_settings(argv: list[str]) -> Settings:
             settings.segmentation_model_repo = arg or None
         elif opt == "--segmentation_model_token":
             settings.segmentation_model_token = arg or None
+        elif opt == "--repository_plugins":
+            settings.repository_plugins = True
         elif opt == "--pitch_context":
             if arg.strip().lower() not in PITCH_CONTEXT_STRENGTHS:
                 print(f"{ULTRASINGER_HEAD} {red_highlighted('Error:')} Unknown pitch context strength '{arg}'. "
@@ -3421,6 +3507,8 @@ def init_settings(argv: list[str]) -> Settings:
             # A missing file is not fatal: the step warns and leaves the note pitches
             # as they are (e.g. a stale path in a saved GUI config).
             settings.pitch_context_model = arg or None
+        elif opt == "--pitch_context_model_repo":
+            settings.pitch_context_model_repo = arg or None
         elif opt in ("--disable_lyrics_lookup"):
             settings.lyrics_lookup = False
         elif opt == "--lyrics_file":
@@ -3628,9 +3716,11 @@ def arg_options():
         "segmentation_model=",
         "segmentation_model_repo=",
         "segmentation_model_token=",
+        "repository_plugins",
         "disable_lead_vocal_pitch",
         "pitch_context=",
         "pitch_context_model=",
+        "pitch_context_model_repo=",
         "disable_lyrics_lookup",
         "lyrics_file=",
         "lyrics_sources_dir=",

@@ -18,9 +18,19 @@ They are asked for the lyrics the lyrics databases do not have, or, with
 ``BEFORE_DATABASES = True`` in the file, before them. See ``LyricsSource``
 for what a source may return.
 
+A file may also be named as a plugin of this kind, ``name.lyrics.py`` (see
+``modules.repository_plugins``): the source is called ``name`` then.
+
+**Lyrics sources of a repository.** The files ``*.lyrics.py`` of the plugins
+folder that was downloaded from the user's repository, when the user asked
+for that (``--repository_plugins``). They are asked along with the local
+ones; a local file of the same name is used in the place of the one of the
+repository.
+
 A lyrics source is a program of the user's own choice that runs with the
 user's rights: the folder is only ever the one the user names (by default
-one in the settings folder), never a folder of a song.
+one in the settings folder) and the plugins folder of the repository the
+user names, never a folder of a song.
 """
 
 from __future__ import annotations
@@ -48,6 +58,7 @@ from modules.lrclib_client import (
     words_shared,
 )
 from modules.name_matching import titles_match
+from modules.repository_plugins import LYRICS_SOURCE_EXTENSION, plugin_files, plugin_name
 
 # The source of lyrics that the user gave (``LyricsInfo.source``)
 OWN_LYRICS_SOURCE = "your lyrics file"
@@ -229,20 +240,55 @@ def _within_time(work: Callable, timeout_text: str, error_text: str):
     return True, result.get("value")
 
 
-def load_lyrics_sources(folder: str | os.PathLike | None) -> list[LyricsSource]:
-    """The lyrics sources in a folder: its ``*.py`` files with a
-    ``find_lyrics`` function, by name (not those that start with ``_``). A
-    file that cannot be loaded, or takes longer than ``SOURCE_TIMEOUT_S`` to
-    load, is reported and left out."""
-    if not folder or not os.path.isdir(folder):
-        return []
-    sources = []
-    for path in sorted(Path(folder).glob("*.py")):
-        if path.name.startswith("_"):
+def _switched_off(name: str) -> bool:
+    return name.startswith("_")
+
+
+def source_files(folder: str | os.PathLike | None,
+                 repository_folder: str | os.PathLike | None = None) -> list[Path]:
+    """The files of the lyrics sources that are loaded, by the name of the
+    source (the file name without ``.py`` or ``.lyrics.py``).
+
+    Of the local ``folder``: its ``*.py`` files. Of the plugins folder of a
+    repository: its ``*.lyrics.py`` files. A file whose name starts with
+    ``_`` is switched off. A local file is used in the place of one of the
+    repository with the same name, also a local one that is switched off:
+    ``_name.py`` switches the source ``name`` off wherever it lies and
+    however its file is named (``name.py``, ``name.lyrics.py``).
+    """
+    local: dict[str, Path] = {}
+    off = set()
+    if folder and os.path.isdir(folder):
+        for path in sorted(Path(folder).glob("*.py")):
+            name = plugin_name(path.name)
+            if _switched_off(name):
+                off.add(name.lstrip("_"))
+            else:
+                local.setdefault(name, path)
+    files = [(name, 0, path) for name, path in local.items() if name not in off]
+    for path in plugin_files(repository_folder, LYRICS_SOURCE_EXTENSION):
+        name = plugin_name(path.name)
+        if _switched_off(name):
             continue
+        if name in local or name in off:
+            print(f"{ULTRASINGER_HEAD} The lyrics source {blue_highlighted(name)} of the repository is not "
+                  f"used: your local file of that name {'is' if name in local else 'switches it off'}")
+            continue
+        files.append((name, 1, path))
+    return [path for _name, _place, path in sorted(files)]
+
+
+def load_lyrics_sources(folder: str | os.PathLike | None,
+                        repository_folder: str | os.PathLike | None = None) -> list[LyricsSource]:
+    """The lyrics sources of a local folder and of the plugins folder of a
+    repository (see ``source_files``): the files with a ``find_lyrics``
+    function, by name. A file that cannot be loaded, or takes longer than
+    ``SOURCE_TIMEOUT_S`` to load, is reported and left out."""
+    sources = []
+    for path in source_files(folder, repository_folder):
         # A module of its own name, known to Python while it is loaded and after (dataclasses
         # and type hints look their module up); the same file name in two folders is two modules
-        module_name = (f"ultrasinger_lyrics_source_{path.stem}_"
+        module_name = (f"ultrasinger_lyrics_source_{re.sub(r'[^0-9A-Za-z_]', '_', path.stem)}_"
                        f"{hashlib.sha1(str(path.resolve()).encode('utf-8')).hexdigest()[:8]}")
         def load(path=path, module_name=module_name):
             spec = importlib.util.spec_from_file_location(module_name, path)
@@ -263,7 +309,8 @@ def load_lyrics_sources(folder: str | os.PathLike | None) -> list[LyricsSource]:
                   f"{blue_highlighted(path.name)} has no find_lyrics function")
             continue
         name = getattr(module, "NAME", None)
-        sources.append(LyricsSource(name=name.strip() if isinstance(name, str) and name.strip() else path.stem,
+        sources.append(LyricsSource(name=name.strip() if isinstance(name, str) and name.strip()
+                                    else plugin_name(path.name),
                                     find=find, before_databases=getattr(module, BEFORE_DATABASES, False) is True,
                                     path=str(path)))
     return sources
@@ -356,26 +403,32 @@ def report_own_lyrics(lyrics: LyricsInfo, path: str | os.PathLike) -> None:
     print(f"{ULTRASINGER_HEAD} Found lyrics in your file {blue_highlighted(os.path.basename(path))}: [{kinds}]")
 
 
-_loaded_sources: dict[str, list[LyricsSource]] = {}
+_loaded_sources: dict[str | tuple[str, str], list[LyricsSource]] = {}
 
 
-def lyrics_sources(folder: str | os.PathLike | None) -> list[LyricsSource]:
-    """The lyrics sources of a folder, loaded once (see ``load_lyrics_sources``)."""
+def lyrics_sources(folder: str | os.PathLike | None,
+                   repository_folder: str | os.PathLike | None = None) -> list[LyricsSource]:
+    """The lyrics sources of a folder and of the plugins folder of a
+    repository, loaded once (see ``load_lyrics_sources``)."""
     key = os.path.abspath(folder) if folder else ""
+    if repository_folder:
+        key = (key, os.path.abspath(repository_folder))
     if key not in _loaded_sources:
-        _loaded_sources[key] = load_lyrics_sources(folder)
+        _loaded_sources[key] = load_lyrics_sources(folder, repository_folder)
     return _loaded_sources[key]
 
 
 def find_song_lyrics(artist: str, title: str, duration: Optional[float] = None,
                      own_lyrics: Optional[LyricsInfo] = None, own_lyrics_file: str | os.PathLike | None = None,
-                     sources_dir: str | os.PathLike | None = None, lookup: bool = True) -> Optional[LyricsInfo]:
+                     sources_dir: str | os.PathLike | None = None, lookup: bool = True,
+                     repository_plugins_dir: str | os.PathLike | None = None) -> Optional[LyricsInfo]:
     """The lyrics of a song, from wherever they are to be had.
 
     1. The user's ``own_lyrics`` (read from ``own_lyrics_file`` before, see
        ``read_lyrics_file``): they are the lyrics of the song, and nothing is
        looked up.
-    2. With ``lookup``: the lyrics sources in ``sources_dir`` that are asked
+    2. With ``lookup``: the lyrics sources in ``sources_dir`` and in the
+       plugins folder of a repository (``repository_plugins_dir``) that are asked
        before the lyrics databases, the lyrics databases (see
        ``lrclib_client.search_lyrics``), then the other lyrics sources: for
        lyrics when the databases have none, for synced lyrics when they have
@@ -389,7 +442,7 @@ def find_song_lyrics(artist: str, title: str, duration: Optional[float] = None,
         return own_lyrics
     if not lookup or not (artist or "").strip() or not (title or "").strip():
         return None
-    sources = lyrics_sources(sources_dir)
+    sources = lyrics_sources(sources_dir, repository_plugins_dir)
     found = lyrics_of_sources([source for source in sources if source.before_databases], artist, title, duration)
     if found is not None:
         lrclib_client.report_found_lyrics(found, duration)

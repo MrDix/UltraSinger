@@ -34,7 +34,7 @@ SECRET_OPTIONS = ("--llm_api_key", "--remote_stt_api_key", "--segmentation_model
                   "--yt_po_token")
 
 # The CLI reads a model repository token from this environment variable
-# (modules.Segmentation.model_source.TOKEN_ENV). The GUI passes the token this
+# (modules.repository.TOKEN_ENV). The GUI passes the token this
 # way so that it never appears in the child's command line, which other local
 # processes can read.
 MODEL_TOKEN_ENV = "ULTRASINGER_MODEL_TOKEN"
@@ -368,6 +368,22 @@ class UltraSingerRunner(QObject):
         self._worker = None
         self.finished.emit(exit_code)
 
+    @staticmethod
+    def _pitch_context_strength(config: dict) -> str:
+        return config.get("pitch_context") or "off"
+
+    @classmethod
+    def _repository_used(cls, config: dict) -> bool:
+        """Whether the conversion takes something from the model repository:
+        the segmentation model (no local file is set), the pitch context
+        model (the step is on and no local file is set) or the plugins."""
+        if not config.get("segmentation_model_repo"):
+            return False
+        local_pitch_model = config.get("pitch_context_model")
+        pitch_model = (cls._pitch_context_strength(config) in ("balanced", "strong")
+                       and not (isinstance(local_pitch_model, str) and local_pitch_model.strip()))
+        return bool(not config.get("segmentation_model") or pitch_model or config.get("repository_plugins"))
+
     def build_env(self, config: dict) -> dict[str, str]:
         """Environment variables for the CLI subprocess, built from the configuration.
 
@@ -375,8 +391,7 @@ class UltraSingerRunner(QObject):
         not passed as command-line arguments.
         """
         env = {}
-        if (not config.get("segmentation_model") and config.get("segmentation_model_repo")
-                and config.get("segmentation_model_token")):
+        if self._repository_used(config) and config.get("segmentation_model_token"):
             env[MODEL_TOKEN_ENV] = config["segmentation_model_token"]
         if config.get("llm_correct"):
             _url, api_key, _model = self._llm_settings(config)
@@ -581,15 +596,20 @@ class UltraSingerRunner(QObject):
             args.append("--pitch_notes")
         if config.get("segmentation_model"):
             args.extend(["--segmentation_model", config["segmentation_model"]])
-        elif config.get("segmentation_model_repo"):
-            # The repository token goes through the environment (build_env)
+        if self._repository_used(config):
+            # The repository token goes through the environment (build_env). With a local
+            # segmentation model the repository still serves the pitch context model and
+            # the plugins (the local model file wins in the conversion).
             args.extend(["--segmentation_model_repo", config["segmentation_model_repo"]])
+            if config.get("repository_plugins"):
+                args.append("--repository_plugins")
         if not config.get("lead_vocal_pitch", True):
             args.append("--disable_lead_vocal_pitch")
         # Note pitches from their musical context (off by default). A strength
-        # without a model file is passed on: the conversion then says that the
-        # model is missing and goes on without the step.
-        pitch_context = config.get("pitch_context") or "off"
+        # without a model file is passed on: the conversion then takes the model
+        # of the repository, or says that the model is missing and goes on
+        # without the step.
+        pitch_context = self._pitch_context_strength(config)
         if pitch_context in ("balanced", "strong"):
             args.extend(["--pitch_context", pitch_context])
             model_file = config.get("pitch_context_model")

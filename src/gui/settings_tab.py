@@ -636,6 +636,9 @@ class ConversionSettingsForm(QWidget):
             "LRC) or None. They are asked for lyrics the lyrics databases do not have, or "
             "before them with BEFORE_DATABASES = True in the file (see the README). A source "
             "is a program that runs with your rights: only put files there that you trust. "
+            "With Repository Plugins switched on, the lyrics sources of the Model Repository "
+            "(plugins/name.lyrics.py) are asked as well; a file of the same name in this folder "
+            "is used in the place of the one of the repository. "
             "Not asked while Lyrics Lookup is off."
         )
         sources_folder = QLabel(str(lyrics_sources_folder()))
@@ -837,8 +840,11 @@ class ConversionSettingsForm(QWidget):
             "is ignored, the file always comes from the default branch); a raw "
             "download link does not. The model is cached on this computer and only "
             "downloaded again when the repository has a newer version; without "
-            "network access the cached copy is used. Ignored when a local "
-            "Segmentation Model file is set."
+            "network access the cached copy is used. A local Segmentation Model "
+            "file is used in the place of the one of the repository. The same "
+            "repository serves the pitch context model (the file pitch_context.npz "
+            "in its root, when no local Pitch Context Model file is set) and, with "
+            "Repository Plugins switched on, the plugins in its folder plugins."
         )
         self._segmentation_model_repo = QLineEdit()
         self._segmentation_model_repo.setPlaceholderText(
@@ -857,6 +863,22 @@ class ConversionSettingsForm(QWidget):
         self._segmentation_model_token.setEchoMode(QLineEdit.EchoMode.Password)
         self._segmentation_model_token.setPlaceholderText("Only for private repositories")
         card.add_row("Repository Token", self._segmentation_model_token, token_tooltip)
+        self._repository_plugins = ToggleSwitch(
+            checked=bool(self._config.get("repository_plugins", False))
+        )
+        card.add_toggle_row("Repository Plugins", self._repository_plugins,
+                            "Download the folder plugins of the Model Repository and load the plugins in "
+                            "it. The kind of a plugin is the ending of its file name: name.lyrics.py is a "
+                            "lyrics source, asked like the files of your Lyrics Sources folder (a local "
+                            "file of the same name is used in its place; a name that starts with _ "
+                            "switches a plugin off). The folder is cached on this computer and only "
+                            "changed files are downloaded again; without network access the cached copy "
+                            "is used. Warning: plugins are programs that run on this computer with your "
+                            "rights, and everyone who can write to the repository can change them. "
+                            "Only switch this on for a repository that you control. Off by default; "
+                            "without a Model Repository it does nothing.",
+                            reset_callback=lambda: self._repository_plugins.setChecked(
+                                _DEFAULTS["repository_plugins"]))
         self._lead_vocal_pitch = ToggleSwitch(
             checked=self._config.get("lead_vocal_pitch", True)
         )
@@ -877,11 +899,13 @@ class ConversionSettingsForm(QWidget):
             "Train Pitch Context Model in the training window (Train... next to the "
             "Segmentation Model) or with tools/train_pitch_context.py, from the same "
             "extracted examples as the segmentation model (see "
-            "docs/pitch-context-model.md). Only used when "
+            "docs/pitch-context-model.md). Leave empty to use the file "
+            "pitch_context.npz of the Model Repository, if one is set. Only used when "
             "Pitch Context is set to Balanced or Strong."
         )
         self._pitch_context_model = QLineEdit()
-        self._pitch_context_model.setPlaceholderText("Optional: trained model file (.npz)")
+        self._pitch_context_model.setPlaceholderText(
+            "Optional: trained model file (.npz); empty = from the Model Repository")
         self._pitch_context_model.setText(self._config.get("pitch_context_model", ""))
         pitch_context_row = QHBoxLayout()
         pitch_context_row.setContentsMargins(0, 0, 0, 0)
@@ -1910,6 +1934,7 @@ class ConversionSettingsForm(QWidget):
             "segmentation_model": self._segmentation_model.text().strip(),
             "segmentation_model_repo": self._segmentation_model_repo.text().strip(),
             "segmentation_model_token": self._segmentation_model_token.text().strip(),
+            "repository_plugins": self._repository_plugins.isChecked(),
             "lead_vocal_pitch": self._lead_vocal_pitch.isChecked(),
             "pitch_context": self._pitch_context.currentData(),
             "pitch_context_model": self._pitch_context_model.text().strip(),
