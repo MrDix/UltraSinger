@@ -57,7 +57,10 @@ def parse_repo_spec(spec: str, default_file: str) -> tuple[str, str, str]:
     if re.match(r"https?://", spec):
         path = urllib.parse.unquote(re.sub(r"^(?:blob|tree|raw)/[^/]+(?:/|$)", "", path)).strip("/")
     path = path or default_file
-    if "\0" in path or any(part in ("", ".", "..") for part in path.split("/")):
+    # (a backslash or a colon is a folder or a drive on Windows: the cached copy,
+    # which keeps the name of the file, would lie outside the cache folder)
+    if (any(sign in path for sign in ("\0", "\\", ":"))
+            or any(part in ("", ".", "..") for part in path.split("/"))):
         raise ValueError(f"not a file path in the repository: {path!r}")
     return owner, repo, path
 
@@ -84,10 +87,19 @@ def cache_path(cache: Path, owner: str, repo: str, path: str, kind: str = "") ->
     by a hash of it), so that distinct paths never share a cache entry. The
     file keeps its name. Files of another ``kind`` (see ``fetch_file``) have
     entries of their own: a file that was checked as one kind of file is not
-    handed out as another."""
+    handed out as another.
+
+    Raises:
+        ValueError: The location would lie outside its folder of the cache
+            (a name that is a path on this system).
+    """
     key = hashlib.sha256(f"{kind}:{owner}/{repo}/{path}".encode("utf-8") if kind
                          else f"{owner}/{repo}/{path}".encode("utf-8")).hexdigest()[:16]
-    return cache / f"{owner}__{repo}" / key / PurePosixPath(path).name
+    folder = cache / f"{owner}__{repo}" / key
+    target = folder / PurePosixPath(path).name
+    if target.name in ("", ".", "..") or target.resolve().parent != folder.resolve():
+        raise ValueError(f"not a file path in the repository: {path!r}")
+    return target
 
 
 def request(url: str, token: str | None, accept: str) -> urllib.request.Request:
@@ -296,10 +308,10 @@ def fetch_file(spec: str, default_file: str, what: str, check: Callable[[Path], 
     token = token or os.environ.get(TOKEN_ENV) or None
     try:
         owner, repo, path = parse_repo_spec(spec, default_file)
-    except ValueError as e:
+        target = cache_path(cache or cache_root() / "models", owner, repo, path, kind)
+    except (ValueError, OSError) as e:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} {e}")
         return None
-    target = cache_path(cache or cache_root() / "models", owner, repo, path, kind)
     sha_file = target.with_name(target.name + ".sha")
     staged = target.with_name(target.name + ".sha.new")
     cached_sha = _cached_sha(target, sha_file, staged, what)

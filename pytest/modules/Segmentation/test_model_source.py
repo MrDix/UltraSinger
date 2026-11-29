@@ -111,6 +111,44 @@ class TestParseSpec:
         with pytest.raises(ValueError):
             ms.parse_repo_spec(spec)
 
+    # a backslash is a folder and a colon a drive on Windows: the cached copy would leave the cache
+    OUT_OF_THE_CACHE = [
+        "owner/repo/..\\..\\..\\evil.npz",
+        "owner/repo/models\\evil.npz",
+        "owner/repo/D:evil.npz",
+        "owner/repo/models/D:\\evil.npz",
+        "owner/repo/model.pt:stream",
+        "https://github.com/owner/repo/blob/main/..%5C..%5Cevil.npz",
+        "https://github.com/owner/repo/blob/main/D%3Aevil.npz",
+        "https://github.com/owner/repo/blob/main/models/..%5cevil.npz",
+    ]
+
+    @pytest.mark.parametrize("spec", OUT_OF_THE_CACHE)
+    def test_a_path_of_this_system_is_no_file_of_the_repository(self, spec):
+        with pytest.raises(ValueError):
+            ms.parse_repo_spec(spec)
+
+    @pytest.mark.parametrize("spec", OUT_OF_THE_CACHE)
+    def test_nothing_is_fetched_or_written_for_it(self, spec, tmp_path, monkeypatch, capsys):
+        from modules.Pitcher import pitch_context_source
+
+        requests = []
+        monkeypatch.setattr(ms.urllib.request, "urlopen", lambda req, timeout=None: requests.append(req))
+        cache = tmp_path / "deep" / "in" / "the" / "cache"
+        assert ms.fetch_model(spec, cache=cache) is None
+        assert pitch_context_source.fetch_pitch_context_model(spec, cache=cache) is None
+        assert "not a file path in the repository" in capsys.readouterr().out
+        assert requests == []
+        assert not list(tmp_path.rglob("*.npz")) and not list(tmp_path.rglob("*.pt*"))
+
+    @pytest.mark.parametrize("name", ["..\\..\\evil.npz", "D:evil.npz", "sub\\evil.npz", ".."])
+    def test_the_cache_location_stays_in_its_folder(self, name, tmp_path):
+        # (also for a path that did not come through parse_repo_spec)
+        with pytest.raises(ValueError):
+            ms.cache_path(tmp_path, "owner", "repo", f"models/{name}")
+        inside = ms.cache_path(tmp_path, "owner", "repo", "models/v2.pt")
+        assert inside.name == "v2.pt" and inside.is_relative_to(tmp_path)
+
     @pytest.mark.parametrize("spec", ["", "noslash", "a b/c", "owner/repo/../x.pt",
                                       "owner/repo/models/..", "owner/repo/a//b.pt",
                                       # the help texts say raw download links are not accepted
