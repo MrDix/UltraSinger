@@ -60,6 +60,9 @@ PLUGIN_KINDS: dict[str, PluginKind] = {
     )
 }
 
+# The folder a run downloads into before the cached folder is changed: each run has one
+# of its own name (plugins.staging.<run>), so two runs at once do not empty each other's
+_STAGING = "plugins.staging"
 # The folder Python writes next to the modules it loaded
 _PYTHON_CACHE = "__pycache__"
 # Files in the plugins folder that are no plugins and need no telling
@@ -192,9 +195,9 @@ def _remove_others(folder: Path, paths: set[str]) -> None:
 
 
 def _remove_cache(root: Path) -> None:
-    for path in (root / PLUGINS_FOLDER, root / "plugins.staging"):
-        shutil.rmtree(path, ignore_errors=True)
+    shutil.rmtree(root / PLUGINS_FOLDER, ignore_errors=True)
     (root / "plugins.json").unlink(missing_ok=True)
+    repository.remove_leftovers(root, _STAGING + "*")
 
 
 def _cached(root: Path) -> Path | None:
@@ -227,9 +230,13 @@ def _tell_unclaimed(files: list[RemoteFile]) -> None:
 
 def _mirror(owner: str, repo: str, token: str | None, root: Path, files: list[RemoteFile]) -> Path:
     """Make the cached plugins folder hold exactly ``files``. Nothing of it is
-    changed before all files that are new or changed are downloaded."""
-    folder, manifest, staging = root / PLUGINS_FOLDER, root / "plugins.json", root / "plugins.staging"
-    shutil.rmtree(staging, ignore_errors=True)
+    changed before all files that are new or changed are downloaded, into a
+    folder that only this run uses. (One run at a time does this, see
+    ``sync_plugins``; a run that went on without the lock still has its
+    downloads to itself.)"""
+    folder, manifest = root / PLUGINS_FOLDER, root / "plugins.json"
+    staging = root / f"{_STAGING}.{repository.run_id()}"
+    repository.remove_leftovers(root, _STAGING + "*")
     budget = MAX_PLUGIN_BYTES
     staged = []
     try:
@@ -256,7 +263,7 @@ def _mirror(owner: str, repo: str, token: str | None, root: Path, files: list[Re
             os.replace(part, target)
         root.mkdir(parents=True, exist_ok=True)
         folder.mkdir(exist_ok=True)
-        tmp = manifest.with_name(manifest.name + ".part")
+        tmp = manifest.with_name(f"{manifest.name}.{repository.run_id()}.part")
         tmp.write_text(json.dumps({"files": {file.path: file.sha for file in files}}), encoding="utf-8")
         os.replace(tmp, manifest)
     finally:
@@ -274,7 +281,11 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
     (``owner/repo``; a path in it is ignored), brought up to date. None when
     the repository has none, or one that is not taken (see ``_checked_files``).
     On any network or access error the cached copy is used if there is a
-    whole one."""
+    whole one.
+
+    One run at a time changes the cached folder (see
+    ``modules.repository.cache_lock``): a run that waited for another finds
+    the files up to date and downloads nothing."""
     token = token or os.environ.get(repository.TOKEN_ENV) or None
     name = repository.repository_of(spec)
     if name is None:
@@ -283,22 +294,30 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
         return None
     owner, repo = name.split("/")
     root = (cache or plugins_cache_dir()) / f"{owner}__{repo}"
+    lock = root / "plugins.lock"
     try:
         files = repository.remote_folder(owner, repo, PLUGINS_FOLDER, token)
         files = _checked_files(files)
         _tell_unclaimed(files)
-        return _mirror(owner, repo, token, root, files)
+        with repository.cache_lock(lock, "plugins"):
+            return _mirror(owner, repo, token, root, files)
     except UnusableFolder as e:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the plugins folder of {name} is not used: {e}")
         return None
     except Exception as e:  # noqa: BLE001 - fall back to the cache, never abort the conversion
-        if (isinstance(e, urllib.error.HTTPError) and e.code == 404
-                and repository.repository_reachable(owner, repo, token)):
+        gone = (isinstance(e, urllib.error.HTTPError) and e.code == 404
+                and repository.repository_reachable(owner, repo, token))
+        if not gone and not root.is_dir():
+            folder = None  # (nothing cached: nothing to lock, and no folder is made for it)
+        else:
+            with repository.cache_lock(lock, "plugins"):
+                if gone:
+                    _remove_cache(root)
+                folder = None if gone else _cached(root)
+        if gone:
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the repository {name} has no folder "
                   f"{PLUGINS_FOLDER}: no plugins from it")
-            _remove_cache(root)
             return None
-        folder = _cached(root)
         if folder is not None:
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} could not check {name} for newer plugins "
                   f"({repository.describe_error(e)}) - using the cached copy")

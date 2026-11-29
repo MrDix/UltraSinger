@@ -505,7 +505,7 @@ class TestSyncPlugins:
         assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
         assert "using the cached copy" in capsys.readouterr().out
         assert files_in(folder) == self.PLUGINS  # also the first file is the one from before
-        assert not (tmp_path / "owner__repo" / "plugins.staging").exists()
+        assert not list((tmp_path / "owner__repo").glob("plugins.staging*"))
 
     def test_a_download_with_other_content_is_not_kept(self, repo, tmp_path, monkeypatch):
         repo.files = {"plugins/a.lyrics.py": source("as listed")}
@@ -633,6 +633,130 @@ class TestSyncPlugins:
 
     def test_cache_dir_is_per_user(self):
         assert rp.plugins_cache_dir().name == "plugins"
+
+    # ---- two runs bring the folder up to date at the same moment. The second run is started
+    # from inside a download of the first one, so the two are interleaved the same way every time
+
+    @staticmethod
+    def _second_run_inside_a_download_of_the_first(repo, monkeypatch, second, at_download=2):
+        real, state = repo.urlopen, {"downloads": 0}
+
+        def urlopen(req, timeout=None):
+            if "/git/blobs/" in req.full_url:
+                state["downloads"] += 1
+                if state["downloads"] == at_download:
+                    second()
+            return real(req, timeout)
+
+        monkeypatch.setattr(repository.urllib.request, "urlopen", urlopen)
+
+    @staticmethod
+    def _no_waiting(monkeypatch):
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(repository.time, "monotonic", lambda: clock["now"])
+        monkeypatch.setattr(repository.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s))
+
+    def _whole(self, repo, tmp_path, folder):
+        """The cached copy is whole: it is the folder of the repository, nothing of a run in
+        the making is left, and it is used without network access."""
+        root = tmp_path / "owner__repo"
+        assert files_in(folder) == {path[len("plugins/"):]: content for path, content in repo.files.items()
+                                    if path.startswith("plugins/")}
+        assert sorted(p.name for p in root.iterdir()) == ["plugins", "plugins.json"]
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        repo.fail = None
+
+    def test_two_runs_at_once_and_one_download_fails(self, repo, tmp_path, monkeypatch):
+        self._no_waiting(monkeypatch)
+        repo.files = dict(self.FILES)
+        results = {}
+
+        def failing_run():
+            # it waited for the lock of the first run, went on without it, and a download broke off
+            repo.reported_sizes = {"second.lyrics.py": 1}
+            results["second"] = rp.sync_plugins("owner/repo", cache=tmp_path)
+            repo.reported_sizes = {}
+
+        self._second_run_inside_a_download_of_the_first(repo, monkeypatch, failing_run)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert results["second"] is None  # (nothing was cached yet that it could fall back to)
+        # the run that failed removed only its own downloads: those of the other are all there
+        self._whole(repo, tmp_path, folder)
+
+    def test_two_runs_at_once_over_a_cached_copy(self, repo, tmp_path, monkeypatch):
+        self._no_waiting(monkeypatch)
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.files["plugins/first.lyrics.py"] = source("first, changed")
+        repo.files["plugins/second.lyrics.py"] = source("second, changed")
+        repo.files["plugins/third.lyrics.py"] = source("third")
+        results = {}
+
+        def failing_run():
+            repo.reported_sizes = {"third.lyrics.py": 1}
+            results["second"] = rp.sync_plugins("owner/repo", cache=tmp_path)
+            repo.reported_sizes = {}
+
+        self._second_run_inside_a_download_of_the_first(repo, monkeypatch, failing_run)
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert results["second"] == folder  # (the copy from before, which was whole then)
+        self._whole(repo, tmp_path, folder)
+
+    def test_two_runs_at_once_that_both_succeed(self, repo, tmp_path, monkeypatch):
+        self._no_waiting(monkeypatch)
+        repo.files = dict(self.FILES)
+        results = {}
+        self._second_run_inside_a_download_of_the_first(
+            repo, monkeypatch, lambda: results.update(second=rp.sync_plugins("owner/repo", cache=tmp_path)))
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert results["second"] == folder
+        self._whole(repo, tmp_path, folder)
+
+    def test_a_run_that_waited_for_the_lock_downloads_nothing(self, repo, tmp_path, monkeypatch):
+        repo.files = dict(self.FILES)
+        real_acquire, state = repository._acquire_lock, {"waited": False}
+
+        def the_other_run_syncs_while_this_one_waits(lock_file):
+            if not state["waited"]:
+                state["waited"] = True
+                rp.sync_plugins("owner/repo", cache=tmp_path)  # the other run, from the first to the last step
+            return real_acquire(lock_file)
+
+        monkeypatch.setattr(repository, "_acquire_lock", the_other_run_syncs_while_this_one_waits)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert repo.downloads() == len(self.PLUGINS)  # each file once, by the other run
+        self._whole(repo, tmp_path, folder)
+
+    def test_the_downloads_of_another_run_at_work_are_left_alone(self, repo, tmp_path):
+        import os
+        import time
+
+        repo.files = dict(self.FILES)
+        root = tmp_path / "owner__repo"
+        at_work, ended = root / "plugins.staging.4242-0123456789ab", root / "plugins.staging.17-ba9876543210"
+        for staging in (at_work, ended, root / "plugins.staging"):
+            staging.mkdir(parents=True)
+            (staging / "first.lyrics.py").write_bytes(b"in the making")
+        old = time.time() - repository.LEFTOVER_AGE_S - 60
+        for staging in (ended, root / "plugins.staging"):
+            os.utime(staging, (old, old))
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(folder) == self.PLUGINS
+        # (what a run that was ended left, long ago, is removed)
+        assert sorted(p.name for p in root.iterdir()) == ["plugins", "plugins.json", at_work.name]
+        assert (at_work / "first.lyrics.py").read_bytes() == b"in the making"
+
+    def test_the_lock_is_given_back_whatever_happens(self, repo, tmp_path):
+        root = tmp_path / "owner__repo"
+        repo.files = dict(self.FILES)
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.fail = urllib.error.URLError("no network")
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.fail = None
+        repo.files = {"segmentation.pt": b"SEG"}
+        rp.sync_plugins("owner/repo", cache=tmp_path)  # no plugins folder any more
+        assert not (root / "plugins.lock").exists()
         assert rp.plugins_cache_dir().parent == repository.cache_root()
 
 
