@@ -112,6 +112,25 @@ class TestHelpers(unittest.TestCase):
             with self.assertRaises(ValueError):
                 excluded_example_ids(work, str(bench))
 
+    def test_relative_song_folders_are_taken_from_where_the_tool_ran(self):
+        """The extraction keeps a relative library path as given; the GUI may run elsewhere."""
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work) / "project"
+            base.mkdir()
+            (Path(work) / "songs.json").write_text(json.dumps([
+                {"id": "tr_00000", "folder": "../Songs/A"}, {"id": "tr_00001", "folder": "../Songs/B"}]),
+                encoding="utf-8")
+            bench = Path(work) / "bench.json"
+            bench.write_text(json.dumps([{"folder": str(Path(work) / "Songs" / "B")}]), encoding="utf-8")
+            cwd = os.getcwd()
+            try:
+                os.chdir(tempfile.gettempdir())  # the GUI started from elsewhere
+                self.assertEqual(excluded_example_ids(work, str(bench), base), ["tr_00001"])
+            finally:
+                os.chdir(cwd)
+
     def test_pitch_context_command_with_examples_to_leave_out(self):
         [command] = build_pitch_context_commands(REPO, "WORK", "P.npz", ["tr_00001", "tr_00007"])
         self.assertEqual(command[-7:], ["--data", "WORK", "--out", "P.npz", "--exclude", "tr_00001", "tr_00007"])

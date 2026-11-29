@@ -76,24 +76,28 @@ def build_pitch_context_commands(project_root: Path, workdir: str, model_out: st
     return [command]
 
 
-def _folder_key(folder: str) -> str:
-    """Comparable form of a song folder path (as tools/train_segmentation.py compares them)."""
-    return os.path.normcase(str(Path(folder).resolve()))
+def _folder_key(folder: str, base: Path) -> str:
+    """Comparable form of a song folder path, as tools/train_segmentation.py compares them.
+    A relative folder is taken from ``base``: the folder the tool ran in (the training
+    window runs it in the project folder, as the documented commands do)."""
+    return os.path.normcase(str((Path(base) / folder).resolve()))
 
 
-def excluded_example_ids(workdir: str, exclude_file: str) -> list[str]:
+def excluded_example_ids(workdir: str, exclude_file: str, base: Path | None = None) -> list[str]:
     """The names of the extracted examples in ``workdir`` whose songs ``exclude_file`` lists.
 
     ``exclude_file`` is the songs.json of a chart benchmark sample (entries with a
     ``folder``), as for the extraction; the work folder's own songs.json says which
     example was made from which song folder. The extraction removes these examples
     only when it runs with the list, so the pitch context training leaves them out
-    itself. Raises ValueError when a file cannot be read."""
+    itself. Relative folders in the files are taken from ``base`` (the project folder
+    by default). Raises ValueError when a file cannot be read."""
     if not exclude_file:
         return []
+    base = Path(base) if base is not None else _find_project_root()
     try:
         listed = json.loads(Path(exclude_file).read_text(encoding="utf-8"))
-        excluded = {_folder_key(song["folder"]) for song in listed}
+        excluded = {_folder_key(song["folder"], base) for song in listed}
     except (OSError, ValueError, TypeError, KeyError) as e:
         raise ValueError(f"the Exclude Songs file cannot be read ({e})") from None
     if not excluded:
@@ -101,7 +105,7 @@ def excluded_example_ids(workdir: str, exclude_file: str) -> list[str]:
     songs_path = Path(workdir) / "songs.json"
     try:
         songs = json.loads(songs_path.read_text(encoding="utf-8"))
-        return sorted(str(song["id"]) for song in songs if _folder_key(song["folder"]) in excluded)
+        return sorted(str(song["id"]) for song in songs if _folder_key(song["folder"], base) in excluded)
     except (OSError, ValueError, TypeError, KeyError) as e:
         raise ValueError(f"the work folder's songs.json cannot be read ({e}), so the songs to "
                          f"exclude cannot be found (choose the work folder itself, not its data "
@@ -445,7 +449,7 @@ class TrainingDialog(QDialog):
         error = validate_pitch_context_inputs(workdir, model, self._project_root)
         if not error:
             try:
-                exclude_ids = excluded_example_ids(workdir, v["training_exclude"])
+                exclude_ids = excluded_example_ids(workdir, v["training_exclude"], self._project_root)
             except ValueError as e:
                 error = f"Cannot leave out the songs of Exclude Songs: {e}."
         if error:
