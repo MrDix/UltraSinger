@@ -874,8 +874,10 @@ class ConversionSettingsForm(QWidget):
         pitch_context_model_tooltip = (
             "Trained pitch context model (.npz) for the Pitch Context setting below. "
             "No model is shipped: train your own on your UltraStar song library with "
-            "tools/train_pitch_context.py, from the same extracted examples as the "
-            "segmentation model (see docs/pitch-context-model.md). Only used when "
+            "Train Pitch Context Model in the training window (Train... next to the "
+            "Segmentation Model) or with tools/train_pitch_context.py, from the same "
+            "extracted examples as the segmentation model (see "
+            "docs/pitch-context-model.md). Only used when "
             "Pitch Context is set to Balanced or Strong."
         )
         self._pitch_context_model = QLineEdit()
@@ -1772,6 +1774,10 @@ class ConversionSettingsForm(QWidget):
         """Set the Segmentation Model file (e.g. after training one)."""
         self._segmentation_model.setText(path or "")
 
+    def set_pitch_context_model(self, path: str):
+        """Set the Pitch Context Model file (e.g. after training one)."""
+        self._pitch_context_model.setText(path or "")
+
     def set_training_running(self, running: bool):
         """Show on the Train button whether a model training is running."""
         if self._train_button is None:
@@ -1779,13 +1785,13 @@ class ConversionSettingsForm(QWidget):
         if running:
             self._train_button.setText("Training...")
             self._train_button.setToolTip(
-                "A segmentation model is being trained. Click to show its progress; "
-                "the finished model is set here automatically.")
+                "A model is being trained. Click to show its progress; "
+                "the finished model is set in the settings automatically.")
         else:
             self._train_button.setText("Train...")
             self._train_button.setToolTip(
-                "Train a segmentation model on your own UltraStar song library. "
-                "The finished model is set here automatically.")
+                "Train a segmentation model, and a pitch context model, on your own UltraStar "
+                "song library. The finished models are set in the settings automatically.")
 
     def _select_text(self, combo: QComboBox, key: str, value=None, *, default=None) -> None:
         """Select the configured value of ``key`` (or ``value``) in ``combo``.

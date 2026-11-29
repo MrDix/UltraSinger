@@ -59,7 +59,7 @@ _GLOBAL_ONLY = frozenset({
     "potoken_auto_start", "potoken_auto_start_node", "potoken_auto_start_docker",
     "potoken_base_url", "llm_providers", "llm_api_base_url", "llm_model",
     "llm_legacy_provider_id", "training_library", "training_workdir",
-    "training_exclude", "training_model", "training_epochs",
+    "training_exclude", "training_model", "training_epochs", "training_pitch_context_model",
     "check_for_updates", "update_skipped_commit", "queue_files_folder",
 })
 

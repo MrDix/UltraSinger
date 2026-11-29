@@ -65,6 +65,11 @@ You can close the window while the training runs — it continues in the backgro
 the button reads **Training...** until it has finished. When the model is ready, it is
 set as Segmentation Model in the settings automatically.
 
+**Train Pitch Context Model** in the same window trains a
+[pitch context model](pitch-context-model.md) from the training data already extracted to
+the work folder (no GPU, a few minutes) and sets it as Pitch Context Model in the settings.
+Only one training runs at a time.
+
 ### Using a model from a GitHub repository
 
 To use the same model on several computers, put it into a GitHub repository —

@@ -619,6 +619,12 @@ class PreferencesTab(QWidget):
         self._save()
         self.log_message.emit(f"[GUI] Segmentation model set to {path}")
 
+    def set_pitch_context_model(self, path: str):
+        """Use a (freshly trained) pitch context model and save; the strength stays as it is."""
+        self._conversion_form.set_pitch_context_model(path)
+        self._save()
+        self.log_message.emit(f"[GUI] Pitch context model set to {path}")
+
     def set_training_running(self, running: bool):
         """Show on the Train button whether a model training is running."""
         self._conversion_form.set_training_running(running)
