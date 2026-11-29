@@ -787,12 +787,16 @@ class TestSyncPlugins:
         repo.files["plugins/third.lyrics.py"] = source("third")
         assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder  # a new file
         repo.fail = urllib.error.URLError("no network")
+        asked_before = len(asked_under_the_lock)
         assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder  # the cached copy
+        assert asked_under_the_lock[asked_before:] == [True]  # (asked once, under the lock)
         repo.fail = None
         repo.files = {"segmentation.pt": b"SEG"}
+        asked_before = len(asked_under_the_lock)
         assert rp.sync_plugins("owner/repo", cache=tmp_path) is None  # no plugins folder any more
+        assert asked_under_the_lock[asked_before:] == [True, True]  # (the folder, then the repository)
         assert taken == [lock] * 5
-        assert asked_under_the_lock and all(asked_under_the_lock)
+        assert len(asked_under_the_lock) > 5 and all(asked_under_the_lock)
         assert not self._is_locked(lock)  # and it is given back every time
 
     def test_the_cached_folder_is_only_read_and_changed_under_the_lock(self, repo, tmp_path, monkeypatch):
@@ -857,6 +861,51 @@ class TestSyncPlugins:
         monkeypatch.setattr(repository.urllib.request, "urlopen", real)
         repo.fail = urllib.error.URLError("no network")
         assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+
+    def test_a_list_of_the_files_that_is_not_found_does_not_remove_the_cache(
+            self, repo, tmp_path, monkeypatch, capsys):
+        # The folder is there (the repository says so), but the list of its files is not found
+        # right after: that is an error of this moment, not a folder that is gone
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        real = repo.urlopen
+
+        def the_list_is_not_found(req, timeout=None):
+            if "/git/trees/" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+            return real(req, timeout)
+
+        monkeypatch.setattr(repository.urllib.request, "urlopen", the_list_is_not_found)
+        capsys.readouterr()
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        out = capsys.readouterr().out
+        assert "using the cached copy" in out and "has no folder" not in out
+        assert files_in(folder) == self.PLUGINS
+        assert (tmp_path / "owner__repo" / "plugins.json").exists()
+
+    def test_only_the_request_for_the_folder_says_that_it_is_missing(self, repo, monkeypatch):
+        repo.files = {"segmentation.pt": b"SEG"}
+        with pytest.raises(repository.MissingFolder) as missing:
+            repository.remote_folder("owner", "repo", "plugins", None)
+        assert isinstance(missing.value.__cause__, urllib.error.HTTPError)
+        repo.files = dict(self.FILES)
+        real = repo.urlopen
+
+        def the_list_is_not_found(req, timeout=None):
+            if "/git/trees/" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+            return real(req, timeout)
+
+        monkeypatch.setattr(repository.urllib.request, "urlopen", the_list_is_not_found)
+        with pytest.raises(urllib.error.HTTPError):
+            repository.remote_folder("owner", "repo", "plugins", None)
+
+    def test_a_repository_that_may_not_be_read_is_told_as_that(self, repo, tmp_path, capsys):
+        # (it answers 404 for the folder and for itself: the message is the one of the answer)
+        repo.fail = urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        out = capsys.readouterr().out
+        assert "HTTP 404" in out and "access token" in out and "has no folder" not in out
 
     def test_without_the_lock_the_sync_goes_on_as_ever(self, repo, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)

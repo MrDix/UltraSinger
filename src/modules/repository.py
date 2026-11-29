@@ -162,6 +162,12 @@ class UnusableFolder(ValueError):
     or holds something that is not taken); the network is not the reason."""
 
 
+class MissingFolder(LookupError):
+    """The repository answered that it has no such folder (HTTP 404 to the
+    request for the folder itself; the answer is its cause). A repository
+    that may not be read answers the same."""
+
+
 @dataclass(frozen=True)
 class RemoteFile:
     """A file below a folder of the repository: its path in the folder, the
@@ -180,8 +186,16 @@ def remote_folder(owner: str, repo: str, path: str, token: str | None) -> list[R
     Raises:
         UnusableFolder: ``path`` is no folder, or it has more files than the
             repository lists at once.
+        MissingFolder: The repository has no ``path`` (or may not be read).
+            Only for the request for the folder itself: when the list of
+            its files is not found after, that is an error like any other.
     """
-    meta = _json(contents_url(owner, repo, path), token, OBJECT_MEDIA_TYPE)
+    try:
+        meta = _json(contents_url(owner, repo, path), token, OBJECT_MEDIA_TYPE)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise MissingFolder(f"{path} is not found in {owner}/{repo}") from e
+        raise
     if not isinstance(meta, dict) or meta.get("type") != "dir" or not meta.get("sha"):
         raise UnusableFolder(f"{path} is not a folder in {owner}/{repo}")
     tree_url = (f"{API_ROOT}/repos/{owner}/{repo}/git/trees/"
@@ -460,7 +474,7 @@ def _staged_notes(sha_file: Path) -> list[Path]:
     return [note for _mtime, _name, note in sorted(notes, reverse=True)]
 
 
-def _cached_sha(target: Path, sha_file: Path, what: str) -> tuple[str | None, bool]:
+def _cached_sha(target: Path, sha_file: Path, what: str, tell: bool = True) -> tuple[str | None, bool]:
     """The SHA of the cached copy ``target``, None when there is no copy that
     can be used: none at all, one that does not have the SHA noted next to
     it (cut short, damaged), or one that cannot be read. A note that is no
@@ -478,12 +492,13 @@ def _cached_sha(target: Path, sha_file: Path, what: str) -> tuple[str | None, bo
     Also returns whether the SHA is noted in ``sha_file``. It is not when
     the staged note could not be moved there: the copy is used as it is, and
     no update is started over it.
+
+    ``tell``: a copy that cannot be used is told.
     """
     told = False
     try:
         if not target.is_file():
             return None, True
-        tried = set()
 
         def notes():  # (the staged notes are only listed once the note in its place was read)
             yield sha_file
@@ -491,14 +506,17 @@ def _cached_sha(target: Path, sha_file: Path, what: str) -> tuple[str | None, bo
             yield sha_file
 
         for noted in notes():
+            # Each note for itself: one that is gone or cannot be read (no text, no file) notes
+            # nothing, and the next one is tried. The note in its place is compared with the
+            # copy once more at the end, whatever it noted before: both may be other ones by then.
             try:
                 sha = noted.read_text(encoding="utf-8").strip()
             except FileNotFoundError:
                 continue
-            told = True
-            if sha in tried:
+            except (OSError, ValueError):  # (a note that is no text is a ValueError)
+                told = True
                 continue
-            tried.add(sha)
+            told = True
             if is_sha(sha) and matches_sha(target, sha):
                 if noted != sha_file:
                     try:
@@ -506,9 +524,9 @@ def _cached_sha(target: Path, sha_file: Path, what: str) -> tuple[str | None, bo
                     except OSError:
                         return sha, False  # it is found there again the next time
                 return sha, True
-    except (OSError, ValueError):  # (a note that is no text is a ValueError)
+    except OSError:  # (the copy cannot be read)
         told = True
-    if told:
+    if told and tell:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the cached {what} is incomplete "
               f"or damaged - downloading it again")
     return None, True
@@ -571,15 +589,24 @@ def _fetch(owner: str, repo: str, path: str, token: str | None, target: Path, wh
     without it, when it could not be taken)."""
     sha_file = target.with_name(target.name + ".sha")
     cached_sha, noted = _cached_sha(target, sha_file, what)
+    updating = False
     try:
         if cached_sha is not None and not noted:
             return _unnoted(target, sha_file, what)
         sha, size = remote_file(owner, repo, path, token)
         if sha != cached_sha:
+            updating = True
             _update(contents_url(owner, repo, path), token, target, sha_file, sha, size, check,
                     f"{what} {blue_highlighted(f'{owner}/{repo}/{path}')}", what)
         return str(target)
     except Exception as e:  # noqa: BLE001 - fall back to the cache, never abort the conversion
+        if updating:
+            # The update may have failed before or after the copy was replaced: the file that
+            # is there now is only used when a note says which one it is
+            try:
+                cached_sha = _cached_sha(target, sha_file, what, tell=False)[0]
+            except Exception:  # noqa: BLE001
+                cached_sha = None
         if cached_sha is not None:
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} could not check {owner}/{repo} for a newer "
                   f"{what} ({describe_error(e)}) - using the cached copy")
@@ -587,6 +614,10 @@ def _fetch(owner: str, repo: str, path: str, token: str | None, target: Path, wh
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} could not download the {what} "
               f"from {owner}/{repo} ({describe_error(e)})")
         return None
+
+
+def _write_note(sha_file: Path, sha: str) -> None:
+    sha_file.write_text(sha, encoding="utf-8")
 
 
 def _is_noted_copy(target: Path, note: Path, sha: str) -> bool:
@@ -618,7 +649,13 @@ def _update(url: str, token: str | None, target: Path, sha_file: Path, sha: str,
 
     When the copy was replaced and only the note cannot be moved, the copy
     is the new file all the same: it is used when it (still) has the SHA of
-    the note that is left, and the note is moved the next time.
+    the note that is left, and the note is moved the next time. When the
+    staged note is lost as well, the SHA is written into ``sha_file`` as it
+    is.
+
+    Raises:
+        OSError, ValueError: The copy was not replaced, or it was and no
+            note says so (the caller looks at what is there, see ``_fetch``).
     """
     print(f"{ULTRASINGER_HEAD} Downloading {named}")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -632,10 +669,11 @@ def _update(url: str, token: str | None, target: Path, sha_file: Path, sha: str,
     try:
         _note_sha(staged, sha_file, sha)
     except OSError:
-        if not _is_noted_copy(target, staged, sha):
-            raise
-        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the SHA of the downloaded {what} could not "
-              f"be noted in {sha_file.name} - it is noted the next time")
-        return
+        if _is_noted_copy(target, staged, sha):
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the SHA of the downloaded {what} could "
+                  f"not be noted in {sha_file.name} - it is noted the next time")
+            return
+        # (the staged note is lost: the copy, which is the file with this SHA, gets its note anew)
+        _write_note(sha_file, sha)
     remove_leftovers(target.parent, glob.escape(sha_file.name) + ".new*")
     remove_leftovers(target.parent, "*.part")

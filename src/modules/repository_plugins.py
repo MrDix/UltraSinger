@@ -28,7 +28,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import urllib.error
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -363,16 +362,16 @@ def _sync(owner: str, repo: str, token: str | None, root: Path) -> Path | None:
     try:
         try:
             files = repository.remote_folder(owner, repo, PLUGINS_FOLDER, token)
-        except urllib.error.HTTPError as e:
-            # Only the list of the folder says that the folder is gone, and only of a repository
-            # that answers (one that may not be read answers 404 too). A file of the list that
-            # is not found when it is downloaded says nothing of the folder.
-            if e.code == 404 and repository.repository_reachable(owner, repo, token):
+        except repository.MissingFolder as e:
+            # Only the answer to the request for the folder itself says that the folder is gone,
+            # and only of a repository that answers (one that may not be read answers 404 too).
+            # The list of its files, or one of them, that is not found after says nothing of it.
+            if repository.repository_reachable(owner, repo, token):
                 print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the repository {name} has no folder "
                       f"{PLUGINS_FOLDER}: no plugins from it")
                 _remove_cache(root)
                 return None
-            raise
+            raise e.__cause__ or e
         files = _checked_files(files)
         _tell_unclaimed(files)
         if _is_up_to_date(root, {file.path: file.sha for file in files}, noted=False):
