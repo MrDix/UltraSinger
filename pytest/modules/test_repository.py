@@ -1,0 +1,644 @@
+"""Tests for what comes from a model repository besides the segmentation
+model: the pitch context model (pitch_context_source) and the plugins folder
+(repository_plugins), and for the lyrics sources among the plugins.
+
+The repository is simulated: urllib.request.urlopen is replaced by a fake that
+serves file metadata, folder listings and raw content. No request leaves the
+computer.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import urllib.error
+import urllib.parse
+from pathlib import Path
+
+import pytest
+
+from modules import lyrics_sources, repository, repository_plugins as rp
+from modules.Pitcher import pitch_context_source as pcs
+
+
+def blob_sha(content: bytes) -> str:
+    """The SHA the repository reports for a file: the SHA-1 of its git blob."""
+    return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
+
+
+class _Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+class FakeRepository:
+    """The repository ``owner/repo`` with the files ``files`` (path: content)."""
+
+    def __init__(self, files=None):
+        self.files: dict[str, bytes] = dict(files or {})
+        self.fail = None  # raised for every request (no network)
+        self.links: set[str] = set()  # paths listed as symbolic links
+        self.extra_entries: list[dict] = []  # entries added to every folder listing as they are
+        self.reported_sizes: dict[str, int] = {}  # sizes listed for paths, other than the real ones
+        self.truncated = False
+        self.requests = []
+
+    def _not_found(self, req):
+        return urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    def _tree(self, folder: str) -> dict:
+        entries, folders = [], set()
+        for path, content in sorted(self.files.items()):
+            if not path.startswith(folder + "/"):
+                continue
+            relative = path[len(folder) + 1:]
+            parts = relative.split("/")
+            for depth in range(1, len(parts)):
+                folders.add("/".join(parts[:depth]))
+            entries.append({"path": relative, "type": "blob", "sha": blob_sha(content),
+                            "mode": "120000" if relative in self.links else "100644",
+                            "size": self.reported_sizes.get(relative, len(content))})
+        entries += [{"path": name, "type": "tree", "mode": "040000", "sha": "t" * 40} for name in sorted(folders)]
+        return {"sha": "tree-" + folder, "tree": entries + self.extra_entries, "truncated": self.truncated}
+
+    def urlopen(self, req, timeout=None):
+        self.requests.append(req)
+        if self.fail:
+            raise self.fail
+        url = urllib.parse.urlsplit(req.full_url)
+        path = urllib.parse.unquote(url.path)
+        assert url.netloc == "api.github.com" and path.startswith("/repos/owner/repo"), req.full_url
+        path = path[len("/repos/owner/repo"):]
+        raw = req.get_header("Accept") == repository.RAW_MEDIA_TYPE
+        if path == "":
+            return _Resp(json.dumps({"full_name": "owner/repo"}).encode())
+        if path.startswith("/git/blobs/"):
+            for content in self.files.values():
+                if blob_sha(content) == path[len("/git/blobs/"):]:
+                    return _Resp(content)
+            raise self._not_found(req)
+        if path.startswith("/git/trees/tree-"):
+            return _Resp(json.dumps(self._tree(path[len("/git/trees/tree-"):])).encode())
+        assert path.startswith("/contents/"), req.full_url
+        path = path[len("/contents/"):]
+        if path in self.files:
+            content = self.files[path]
+            if raw:
+                return _Resp(content)
+            return _Resp(json.dumps({"type": "file", "sha": blob_sha(content), "size": len(content)}).encode())
+        if any(name.startswith(path + "/") for name in self.files):
+            return _Resp(json.dumps({"type": "dir", "sha": "tree-" + path, "entries": []}).encode())
+        raise self._not_found(req)
+
+    def downloads(self) -> int:
+        return sum(1 for r in self.requests if r.get_header("Accept") == repository.RAW_MEDIA_TYPE)
+
+
+@pytest.fixture
+def repo(monkeypatch):
+    fake = FakeRepository()
+    monkeypatch.setattr(repository.urllib.request, "urlopen", fake.urlopen)
+    monkeypatch.delenv(repository.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(rp, "_synced", {})
+    monkeypatch.setattr(lyrics_sources, "_loaded_sources", {})
+    return fake
+
+
+def pitch_model_bytes(tmp_path, value=0.5) -> bytes:
+    """The content of a small, real pitch context model file."""
+    import numpy as np
+    from modules.Pitcher.pitch_context import N_OUTPUTS, PitchContextModel
+
+    path = tmp_path / "tiny.npz"
+    PitchContextModel(feature=[-1] * N_OUTPUTS, threshold=[0.0] * N_OUTPUTS, left=[0] * N_OUTPUTS,
+                      right=[0] * N_OUTPUTS, missing_left=[False] * N_OUTPUTS, value=[value] * N_OUTPUTS,
+                      tree_root=list(range(N_OUTPUTS)), tree_output=list(range(N_OUTPUTS)),
+                      baseline=np.zeros(N_OUTPUTS)).save(path)
+    return path.read_bytes()
+
+
+class TestPitchContextModelSpec:
+    def test_the_default_file_of_the_repository_of_the_segmentation_model(self):
+        assert pcs.repo_spec(None, "owner/repo") == "owner/repo"
+        # (the path of the segmentation model is not the one of the pitch context model)
+        assert pcs.repo_spec("", "owner/repo/models/v2.pt") == "owner/repo"
+        assert pcs.repo_spec(None, "https://github.com/owner/repo/blob/main/models/v2.pt") == "owner/repo"
+        assert pcs.describe("owner/repo") == "owner/repo/pitch_context.npz"
+
+    def test_a_reference_of_its_own_wins(self):
+        assert pcs.repo_spec(" other/models/pc/v3.npz ", "owner/repo") == "other/models/pc/v3.npz"
+        assert pcs.describe("other/models/pc/v3.npz") == "other/models/pc/v3.npz"
+
+    def test_no_repository(self):
+        assert pcs.repo_spec(None, None) is None
+        assert pcs.repo_spec("", "not a repository") is None
+
+
+class TestFetchPitchContextModel:
+    def test_downloads_and_caches(self, repo, tmp_path):
+        content = pitch_model_bytes(tmp_path)
+        repo.files = {"pitch_context.npz": content, "segmentation.pt": b"SEG"}
+        cache = tmp_path / "cache"
+        path = pcs.fetch_pitch_context_model("owner/repo", cache=cache)
+        assert Path(path).read_bytes() == content
+        assert Path(path).name == "pitch_context.npz"
+        assert repo.downloads() == 1
+        # second call: same SHA -> no new download
+        assert pcs.fetch_pitch_context_model("owner/repo", cache=cache) == path
+        assert repo.downloads() == 1
+
+    def test_new_version_is_downloaded(self, repo, tmp_path):
+        repo.files = {"pitch_context.npz": pitch_model_bytes(tmp_path)}
+        cache = tmp_path / "cache"
+        path = pcs.fetch_pitch_context_model("owner/repo", cache=cache)
+        newer = pitch_model_bytes(tmp_path, value=0.25)
+        assert newer != repo.files["pitch_context.npz"]
+        repo.files["pitch_context.npz"] = newer
+        assert pcs.fetch_pitch_context_model("owner/repo", cache=cache) == path
+        assert Path(path).read_bytes() == newer
+        assert repo.downloads() == 2
+
+    def test_offline_uses_cache(self, repo, tmp_path, capsys):
+        repo.files = {"pitch_context.npz": pitch_model_bytes(tmp_path)}
+        cache = tmp_path / "cache"
+        path = pcs.fetch_pitch_context_model("owner/repo", cache=cache)
+        repo.fail = urllib.error.URLError("no network")
+        assert pcs.fetch_pitch_context_model("owner/repo", cache=cache) == path
+        assert "newer pitch context model" in capsys.readouterr().out
+
+    def test_offline_without_cache(self, repo, tmp_path, capsys):
+        repo.fail = urllib.error.URLError("no network")
+        assert pcs.fetch_pitch_context_model("owner/repo", cache=tmp_path) is None
+        assert "could not download the pitch context model" in capsys.readouterr().out
+
+    def test_a_file_that_is_no_model_is_not_kept(self, repo, tmp_path, capsys):
+        repo.files = {"pitch_context.npz": b"not a model"}
+        cache = tmp_path / "cache"
+        assert pcs.fetch_pitch_context_model("owner/repo", cache=cache) is None
+        assert "not a pitch context model" in capsys.readouterr().out
+        assert not [p for p in cache.rglob("*") if p.is_file()]
+
+    def test_a_damaged_cached_copy_is_downloaded_again(self, repo, tmp_path, capsys):
+        content = pitch_model_bytes(tmp_path)
+        repo.files = {"pitch_context.npz": content}
+        cache = tmp_path / "cache"
+        path = Path(pcs.fetch_pitch_context_model("owner/repo", cache=cache))
+        path.write_bytes(content[:10])
+        assert pcs.fetch_pitch_context_model("owner/repo", cache=cache) == str(path)
+        assert path.read_bytes() == content
+        assert "cached pitch context model is incomplete or damaged" in capsys.readouterr().out
+
+    def test_no_such_file_in_the_repository(self, repo, tmp_path):
+        repo.files = {"segmentation.pt": b"SEG"}
+        assert pcs.fetch_pitch_context_model("owner/repo", cache=tmp_path) is None
+
+    def test_another_path_and_the_token(self, repo, tmp_path):
+        content = pitch_model_bytes(tmp_path)
+        repo.files = {"pc/v3.npz": content}
+        path = pcs.fetch_pitch_context_model("owner/repo/pc/v3.npz", token="secret-token", cache=tmp_path / "cache")
+        assert Path(path).read_bytes() == content
+        assert all(r.get_header("Authorization") == "Bearer secret-token" for r in repo.requests)
+
+    def test_token_from_environment(self, repo, tmp_path, monkeypatch):
+        monkeypatch.setenv(repository.TOKEN_ENV, "env-token")
+        repo.files = {"pitch_context.npz": pitch_model_bytes(tmp_path)}
+        pcs.fetch_pitch_context_model("owner/repo", cache=tmp_path / "cache")
+        assert repo.requests[0].get_header("Authorization") == "Bearer env-token"
+
+    def test_the_models_share_the_cache_without_meeting(self, repo, tmp_path):
+        from modules.Segmentation import model_source
+
+        assert model_source.TOKEN_ENV == repository.TOKEN_ENV
+        assert repository.cache_path(tmp_path, "owner", "repo", "pitch_context.npz") != \
+            repository.cache_path(tmp_path, "owner", "repo", "segmentation.pt")
+
+
+SOURCE = "def find_lyrics(artist, title, duration):\n    return {text!r}\n"
+
+
+def source(text: str = "la la") -> bytes:
+    return SOURCE.format(text=text).encode()
+
+
+def files_in(folder: Path) -> dict[str, bytes]:
+    return {path.relative_to(folder).as_posix(): path.read_bytes()
+            for path in folder.rglob("*") if path.is_file()}
+
+
+class TestPluginKinds:
+    def test_the_kind_is_the_ending_of_the_file_name(self):
+        assert set(rp.PLUGIN_KINDS) == {".lyrics.py"}
+        assert rp.kind_of("my_source.lyrics.py") is rp.PLUGIN_KINDS[".lyrics.py"]
+        assert rp.kind_of("my_source.py") is None
+        assert rp.kind_of("words.lyrics.json") is None
+        assert rp.kind_of(".lyrics.py") is None  # a plugin has a name
+        assert rp.kind_of("my_source.LYRICS.PY") is None
+
+    def test_the_name_of_a_plugin(self):
+        assert rp.plugin_name("my_source.lyrics.py") == "my_source"
+        assert rp.plugin_name("my.source.lyrics.py") == "my.source"
+        assert rp.plugin_name("my_source.py") == "my_source"
+        assert rp.plugin_name("_off.lyrics.py") == "_off"
+
+    def test_a_new_kind_is_an_entry_of_the_list(self, tmp_path, monkeypatch):
+        kind = rp.PluginKind(".words.json", "word list", "a loader of its own")
+        monkeypatch.setitem(rp.PLUGIN_KINDS, kind.extension, kind)
+        for name in ("a.lyrics.py", "b.words.json", "c.words.json", "d.txt"):
+            (tmp_path / name).write_text("", encoding="utf-8")
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "e.words.json").write_text("", encoding="utf-8")
+        assert rp.kind_of("b.words.json") is kind
+        assert [p.name for p in rp.plugin_files(tmp_path, ".words.json")] == ["b.words.json", "c.words.json"]
+        assert [p.name for p in rp.plugin_files(tmp_path, ".lyrics.py")] == ["a.lyrics.py"]
+        assert rp.plugin_files(tmp_path / "none", ".lyrics.py") == []
+        assert rp.plugin_files(None, ".lyrics.py") == []
+
+
+class TestSyncPlugins:
+    FILES = {
+        "segmentation.pt": b"SEG",
+        "README.md": b"about",
+        "plugins/README.md": b"about the plugins",
+        "plugins/first.lyrics.py": source("first"),
+        "plugins/second.lyrics.py": source("second"),
+        "plugins/first/words.json": b'{"a": 1}',
+        "plugins/first/deep/more.txt": b"more",
+    }
+    PLUGINS = {path[len("plugins/"):]: content for path, content in FILES.items() if path.startswith("plugins/")}
+
+    def test_the_folder_is_mirrored_with_its_subfolders(self, repo, tmp_path, capsys):
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert folder == tmp_path / "owner__repo" / "plugins"
+        assert files_in(folder) == self.PLUGINS
+        assert repo.downloads() == len(self.PLUGINS)
+        out = capsys.readouterr().out
+        assert "Downloaded 5 plugin file(s)" in out
+        assert "README" not in out  # passed over without a word
+        assert [p.name for p in rp.plugin_files(folder, ".lyrics.py")] == ["first.lyrics.py", "second.lyrics.py"]
+
+    def test_a_path_in_the_reference_is_ignored(self, repo, tmp_path):
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo/models/v2.pt", cache=tmp_path)
+        assert files_in(folder) == self.PLUGINS
+
+    def test_nothing_is_downloaded_again_while_nothing_changed(self, repo, tmp_path):
+        repo.files = dict(self.FILES)
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        downloads = repo.downloads()
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is not None
+        assert repo.downloads() == downloads
+
+    def test_new_changed_and_deleted_files(self, repo, tmp_path):
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        downloads = repo.downloads()
+        repo.files["plugins/second.lyrics.py"] = source("second, changed")
+        repo.files["plugins/third.lyrics.py"] = source("third")
+        del repo.files["plugins/first.lyrics.py"]
+        del repo.files["plugins/first/deep/more.txt"]
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert repo.downloads() == downloads + 2
+        assert files_in(folder) == {path[len("plugins/"):]: content for path, content in repo.files.items()
+                                    if path.startswith("plugins/")}
+        assert not (folder / "first" / "deep").exists()  # the emptied subfolder went with its file
+
+    def test_a_file_changed_in_the_cache_is_downloaded_again(self, repo, tmp_path):
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        (folder / "first.lyrics.py").write_bytes(b"import os  # changed on this computer\n")
+        (folder / "added.lyrics.py").write_bytes(b"# put here on this computer\n")
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(folder) == self.PLUGINS
+
+    def test_what_python_wrote_next_to_a_plugin_stays(self, repo, tmp_path):
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        (folder / "__pycache__").mkdir()
+        (folder / "__pycache__" / "first.lyrics.cpython-312.pyc").write_bytes(b"compiled")
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert (folder / "__pycache__" / "first.lyrics.cpython-312.pyc").exists()
+
+    def test_a_folder_in_the_place_of_a_file_and_the_other_way(self, repo, tmp_path):
+        repo.files = {"plugins/a.lyrics.py": source(), "plugins/b/data.txt": b"data"}
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.files = {"plugins/a.lyrics.py/inner.txt": b"inner", "plugins/b": b"now a file"}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert files_in(folder) == {"a.lyrics.py/inner.txt": b"inner", "b": b"now a file"}
+
+    def test_a_file_renamed_in_other_case(self, repo, tmp_path):
+        # on a disk that ignores case the old name is found for the new one
+        repo.files = {"plugins/Foo.lyrics.py": source("foo"), "plugins/Data/Words.json": b"{}",
+                      "plugins/b.lyrics.py": source("b")}
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.files = {"plugins/foo.lyrics.py": source("foo"), "plugins/data/Words.json": b"{}",
+                      "plugins/b.lyrics.py": source("b")}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert files_in(folder) == {"foo.lyrics.py": source("foo"), "data/Words.json": b"{}",
+                                    "b.lyrics.py": source("b")}
+        assert sorted(p.name for p in folder.iterdir()) == ["b.lyrics.py", "data", "foo.lyrics.py"]
+        assert [rp.plugin_name(p.name) for p in rp.plugin_files(folder, ".lyrics.py")] == ["b", "foo"]
+        # the copy is whole: it is used without network access, and nothing is downloaded again
+        downloads = repo.downloads()
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert repo.downloads() == downloads
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert sorted(p.name for p in folder.iterdir()) == ["b.lyrics.py", "data", "foo.lyrics.py"]
+
+    def test_files_of_no_kind_are_told_and_not_used(self, repo, tmp_path, capsys):
+        repo.files = {"plugins/a.lyrics.py": source(), "plugins/helper.py": b"X = 1\n",
+                      "plugins/b.themes.json": b"{}", "plugins/LICENSE": b"text", "plugins/.gitignore": b"*.pyc",
+                      "plugins/data/helper.py": b"Y = 2\n"}
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        out = capsys.readouterr().out
+        assert "plugins/helper.py is no plugin of a kind this version knows (*.lyrics.py): not used" in out
+        assert "plugins/b.themes.json is no plugin" in out
+        assert "LICENSE" not in out and ".gitignore" not in out and "data/helper.py" not in out
+        assert [p.name for p in rp.plugin_files(folder, ".lyrics.py")] == ["a.lyrics.py"]
+
+    def test_a_repository_without_plugins_folder(self, repo, tmp_path, capsys):
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.files = {"segmentation.pt": b"SEG"}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert "has no folder plugins" in capsys.readouterr().out
+        assert not folder.exists()  # the plugins that are gone from the repository are gone here
+
+    def test_plugins_that_is_a_file(self, repo, tmp_path, capsys):
+        repo.files = {"plugins": b"a file"}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert "plugins is not a folder" in capsys.readouterr().out
+
+    def test_offline_uses_the_cached_copy(self, repo, tmp_path, capsys):
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert "using the cached copy" in capsys.readouterr().out
+        assert files_in(folder) == self.PLUGINS
+
+    def test_offline_without_a_cached_copy(self, repo, tmp_path, capsys):
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert "could not download the plugins" in capsys.readouterr().out
+
+    def test_no_access_is_not_taken_for_no_plugins(self, repo, tmp_path, capsys):
+        # a private repository answers 404 to a wrong token, for the folder and for itself
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.fail = urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert files_in(folder) == self.PLUGINS
+
+    def test_offline_a_changed_cached_copy_is_not_used(self, repo, tmp_path):
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        (folder / "first.lyrics.py").write_bytes(b"import os  # changed on this computer\n")
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+
+    def test_offline_a_file_put_into_the_cached_copy_is_removed(self, repo, tmp_path):
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        (folder / "added.lyrics.py").write_bytes(b"# put here on this computer\n")
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert files_in(folder) == self.PLUGINS
+
+    def test_a_download_that_fails_changes_nothing(self, repo, tmp_path, monkeypatch, capsys):
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.files["plugins/first.lyrics.py"] = source("first, changed")
+        repo.files["plugins/second.lyrics.py"] = source("second, changed")
+        real = repo.urlopen
+
+        def second_blob_fails(req, timeout=None):
+            if "/git/blobs/" in req.full_url and blob_sha(source("second, changed")) in req.full_url:
+                raise urllib.error.URLError("connection reset")
+            return real(req, timeout)
+
+        monkeypatch.setattr(repository.urllib.request, "urlopen", second_blob_fails)
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert "using the cached copy" in capsys.readouterr().out
+        assert files_in(folder) == self.PLUGINS  # also the first file is the one from before
+        assert not (tmp_path / "owner__repo" / "plugins.staging").exists()
+
+    def test_a_download_with_other_content_is_not_kept(self, repo, tmp_path, monkeypatch):
+        repo.files = {"plugins/a.lyrics.py": source("as listed")}
+        real = repo.urlopen
+
+        def other_content(req, timeout=None):
+            if "/git/blobs/" in req.full_url:
+                return _Resp(source("as served"))
+            return real(req, timeout)
+
+        monkeypatch.setattr(repository.urllib.request, "urlopen", other_content)
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+    @pytest.mark.parametrize("path", ["../evil.lyrics.py", "a/../../evil.py", "/etc/evil.py", "C:/evil.py",
+                                      "a\\evil.py", "a//evil.py", "./evil.py", "evil.py.", "a /evil.py", ""])
+    def test_a_path_out_of_the_folder_is_not_taken(self, repo, tmp_path, capsys, path):
+        repo.files = {"plugins/a.lyrics.py": source()}
+        repo.extra_entries = [{"path": path, "type": "blob", "mode": "100644", "sha": blob_sha(b"x"), "size": 1}]
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert "is not used: it holds a file with a path that is not taken" in capsys.readouterr().out
+        assert repo.downloads() == 0
+        assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+    def test_the_same_path_in_other_case_is_not_taken(self, repo, tmp_path, capsys):
+        repo.files = {"plugins/a.lyrics.py": source(), "plugins/A.lyrics.py": source("other")}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert "twice" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("files", [
+        {"plugins/Data/b.json": b"{}", "plugins/data/a.json": b"[]"},
+        {"plugins/a/Deep/x.txt": b"x", "plugins/a/deep/more/y.txt": b"y"},
+        {"plugins/Data": b"a file", "plugins/data/a.json": b"[]"},
+    ])
+    def test_the_same_subfolder_in_other_case_is_not_taken(self, repo, tmp_path, capsys, files):
+        # (on a disk that ignores case the two would be one folder, and the copy never whole)
+        repo.files = {"plugins/a.lyrics.py": source(), **files}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert "is not used: it holds" in capsys.readouterr().out
+        assert repo.downloads() == 0
+        assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+    def test_subfolders_that_differ_in_more_than_case_are_taken(self, repo, tmp_path):
+        repo.files = {"plugins/a.lyrics.py": source(), "plugins/data/a.json": b"[]", "plugins/data/b.json": b"{}",
+                      "plugins/data2/a.json": b"[]", "plugins/Other/data/a.json": b"[]"}
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert set(files_in(folder)) == {path[len("plugins/"):] for path in repo.files}
+        downloads = repo.downloads()
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert repo.downloads() == downloads
+
+    def test_links_are_not_downloaded(self, repo, tmp_path, capsys):
+        repo.files = {"plugins/a.lyrics.py": source(), "plugins/link.lyrics.py": b"../../elsewhere.py"}
+        repo.links = {"link.lyrics.py"}
+        repo.extra_entries = [{"path": "module", "type": "commit", "mode": "160000", "sha": "c" * 40}]
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(folder) == {"a.lyrics.py": source()}
+        out = capsys.readouterr().out
+        assert "plugins/link.lyrics.py is a link" in out and "plugins/module is a link" in out
+
+    def test_too_many_files(self, repo, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(rp, "MAX_PLUGIN_FILES", 3)
+        repo.files = {f"plugins/s{i}.lyrics.py": source(str(i)) for i in range(4)}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert "it holds 4 files, more than 3" in capsys.readouterr().out
+        assert repo.downloads() == 0
+        del repo.files["plugins/s3.lyrics.py"]
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is not None
+
+    def test_too_large_files(self, repo, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(rp, "MAX_PLUGIN_BYTES", 100)
+        repo.files = {"plugins/a.lyrics.py": b"#" * 60, "plugins/data/b.bin": b"#" * 41}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert "101 bytes together, more than 100" in capsys.readouterr().out
+        assert repo.downloads() == 0
+
+    def test_a_file_larger_than_listed_is_broken_off(self, repo, tmp_path, monkeypatch):
+        monkeypatch.setattr(rp, "MAX_PLUGIN_BYTES", 100)
+        repo.files = {"plugins/a.lyrics.py": b"#" * 500}
+        repo.reported_sizes = {"a.lyrics.py": 50}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+    def test_a_listing_cut_short_is_not_taken(self, repo, tmp_path, capsys):
+        repo.files = dict(self.FILES)
+        repo.truncated = True
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert "more files than the repository lists at once" in capsys.readouterr().out
+
+    def test_not_a_repository(self, repo, tmp_path, capsys):
+        assert rp.sync_plugins("not a repository", cache=tmp_path) is None
+        assert repo.requests == []
+
+    def test_the_token(self, repo, tmp_path, monkeypatch):
+        repo.files = dict(self.FILES)
+        rp.sync_plugins("owner/repo", token="secret-token", cache=tmp_path)
+        assert all(r.get_header("Authorization") == "Bearer secret-token" for r in repo.requests)
+        repo.requests.clear()
+        monkeypatch.setenv(repository.TOKEN_ENV, "env-token")
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert repo.requests and all(r.get_header("Authorization") == "Bearer env-token" for r in repo.requests)
+
+    def test_once_in_a_run(self, repo, tmp_path, monkeypatch):
+        monkeypatch.setattr(rp, "plugins_cache_dir", lambda: tmp_path)
+        repo.files = dict(self.FILES)
+        folder = rp.repository_plugins_folder("owner/repo/models/v2.pt")
+        requests = len(repo.requests)
+        assert rp.repository_plugins_folder("owner/repo") == folder
+        assert len(repo.requests) == requests
+        assert rp.repository_plugins_folder(None) is None
+        assert rp.repository_plugins_folder("not a repository") is None
+
+    def test_cache_dir_is_per_user(self):
+        assert rp.plugins_cache_dir().name == "plugins"
+        assert rp.plugins_cache_dir().parent == repository.cache_root()
+
+
+def _names(sources):
+    return [s.name for s in sources]
+
+
+def _texts(sources):
+    return {s.name: s.find("Artist", "Song", None) for s in sources}
+
+
+class TestLyricsSourcesOfTheRepository:
+    @staticmethod
+    def _folders(tmp_path, local: dict, plugins: dict):
+        local_dir, plugins_dir = tmp_path / "lyrics_sources", tmp_path / "plugins"
+        for folder, files in ((local_dir, local), (plugins_dir, plugins)):
+            for name, content in files.items():
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_bytes(content)
+        return local_dir, plugins_dir
+
+    def test_several_plugins_side_by_side_with_the_local_ones(self, tmp_path):
+        local, plugins = self._folders(
+            tmp_path, {"mine.py": source("local")},
+            {"zebra.lyrics.py": source("zebra"), "alpha.lyrics.py": source("alpha")})
+        sources = lyrics_sources.load_lyrics_sources(local, plugins)
+        assert _texts(sources) == {"alpha": "alpha", "mine": "local", "zebra": "zebra"}
+        assert _names(sources) == ["alpha", "mine", "zebra"]  # in the order of their names
+
+    def test_only_the_lyrics_plugins_directly_in_the_folder(self, tmp_path):
+        local, plugins = self._folders(tmp_path, {}, {
+            "a.lyrics.py": source("a"), "plain.py": source("plain"), "b.words.json": b"{}",
+            "README.md": b"about", "a/helper.lyrics.py": source("helper")})
+        assert _names(lyrics_sources.load_lyrics_sources(local, plugins)) == ["a"]
+
+    def test_a_local_file_of_the_same_name_wins(self, tmp_path, capsys):
+        local, plugins = self._folders(
+            tmp_path, {"both.py": source("local"), "also.lyrics.py": source("local too")},
+            {"both.lyrics.py": source("repository"), "also.lyrics.py": source("repository"),
+             "other.lyrics.py": source("other")})
+        sources = lyrics_sources.load_lyrics_sources(local, plugins)
+        assert _texts(sources) == {"also": "local too", "both": "local", "other": "other"}
+        assert all(Path(s.path).parent == local for s in sources if s.name != "other")
+        assert "of the repository is not used: your local file of that name is" in capsys.readouterr().out
+
+    def test_the_prefix_switches_off_in_either_place(self, tmp_path):
+        local, plugins = self._folders(
+            tmp_path, {"_mine.py": source("local, off"), "_shared.py": source("local, off")},
+            {"_off.lyrics.py": source("repository, off"), "shared.lyrics.py": source("repository"),
+             "on.lyrics.py": source("on")})
+        sources = lyrics_sources.load_lyrics_sources(local, plugins)
+        # (a local file that is switched off switches the one of the repository off with it)
+        assert _texts(sources) == {"on": "on"}
+
+    def test_the_local_folder_as_before(self, tmp_path):
+        local, _ = self._folders(tmp_path, {"plain.py": source("plain"), "named.lyrics.py": source("named"),
+                                            "_off.py": source("off"), "notes.txt": b"no source"}, {})
+        assert _texts(lyrics_sources.load_lyrics_sources(local)) == {"named": "named", "plain": "plain"}
+        assert _texts(lyrics_sources.load_lyrics_sources(local, None)) == {"named": "named", "plain": "plain"}
+
+    def test_a_plugin_reads_its_own_files_and_names_itself(self, tmp_path):
+        body = (b"from pathlib import Path\nNAME = 'My collection'\nBEFORE_DATABASES = True\n"
+                b"def find_lyrics(artist, title, duration):\n"
+                b"    return (Path(__file__).parent / 'mine' / 'words.txt').read_text(encoding='utf-8')\n")
+        local, plugins = self._folders(tmp_path, {}, {"mine.lyrics.py": body, "mine/words.txt": b"from the file"})
+        loaded, = lyrics_sources.load_lyrics_sources(local, plugins)
+        assert (loaded.name, loaded.before_databases) == ("My collection", True)
+        assert loaded.find("Artist", "Song", None) == "from the file"
+
+    def test_a_dataclass_in_a_plugin(self, tmp_path):
+        # (dataclasses look their module up by its name: the dotted file name must not break that)
+        body = (b"from __future__ import annotations\nfrom dataclasses import dataclass\n"
+                b"@dataclass\nclass Found:\n    text: str\n"
+                b"def find_lyrics(artist, title, duration):\n    return Found('found').text\n")
+        local, plugins = self._folders(tmp_path, {}, {"with.dots.lyrics.py": body})
+        loaded, = lyrics_sources.load_lyrics_sources(local, plugins)
+        assert loaded.name == "with.dots" and loaded.find("Artist", "Song", None) == "found"
+
+    def test_a_broken_plugin_is_left_out(self, tmp_path, capsys):
+        local, plugins = self._folders(tmp_path, {}, {"broken.lyrics.py": b"raise RuntimeError('broken')\n",
+                                                      "nothing.lyrics.py": b"X = 1\n",
+                                                      "good.lyrics.py": source("good")})
+        assert _names(lyrics_sources.load_lyrics_sources(local, plugins)) == ["good"]
+        out = capsys.readouterr().out
+        assert "broken.lyrics.py" in out and "has no find_lyrics function" in out
+
+    def test_loaded_once_for_the_two_folders(self, tmp_path):
+        local, plugins = self._folders(tmp_path, {"mine.py": source("local")}, {"a.lyrics.py": source("a")})
+        first = lyrics_sources.lyrics_sources(local, plugins)
+        assert lyrics_sources.lyrics_sources(local, plugins) is first
+        assert _names(first) == ["a", "mine"]
+        assert _names(lyrics_sources.lyrics_sources(local)) == ["mine"]
+
+    def test_the_lookup_asks_the_plugins_of_the_repository(self, repo, tmp_path, monkeypatch):
+        repo.files = {"plugins/found.lyrics.py": source("la la la\nfrom the repository")}
+        plugins = rp.sync_plugins("owner/repo", cache=tmp_path / "cache")
+        monkeypatch.setattr(lyrics_sources.lrclib_client, "search_lyrics", lambda *a, **k: None)
+        monkeypatch.setattr(lyrics_sources.lrclib_client, "report_found_lyrics", lambda *a, **k: None)
+        found = lyrics_sources.find_song_lyrics("Artist", "Song", 200.0, sources_dir=tmp_path / "none",
+                                                repository_plugins_dir=plugins)
+        assert (found.plain_lyrics, found.source) == ("la la la\nfrom the repository", "found")

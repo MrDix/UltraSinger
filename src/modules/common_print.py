@@ -149,10 +149,22 @@ def print_help() -> None:
                             works as well (the branch in it is ignored, the file always comes from the default
                             branch); a raw download link does not. The file is cached locally and only downloaded
                             again when it changed; without network access the cached copy is used.
-                            Ignored when --segmentation_model is set.
+                            A local --segmentation_model file is used in its place. The same repository
+                            serves the pitch context model (pitch_context.npz in its root, see
+                            --pitch_context_model_repo) and the plugins (see --repository_plugins).
     --segmentation_model_token  Access token for a private model repository (read access to its contents).
                             Can also be given as ULTRASINGER_MODEL_TOKEN environment variable, which keeps
-                            it out of the process list.
+                            it out of the process list. Used for all downloads from the repository.
+    --repository_plugins    Download the folder plugins of the repository (--segmentation_model_repo) and
+                            load the plugins in it. The kind of a plugin is the ending of its file name:
+                            plugins/name.lyrics.py is a lyrics source (see --lyrics_sources_dir); a file
+                            whose ending no kind claims is not used. The subfolders are downloaded too, for
+                            the files a plugin ships for itself. The folder is cached locally and only
+                            changed files are downloaded again; without network access the cached copy is
+                            used. WARNING: plugins are programs that run on this computer with your rights,
+                            and everyone who can write to the repository can change them. Only use this
+                            with a repository that you control. Off by default; no effect without a
+                            repository.
     --disable_lead_vocal_pitch  With a segmentation model, note pitches are taken from a lead-vocal stem (an extra
                             karaoke separation of the vocal stem) whenever that stem kept at least 80 % of the
                             singing; this avoids charting harmonies or backing vocals. Use this flag to take the
@@ -169,7 +181,13 @@ def print_help() -> None:
                             without it.
     --pitch_context_model   Path to a trained pitch context model (.npz). Train your own on your UltraStar library
                             with tools/train_pitch_context.py (see docs/pitch-context-model.md). No model is shipped.
-                            Only used together with --pitch_context balanced or strong.
+                            Only used together with --pitch_context balanced or strong. Without it, the
+                            model of the repository is used when one is set (--segmentation_model_repo).
+    --pitch_context_model_repo  Repository to download the pitch context model from, as owner/repo or
+                            owner/repo/path/to/model.npz (default file: pitch_context.npz). Only needed when
+                            the model is not the file pitch_context.npz in the root of the repository of
+                            --segmentation_model_repo. Cached and checked like the segmentation model, with
+                            the same access token. A local --pitch_context_model file is used in its place.
     --disable_lyrics_lookup Disable LRCLIB lyrics lookup and correction. Lyrics lookup is enabled by default
                             and fetches verified reference lyrics to correct Whisper transcription errors.
                             When LRCLIB has no lyrics of the song, far too few, only plain ones, or ones
@@ -187,7 +205,10 @@ def print_help() -> None:
                             before them with BEFORE_DATABASES = True in the file. A source is a program
                             that runs with your rights: only put files there that you trust. Default: the
                             folder lyrics_sources in the settings folder (~/.ultrasinger); not asked with
-                            --disable_lyrics_lookup.
+                            --disable_lyrics_lookup. With --repository_plugins the lyrics sources of the
+                            repository (plugins/name.lyrics.py) are asked as well; a local file of the same
+                            name (name.py or name.lyrics.py) is used in the place of the one of the
+                            repository, and a name that starts with _ switches a source off.
     --disable_reference_lyrics  Disable the reference-lyrics-first pipeline. When LRCLIB provides synced
                             (timestamped) lyrics, they are used with wav2vec2 forced alignment to obtain precise
                             word-level timing — dramatically improving lyrics coverage and timing accuracy.

@@ -72,10 +72,11 @@ PER_SONG_SETTINGS = frozenset(
 
 # Per-song settings that name a path, a web address or a model. An imported
 # file, which may come from someone else, does not set them: a program or
-# model it names could run code, and a server would get the API key.
+# model it names could run code, and a server would get the API key. Nor
+# does it switch on the plugins of the repository (downloaded code).
 _NOT_IMPORTED = frozenset({
     "ffmpeg_path", "musescore_path", "cache_folder", "segmentation_model",
-    "segmentation_model_repo", "pitch_context_model", "whisper_model", "whisper_align_model",
+    "segmentation_model_repo", "repository_plugins", "pitch_context_model", "whisper_model", "whisper_align_model",
     "audio_separator_model", "demucs_model", "remote_stt_api_base_url",
     "remote_stt_model",
 })
@@ -132,8 +133,8 @@ def _checked_setting(key, value, imported: bool):
             return None, "ignored (API keys and tokens are never kept in a queue file)"
         return None, "ignored (not a per-song setting)"
     if imported and key in _NOT_IMPORTED:
-        return None, ("not imported (it names a path, web address or model; "
-                      "your own setting applies)")
+        return None, ("not imported (it names a path, web address or model, or lets code be "
+                      "downloaded; your own setting applies)")
     fitted = _fit_type(value, _DEFAULTS.get(key, ""))
     if fitted is _INVALID:
         return None, "ignored (wrong type)"

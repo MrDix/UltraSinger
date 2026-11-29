@@ -50,11 +50,13 @@ class Settings:
     pitcher = "swiftf0"  # Pitch detection backend: swiftf0|fcpe (swiftf0 default: ONNX, CPU-only)
     pitch_notes = False  # Generate notes from pitch contour instead of word timing
     segmentation_model = None  # Path to a trained note segmentation model (.pt, see tools/train_segmentation.py); None = word-based notes
-    segmentation_model_repo = None  # GitHub repository "owner/repo[/path]" to download the model from (cached locally); used when segmentation_model is not set
+    segmentation_model_repo = None  # GitHub repository "owner/repo[/path]" to download the model from (cached locally); used when segmentation_model is not set. Its repository is also the one of the pitch context model and of the plugins
     segmentation_model_token = None  # Access token for a private model repository, or set ULTRASINGER_MODEL_TOKEN env var
+    repository_plugins = False  # Download the plugins folder of the model repository and load its plugins (code that runs on this computer; only for a repository the user controls)
     lead_vocal_pitch = True  # With a segmentation model: note pitches from a lead-vocal stem (karaoke separation) when it kept most of the singing
     pitch_context = "off"  # off|balanced|strong: move segmentation-model notes by up to 2 semitones to the pitch their musical context suggests (needs pitch_context_model)
-    pitch_context_model = None  # Path to a trained pitch context model (.npz, see tools/train_pitch_context.py)
+    pitch_context_model = None  # Path to a trained pitch context model (.npz, see tools/train_pitch_context.py); None = pitch_context.npz of the model repository, if one is set
+    pitch_context_model_repo = None  # Repository "owner/repo[/path]" of the pitch context model, when it is not pitch_context.npz in the repository of segmentation_model_repo
     lyrics_lookup = True  # Look up reference lyrics from LRCLIB and correct Whisper transcription
     lyrics_file = None  # Text file with the lyrics of the song (plain lines or LRC), used instead of a lookup; None = the file next to the input file under its name (.lrc, .txt), if there is one
     lyrics_sources_dir = None  # Folder of the user's own lyrics sources (Python files with find_lyrics); None = lyrics_sources in the settings folder

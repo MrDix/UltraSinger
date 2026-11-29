@@ -104,6 +104,51 @@ In the GUI: **Model Repository** and **Repository Token** below Segmentation
 Model. The token is kept in the system keyring, not in the settings file, and is
 passed to the conversion through its environment, not its command line.
 
+### What else the repository can hold
+
+The same repository serves the pitch context model
+([pitch-context-model.md](pitch-context-model.md)) and plugins. Its layout:
+
+```
+segmentation.pt                  the segmentation model
+pitch_context.npz                the pitch context model
+plugins/my_source.lyrics.py      a plugin: a lyrics source
+plugins/my_source/words.json     a file a plugin ships for itself
+```
+
+* `pitch_context.npz` in the repository root is used for `--pitch_context`
+  when no local `--pitch_context_model` file is set. It is downloaded with the
+  same token, cached and checked like the segmentation model, and only kept
+  when it loads as a pitch context model.
+  `--pitch_context_model_repo owner/repo/path/to/model.npz` picks another file.
+* The folder `plugins` holds the plugins of all kinds side by side. The kind of
+  a plugin is the ending of its file name:
+
+  | File name in `plugins/` | Kind of plugin | Used as |
+  |---|---|---|
+  | `<name>.lyrics.py` | Lyrics source | A Python file with `find_lyrics(artist, title, duration)`, asked like the files of the local lyrics sources folder |
+
+  Only the files directly in `plugins` are plugins. Its subfolders are
+  downloaded with them, so a plugin can read its own files next to itself. A
+  file whose ending no kind claims is told and not used (a `README.md` is
+  passed over). A plugin whose name starts with `_` is switched off.
+* The plugins are only downloaded and loaded with `--repository_plugins` (GUI:
+  **Repository Plugins**), which is off by default. The folder is cached per
+  user (`%LOCALAPPDATA%\UltraSinger\plugins` on Windows,
+  `~/.cache/ultrasinger/plugins` elsewhere) and mirrored as a whole: a file is
+  only downloaded when its content changed, each file is checked against its
+  SHA, and a file deleted in the repository goes from the cache. Without
+  network access the cached copy is used, when its files still have the content
+  that was downloaded. A folder with more than 200 files or more than 20 MB is
+  not taken.
+
+**Plugins are programs that run on your computer with your rights, and everyone
+who can write to the repository can change them.** Only switch the plugins on
+for a repository that you control, and keep its access token to yourself.
+
+For lyrics sources see "Lyrics Sources of Your Own" in the
+[README](../README.md#lyrics-sources-of-your-own).
+
 ---
 
 ## Which songs make good training data

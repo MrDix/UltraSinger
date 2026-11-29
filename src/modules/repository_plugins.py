@@ -1,0 +1,302 @@
+"""Plugins from the folder ``plugins`` of a repository (see ``modules.repository``).
+
+The folder holds the plugins of all kinds side by side. The kind of a plugin
+is the ending of its file name::
+
+    plugins/my_source.lyrics.py      a lyrics source (see modules.lyrics_sources)
+    plugins/my_source/words.json     a file a plugin ships for itself
+
+``PLUGIN_KINDS`` lists the kinds. A new kind is an entry there and a loader
+that takes its files (``plugin_files``) from the downloaded folder. Only the
+files directly in ``plugins`` are plugins; the subfolders are downloaded with
+them, so a plugin finds its own files next to itself. A file there whose
+ending no kind claims is told and not used.
+
+The folder is mirrored as a whole into the cache: a file is only downloaded
+when its content (git blob SHA) is not the cached one, and a file that is
+gone from the repository goes from the cache. Without network access the
+cached copy is used, when its files still have the content that was
+downloaded.
+
+Plugins are programs that run with the user's rights. They are only
+downloaded when the user asked for it (``--repository_plugins``), from the
+repository the user named.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import urllib.error
+from dataclasses import dataclass
+from pathlib import Path
+
+from modules import repository
+from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted
+from modules.repository import RemoteFile, UnusableFolder
+
+PLUGINS_FOLDER = "plugins"
+# More than a folder of plugins ever needs; a repository with more is not taken
+MAX_PLUGIN_FILES = 200
+MAX_PLUGIN_BYTES = 20 * 1024 * 1024  # of all files together
+
+
+@dataclass(frozen=True)
+class PluginKind:
+    """A kind of plugin: the ending of its file names, what it is called and
+    where its files are loaded."""
+    extension: str
+    name: str
+    loaded_by: str
+
+
+LYRICS_SOURCE_EXTENSION = ".lyrics.py"
+
+# The one list of plugin kinds, by the ending of their file names
+PLUGIN_KINDS: dict[str, PluginKind] = {
+    kind.extension: kind for kind in (
+        PluginKind(LYRICS_SOURCE_EXTENSION, "lyrics source", "modules.lyrics_sources.load_lyrics_sources"),
+    )
+}
+
+# Files in the plugins folder that are no plugins and need no telling
+_SILENT_NAMES = ("readme", "license", "licence", "changelog", "notice")
+
+
+def kind_of(file_name: str) -> PluginKind | None:
+    """The kind of the plugin with this file name, None when no kind claims it."""
+    for extension, kind in PLUGIN_KINDS.items():
+        if file_name.endswith(extension) and len(file_name) > len(extension):
+            return kind
+    return None
+
+
+def plugin_name(file_name: str) -> str:
+    """The name of a plugin: its file name without the ending of its kind
+    (without ``.py`` for a file of no kind)."""
+    kind = kind_of(file_name)
+    if kind is not None:
+        return file_name[:-len(kind.extension)]
+    return file_name[:-3] if file_name.endswith(".py") else file_name
+
+
+def plugin_files(folder: str | os.PathLike | None, extension: str) -> list[Path]:
+    """The plugins of a kind in a folder of plugins, by name: the files
+    directly in it with the ending of the kind (also those switched off with
+    ``_``: the loader of the kind leaves them out)."""
+    if not folder or not os.path.isdir(folder):
+        return []
+    return sorted(path for path in Path(folder).iterdir()
+                  if path.is_file() and kind_of(path.name) is PLUGIN_KINDS.get(extension))
+
+
+def _is_silent(name: str) -> bool:
+    return name.startswith(".") or name.lower().split(".")[0] in _SILENT_NAMES
+
+
+def _checked_path(path: str) -> str:
+    """The path of a file below the plugins folder, when it stays inside it."""
+    parts = path.split("/")
+    if (not path or "\\" in path or ":" in path or "\0" in path or path.startswith("/")
+            or any(part in ("", ".", "..") or part != part.strip() or part.endswith(".") for part in parts)):
+        raise UnusableFolder(f"it holds a file with a path that is not taken ({path!r})")
+    return path
+
+
+def _checked_files(files: list[RemoteFile]) -> list[RemoteFile]:
+    """The files of the plugins folder that are downloaded.
+
+    Raises:
+        UnusableFolder: A path leaves the folder, two paths are the same file
+            or lie in the same subfolder on a disk that ignores case, or there
+            are too many or too large files.
+    """
+    kept, spelled = [], {}  # each file and subfolder as it is spelled, by its name in lower case
+    listed = set()
+    for file in files:
+        _checked_path(file.path)
+        if file.link:
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} {PLUGINS_FOLDER}/{file.path} is a link "
+                  f"and not downloaded")
+            continue
+        parts = file.path.split("/")
+        for depth in range(1, len(parts) + 1):
+            name = "/".join(parts[:depth])
+            # (the whole path twice is the same file twice, also in the same case)
+            if spelled.setdefault(name.lower(), name) != name or depth == len(parts) and file.path in listed:
+                raise UnusableFolder(f"it holds {name!r} twice, in other upper and lower case")
+        listed.add(file.path)
+        kept.append(file)
+    if len(kept) > MAX_PLUGIN_FILES:
+        raise UnusableFolder(f"it holds {len(kept)} files, more than {MAX_PLUGIN_FILES}")
+    total = sum(file.size or 0 for file in kept)
+    if total > MAX_PLUGIN_BYTES:
+        raise UnusableFolder(f"its files have {total} bytes together, more than {MAX_PLUGIN_BYTES}")
+    return kept
+
+
+def _inside(folder: Path, path: str) -> Path:
+    target = folder.joinpath(*path.split("/"))
+    if not target.resolve().is_relative_to(folder.resolve()):
+        raise UnusableFolder(f"it holds a file with a path that is not taken ({path!r})")
+    return target
+
+
+def _is_cached_file(folder: Path, path: str) -> bool:
+    """Whether the folder holds the file ``path`` under exactly this name. On
+    a disk that ignores case a file is also found under a name in other upper
+    and lower case: that is another file of the repository (one that was
+    renamed there), not this one."""
+    current = folder
+    for part in path.split("/"):
+        try:
+            if part not in os.listdir(current):
+                return False
+        except OSError:
+            return False
+        current = current / part
+    return current.is_file() and not current.is_symlink()
+
+
+def _remove_others(folder: Path, paths: set[str]) -> None:
+    """Remove what lies in the folder and is not one of the files ``paths``
+    (and not what Python wrote next to a plugin it loaded)."""
+    if not folder.is_dir():
+        return
+    for found in sorted(folder.rglob("*"), reverse=True):
+        relative = found.relative_to(folder)
+        if "__pycache__" in relative.parts:
+            continue
+        if found.is_dir() and not found.is_symlink():
+            if not any(found.iterdir()):
+                found.rmdir()
+        elif relative.as_posix() not in paths:
+            found.unlink()
+
+
+def _remove_cache(root: Path) -> None:
+    for path in (root / PLUGINS_FOLDER, root / "plugins.staging"):
+        shutil.rmtree(path, ignore_errors=True)
+    (root / "plugins.json").unlink(missing_ok=True)
+
+
+def _cached(root: Path) -> Path | None:
+    """The cached plugins folder, when it is whole: all its files have the
+    content that was downloaded. Files that were not downloaded are removed."""
+    folder, manifest = root / PLUGINS_FOLDER, root / "plugins.json"
+    try:
+        files = json.loads(manifest.read_text(encoding="utf-8"))["files"]
+        if not isinstance(files, dict):
+            return None
+        for path, sha in files.items():
+            target = _inside(folder, _checked_path(path))
+            if not _is_cached_file(folder, path) or not repository.matches_sha(target, str(sha)):
+                return None
+        _remove_others(folder, set(files))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return folder
+
+
+def _tell_unclaimed(files: list[RemoteFile]) -> None:
+    for file in files:
+        if "/" not in file.path and kind_of(file.path) is None and not _is_silent(file.path):
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} {PLUGINS_FOLDER}/{file.path} is no plugin "
+                  f"of a kind this version knows ({', '.join('*' + extension for extension in PLUGIN_KINDS)}): "
+                  f"not used")
+
+
+def _mirror(owner: str, repo: str, token: str | None, root: Path, files: list[RemoteFile]) -> Path:
+    """Make the cached plugins folder hold exactly ``files``. Nothing of it is
+    changed before all files that are new or changed are downloaded."""
+    folder, manifest, staging = root / PLUGINS_FOLDER, root / "plugins.json", root / "plugins.staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    budget = MAX_PLUGIN_BYTES
+    staged = []
+    try:
+        for file in files:
+            target = _inside(folder, file.path)
+            if _is_cached_file(folder, file.path) and repository.matches_sha(target, file.sha):
+                budget -= target.stat().st_size
+                continue
+            part = _inside(staging, file.path)
+            repository.download(repository.blob_url(owner, repo, file.sha), token, part, file.sha, file.size,
+                                max_bytes=min(budget, file.size) if file.size is not None else budget)
+            budget -= part.stat().st_size
+            staged.append((part, target))
+        if staged:
+            print(f"{ULTRASINGER_HEAD} Downloaded {len(staged)} plugin file(s) from "
+                  f"{blue_highlighted(f'{owner}/{repo}/{PLUGINS_FOLDER}')}")
+        # From here to the new list of files the folder counts as not whole
+        manifest.unlink(missing_ok=True)
+        _remove_others(folder, {file.path for file in files})
+        for part, target in staged:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(part, target)
+        root.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(exist_ok=True)
+        tmp = manifest.with_name(manifest.name + ".part")
+        tmp.write_text(json.dumps({"files": {file.path: file.sha for file in files}}), encoding="utf-8")
+        os.replace(tmp, manifest)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return folder
+
+
+def plugins_cache_dir() -> Path:
+    """Per-user cache folder for downloaded plugins."""
+    return repository.cache_root() / "plugins"
+
+
+def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None) -> Path | None:
+    """The local copy of the plugins folder of the repository ``spec``
+    (``owner/repo``; a path in it is ignored), brought up to date. None when
+    the repository has none, or one that is not taken (see ``_checked_files``).
+    On any network or access error the cached copy is used if there is a
+    whole one."""
+    token = token or os.environ.get(repository.TOKEN_ENV) or None
+    name = repository.repository_of(spec)
+    if name is None:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} not a repository reference: {spec!r} "
+              f"- no plugins are downloaded")
+        return None
+    owner, repo = name.split("/")
+    root = (cache or plugins_cache_dir()) / f"{owner}__{repo}"
+    try:
+        files = repository.remote_folder(owner, repo, PLUGINS_FOLDER, token)
+        files = _checked_files(files)
+        _tell_unclaimed(files)
+        return _mirror(owner, repo, token, root, files)
+    except UnusableFolder as e:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the plugins folder of {name} is not used: {e}")
+        return None
+    except Exception as e:  # noqa: BLE001 - fall back to the cache, never abort the conversion
+        if (isinstance(e, urllib.error.HTTPError) and e.code == 404
+                and repository.repository_reachable(owner, repo, token)):
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the repository {name} has no folder "
+                  f"{PLUGINS_FOLDER}: no plugins from it")
+            _remove_cache(root)
+            return None
+        folder = _cached(root)
+        if folder is not None:
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} could not check {name} for newer plugins "
+                  f"({repository.describe_error(e)}) - using the cached copy")
+            return folder
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} could not download the plugins from {name} "
+              f"({repository.describe_error(e)})")
+        return None
+
+
+_synced: dict[str, Path | None] = {}
+
+
+def repository_plugins_folder(spec: str | None, token: str | None = None) -> Path | None:
+    """The plugins folder of a repository, brought up to date once in a run
+    (see ``sync_plugins``). None without a repository."""
+    name = repository.repository_of(spec)
+    if name is None:
+        return None
+    if name not in _synced:
+        _synced[name] = sync_plugins(name, token)
+    return _synced[name]

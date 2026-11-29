@@ -64,6 +64,7 @@ _DEFAULTS = {
     "segmentation_model": "",
     "segmentation_model_repo": "",
     "segmentation_model_token": "",  # stored in system keyring, never written to config.json
+    "repository_plugins": False,  # load the plugins of the model repository (downloaded code: opt-in)
     "lead_vocal_pitch": True,
     # Note pitches from their musical context: "off", "balanced" or "strong";
     # needs a trained pitch context model (tools/train_pitch_context.py)
