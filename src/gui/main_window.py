@@ -1195,9 +1195,9 @@ class MainWindow(QMainWindow):
             answer = QMessageBox.question(
                 self,
                 "UltraSinger",
-                "A segmentation model is still being trained. Quit anyway and stop the "
-                "training?\n\nStarting it again later continues the extraction where it "
-                "stopped; the training itself starts over.",
+                "A model is still being trained. Quit anyway and stop the training?\n\n"
+                "Starting it again later continues an extraction where it stopped; the "
+                "training itself starts over.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )

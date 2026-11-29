@@ -20,6 +20,7 @@ from src.gui.training_dialog import (
     TrainingWorker,
     build_pitch_context_commands,
     build_training_commands,
+    excluded_example_ids,
     has_training_data,
     parse_progress,
     validate_inputs,
@@ -39,7 +40,34 @@ class TestHelpers(unittest.TestCase):
         # the pitch context training
         self.assertEqual(parse_progress("[200/1268] reading the examples"), ("read", 200, 1268))
         self.assertEqual(parse_progress("  output 3/10 trained (300 trees)"), ("fit", 3, 10))
-        self.assertIsNone(parse_progress("training on all 1268 songs"))
+        self.assertEqual(parse_progress("measuring: training on 1142 songs, 126 held out"), ("measure", 0, 0))
+        self.assertEqual(parse_progress("training on all 1268 songs"), ("final", 0, 0))
+        self.assertIsNone(parse_progress("1268 usable songs of 1300"))
+
+    def test_the_pitch_context_tool_prints_what_the_window_reads(self):
+        """The progress lines come from the tool itself, not from copies of its wording."""
+        import contextlib
+        import io
+        import numpy as np
+        sys.path.insert(0, str(REPO / "tools"))
+        import train_pitch_context as tool
+        from src.modules.Pitcher.pitch_context import N_FEATURES, N_OUTPUTS
+        lines = []
+        rng = np.random.default_rng(0)
+        n = 40
+        rows = tool.SongRows(features=rng.normal(size=(n, N_FEATURES)), weights=np.ones(n),
+                             within_one=rng.random((n, N_OUTPUTS // 2)), exact=rng.random((n, N_OUTPUTS // 2)))
+        tool.train_model(rows, trees=2, log=lines.append)
+        self.assertEqual([parse_progress(line) for line in lines], [("fit", k, N_OUTPUTS) for k in range(1, N_OUTPUTS + 1)])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tool.load_songs([Path(f"missing_{i}.npz") for i in range(200)], 0.6)
+        stages = [parse_progress(line) for line in out.getvalue().splitlines()]
+        self.assertIn(("read", 200, 200), stages)
+        source = (REPO / "tools" / "train_pitch_context.py").read_text(encoding="utf-8")
+        self.assertIsNotNone(parse_progress(source.split('print(f"measuring: ', 1)[1].split("{", 1)[0].join(
+            ["measuring: ", "10 songs"])))
+        self.assertIn('print(f"training on all {len(names)} songs"', source)
 
     def test_pitch_context_command(self):
         [command] = build_pitch_context_commands(REPO, "WORK", "P.npz")
@@ -55,12 +83,38 @@ class TestHelpers(unittest.TestCase):
             self.assertIn("work folder", validate_pitch_context_inputs(str(Path(work) / "missing"), out, REPO))
             self.assertIn("no extracted training data", validate_pitch_context_inputs(work, out, REPO))
             self.assertFalse(has_training_data(work))
+            # an earlier model in the work folder is no training data
+            Path(out).write_bytes(b"x")
             (Path(work) / "data").mkdir()
+            self.assertFalse(has_training_data(work, out))
+            self.assertIn("no extracted training data", validate_pitch_context_inputs(work, out, REPO))
+            self.assertIn("is a folder", validate_pitch_context_inputs(work, str(Path(work) / "data"), REPO))
             (Path(work) / "data" / "tr_00001.npz").write_bytes(b"x")
             self.assertTrue(has_training_data(work))
             self.assertIn("model file", validate_pitch_context_inputs(work, "", REPO))
             self.assertIn("outside", validate_pitch_context_inputs(work, str(REPO / "p.npz"), REPO))
             self.assertIsNone(validate_pitch_context_inputs(work, out, REPO))
+
+    def test_excluded_example_ids(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            bench = Path(work) / "bench.json"
+            bench.write_text(json.dumps([{"folder": str(Path(work) / "lib" / "B")}]), encoding="utf-8")
+            self.assertEqual(excluded_example_ids(work, ""), [])
+            with self.assertRaises(ValueError):  # no songs.json in the work folder
+                excluded_example_ids(work, str(bench))
+            (Path(work) / "songs.json").write_text(json.dumps([
+                {"id": "tr_00000", "folder": str(Path(work) / "lib" / "A")},
+                {"id": "tr_00001", "folder": str(Path(work) / "lib" / "x" / ".." / "B")}]), encoding="utf-8")
+            self.assertEqual(excluded_example_ids(work, str(bench)), ["tr_00001"])
+            bench.write_text("[1, 2]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                excluded_example_ids(work, str(bench))
+
+    def test_pitch_context_command_with_examples_to_leave_out(self):
+        [command] = build_pitch_context_commands(REPO, "WORK", "P.npz", ["tr_00001", "tr_00007"])
+        self.assertEqual(command[-7:], ["--data", "WORK", "--out", "P.npz", "--exclude", "tr_00001", "tr_00007"])
 
     def test_examples_directly_in_the_folder_count_as_training_data(self):
         import tempfile
@@ -230,7 +284,7 @@ class TestTrainingDialog(unittest.TestCase):
               patch("src.gui.training_dialog.build_pitch_context_commands", return_value=sleep) as build,
               patch("src.gui.config.save_config")):
             dialog._on_start_pitch_context()
-        build.assert_called_once_with(dialog._project_root, "WORK", "P.npz")
+        build.assert_called_once_with(dialog._project_root, os.path.abspath("WORK"), os.path.abspath("P.npz"), [])
         self.assertTrue(dialog.is_running)
         self.assertFalse(dialog._start.isEnabled())
         self.assertFalse(dialog._start_pitch.isEnabled())
@@ -241,6 +295,37 @@ class TestTrainingDialog(unittest.TestCase):
         self.assertTrue(dialog._start.isEnabled() and dialog._start_pitch.isEnabled())
         self.assertIn("pitch context model from the start", dialog._status.text())
 
+    def test_the_status_names_the_pass_of_the_pitch_context_training(self):
+        dialog = TrainingDialog({})
+        dialog._on_progress("measure", 0, 0)
+        dialog._on_progress("fit", 3, 10)
+        self.assertEqual(dialog._status.text(), "Measuring on held-out songs: model part 3 / 10")
+        dialog._on_progress("final", 0, 0)
+        dialog._on_progress("fit", 1, 10)
+        self.assertEqual(dialog._status.text(), "Final model: model part 1 / 10")
+
+    def test_a_segmentation_run_after_a_pitch_context_run_sets_the_segmentation_model(self):
+        """Each run hands its model to its own setting, whatever ran before it."""
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            dialog = TrainingDialog({})
+            got = []
+            dialog.model_ready.connect(lambda m: got.append(("segmentation", m)))
+            dialog.pitch_context_model_ready.connect(lambda m: got.append(("pitch", m)))
+            for kind, model in (("pitch", os.path.join(d, "p.npz")), ("segmentation", os.path.join(d, "m.pt"))):
+                open(model, "wb").close()
+                dialog._pitch_model_out.setText(model if kind == "pitch" else "")
+                dialog._model_out.setText(model if kind == "segmentation" else "")
+                # (the run itself is not started: _run's thread is replaced by a direct finish)
+                with (patch("src.gui.training_dialog.validate_pitch_context_inputs", return_value=None),
+                      patch("src.gui.training_dialog.validate_inputs", return_value=None),
+                      patch("src.gui.training_dialog.excluded_example_ids", return_value=[]),
+                      patch("src.gui.training_dialog.QThread.start"),
+                      patch("src.gui.config.save_config")):
+                    (dialog._on_start_pitch_context if kind == "pitch" else dialog._on_start)()
+                dialog._on_finished(0)
+            self.assertEqual(got, [("pitch", os.path.join(d, "p.npz")), ("segmentation", os.path.join(d, "m.pt"))])
     def test_enter_in_a_field_presses_no_button(self):
         from PySide6.QtWidgets import QPushButton
         for button in TrainingDialog({}).findChildren(QPushButton):

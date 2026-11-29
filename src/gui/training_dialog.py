@@ -10,6 +10,7 @@ model as Pitch Context Model. Both show progress and the log.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -42,6 +43,9 @@ _IS_WINDOWS = sys.platform == "win32"
 _EXTRACT_RE = re.compile(r"^\[(\d+)/(\d+)\]")
 _EPOCH_RE = re.compile(r"\bepoch (\d+)/(\d+)\b")
 _OUTPUT_RE = re.compile(r"\boutput (\d+)/(\d+) trained\b")
+# The two passes of the pitch context training: on most songs to measure the model, then on all
+_MEASURE_RE = re.compile(r"^measuring: training on \d+ songs")
+_FINAL_RE = re.compile(r"^training on all \d+ songs")
 
 # What a run trains
 SEGMENTATION = "segmentation"
@@ -60,21 +64,59 @@ def build_training_commands(project_root: Path, library: str, workdir: str, mode
     return [extract, train]
 
 
-def build_pitch_context_commands(project_root: Path, workdir: str, model_out: str) -> list[list[str]]:
-    """The tool invocation that trains a pitch context model on the extracted data of ``workdir``.
-
-    No exclude list: songs that the extraction left out (``--exclude``) are not
-    in the work folder in the first place."""
+def build_pitch_context_commands(project_root: Path, workdir: str, model_out: str,
+                                 exclude_ids: list[str] | None = None) -> list[list[str]]:
+    """The tool invocation that trains a pitch context model on the extracted data of
+    ``workdir``, leaving out the examples ``exclude_ids`` (see ``excluded_example_ids``)."""
     tool = str(Path(project_root) / "tools" / "train_pitch_context.py")
     base = _build_command(Path(project_root))[:-1]  # interpreter part, without UltraSinger.py
-    return [base + [tool, "--data", workdir, "--out", model_out]]
+    command = base + [tool, "--data", workdir, "--out", model_out]
+    if exclude_ids:
+        command += ["--exclude", *exclude_ids]
+    return [command]
+
+
+def _folder_key(folder: str) -> str:
+    """Comparable form of a song folder path (as tools/train_segmentation.py compares them)."""
+    return os.path.normcase(str(Path(folder).resolve()))
+
+
+def excluded_example_ids(workdir: str, exclude_file: str) -> list[str]:
+    """The names of the extracted examples in ``workdir`` whose songs ``exclude_file`` lists.
+
+    ``exclude_file`` is the songs.json of a chart benchmark sample (entries with a
+    ``folder``), as for the extraction; the work folder's own songs.json says which
+    example was made from which song folder. The extraction removes these examples
+    only when it runs with the list, so the pitch context training leaves them out
+    itself. Raises ValueError when a file cannot be read."""
+    if not exclude_file:
+        return []
+    try:
+        listed = json.loads(Path(exclude_file).read_text(encoding="utf-8"))
+        excluded = {_folder_key(song["folder"]) for song in listed}
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        raise ValueError(f"the Exclude Songs file cannot be read ({e})") from None
+    if not excluded:
+        return []
+    songs_path = Path(workdir) / "songs.json"
+    try:
+        songs = json.loads(songs_path.read_text(encoding="utf-8"))
+        return sorted(song["id"] for song in songs if _folder_key(song["folder"]) in excluded)
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        raise ValueError(f"the work folder's songs.json cannot be read ({e}), so the songs to "
+                         f"exclude cannot be found") from None
 
 
 def parse_progress(line: str) -> tuple[str, int, int] | None:
-    """``("extract"|"train"|"read"|"fit", current, total)`` for a progress line of the
-    tools, else ``None``: songs extracted and epochs trained (segmentation model),
-    examples read and model outputs trained (pitch context model)."""
+    """``(stage, current, total)`` for a progress line of the tools, else ``None``:
+    "extract" (songs) and "train" (epochs) of the segmentation model; "read"
+    (examples) and "fit" (model parts) of the pitch context model, whose passes
+    begin with "measure" and "final" (``0, 0``)."""
     stripped = line.strip()
+    if _MEASURE_RE.match(stripped):
+        return "measure", 0, 0
+    if _FINAL_RE.match(stripped):
+        return "final", 0, 0
     m = _EXTRACT_RE.match(stripped)
     if m:
         stage = "read" if stripped.endswith("reading the examples") else "extract"
@@ -88,15 +130,19 @@ def parse_progress(line: str) -> tuple[str, int, int] | None:
     return None
 
 
-def has_training_data(workdir: str) -> bool:
-    """Whether ``workdir`` holds extracted training examples (in its ``data`` folder or itself)."""
-    for folder in (Path(workdir) / "data", Path(workdir)):
+def has_training_data(workdir: str, model_out: str = "") -> bool:
+    """Whether ``workdir`` holds extracted training examples: in its ``data`` folder,
+    or else in itself, as tools/train_pitch_context.py looks for them (never counting
+    the model file ``model_out``, which the documented command writes there)."""
+    skip = os.path.normcase(str(Path(model_out).resolve())) if model_out else None
+
+    def examples(folder: Path) -> bool:
         try:
-            if folder.is_dir() and any(folder.glob("*.npz")):
-                return True
+            return folder.is_dir() and any(os.path.normcase(str(f.resolve())) != skip for f in folder.glob("*.npz"))
         except OSError:
-            continue
-    return False
+            return False
+
+    return examples(Path(workdir) / "data") or examples(Path(workdir))
 
 
 def validate_inputs(library: str, workdir: str, model_out: str, project_root: Path) -> str | None:
@@ -121,11 +167,13 @@ def validate_pitch_context_inputs(workdir: str, model_out: str, project_root: Pa
     """Error message for invalid inputs of the pitch context training, or ``None``."""
     if not workdir or not os.path.isdir(workdir):
         return "Choose the work folder of a segmentation model training."
-    if not has_training_data(workdir):
-        return ("The work folder holds no extracted training data yet. Run Start Training once "
-                "(the extraction can be stopped once the songs are extracted).")
     if not model_out:
         return "Choose where to save the pitch context model file."
+    if os.path.isdir(model_out):
+        return "The model file is a folder: choose a file name for the pitch context model."
+    if not has_training_data(workdir, model_out):
+        return ("The work folder holds no extracted training data yet. Run Start Training once "
+                "(the extraction can be stopped once the songs are extracted).")
     root = Path(project_root).resolve()
     try:
         Path(model_out).resolve().relative_to(root)
@@ -225,6 +273,7 @@ class TrainingDialog(QDialog):
         self._worker: TrainingWorker | None = None
         self._model_in_training = ""
         self._kind = SEGMENTATION  # what the current or last run trains
+        self._phase = ""  # the pass of a pitch context training ("Measuring", "Final model")
         self._project_root = _find_project_root()
         self._input_rows: list[QWidget] = []
 
@@ -283,8 +332,7 @@ class TrainingDialog(QDialog):
             file_filter="Pitch context model (*.npz)",
             tooltip="Where the trained pitch context model is written, outside the UltraSinger "
                     "folder. When the training has finished, this file is set as Pitch Context "
-                    "Model in the settings. Songs left out of the extraction (Exclude Songs) are "
-                    "left out here as well.",
+                    "Model in the settings. The songs of Exclude Songs are left out here as well.",
             browse_tooltip="Choose where to save the trained pitch context model.")
         layout.addWidget(pitch_card)
 
@@ -390,14 +438,20 @@ class TrainingDialog(QDialog):
 
     def _on_start_pitch_context(self):
         v = self.values()
-        error = validate_pitch_context_inputs(v["training_workdir"], v["training_pitch_context_model"],
-                                              self._project_root)
+        # (absolute: the tool runs in the project folder, the dialog checks from where the GUI runs)
+        workdir = os.path.abspath(v["training_workdir"]) if v["training_workdir"] else ""
+        model = os.path.abspath(v["training_pitch_context_model"]) if v["training_pitch_context_model"] else ""
+        error = validate_pitch_context_inputs(workdir, model, self._project_root)
+        if not error:
+            try:
+                exclude_ids = excluded_example_ids(workdir, v["training_exclude"])
+            except ValueError as e:
+                error = f"Cannot leave out the songs of Exclude Songs: {e}."
         if error:
             self._status.setText(error)
             return
-        commands = build_pitch_context_commands(self._project_root, v["training_workdir"],
-                                                v["training_pitch_context_model"])
-        self._run(PITCH_CONTEXT, commands, v["training_pitch_context_model"])
+        commands = build_pitch_context_commands(self._project_root, workdir, model, exclude_ids)
+        self._run(PITCH_CONTEXT, commands, model)
 
     def _set_start_buttons_enabled(self, enabled: bool):
         self._start.setEnabled(enabled)
@@ -413,6 +467,7 @@ class TrainingDialog(QDialog):
             logger.debug("could not save training settings", exc_info=True)
         self._kind = kind
         self._model_in_training = model
+        self._phase = ""
         self._log.clear_log()
         self._set_inputs_enabled(False)
         self._set_start_buttons_enabled(False)
@@ -446,10 +501,20 @@ class TrainingDialog(QDialog):
             self._thread.wait()
 
     def _on_progress(self, stage: str, current: int, total: int):
+        if stage in ("measure", "final"):
+            # the pitch context training first trains on most songs to measure the model
+            # on the others, then the model it writes on all of them
+            self._phase = "Measuring on held-out songs" if stage == "measure" else "Final model"
+            self._progress.setRange(0, 0)
+            self._status.setText(f"{self._phase}...")
+            return
         self._progress.setRange(0, max(total, 1))
         self._progress.setValue(current)
-        name = {"extract": "Extracting songs", "train": "Training epoch", "read": "Reading examples",
-                "fit": "Training model part"}.get(stage, "Step")
+        if stage == "fit":
+            self._status.setText(f"{self._phase or 'Training'}: model part {current} / {total}")
+            return
+        name = {"extract": "Extracting songs", "train": "Training epoch",
+                "read": "Reading examples"}.get(stage, "Step")
         self._status.setText(f"{name} {current} / {total}")
 
     def _on_finished(self, code: int):

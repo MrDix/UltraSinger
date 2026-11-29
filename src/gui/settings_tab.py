@@ -874,8 +874,10 @@ class ConversionSettingsForm(QWidget):
         pitch_context_model_tooltip = (
             "Trained pitch context model (.npz) for the Pitch Context setting below. "
             "No model is shipped: train your own on your UltraStar song library with "
-            "tools/train_pitch_context.py, from the same extracted examples as the "
-            "segmentation model (see docs/pitch-context-model.md). Only used when "
+            "Train Pitch Context Model in the training window (Train... next to the "
+            "Segmentation Model) or with tools/train_pitch_context.py, from the same "
+            "extracted examples as the segmentation model (see "
+            "docs/pitch-context-model.md). Only used when "
             "Pitch Context is set to Balanced or Strong."
         )
         self._pitch_context_model = QLineEdit()
