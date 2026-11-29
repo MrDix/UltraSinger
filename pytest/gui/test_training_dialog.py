@@ -324,6 +324,15 @@ class TestTrainingDialog(unittest.TestCase):
         dialog._last_line = ""
         dialog._on_finished(1)
         self.assertEqual(dialog._status.text(), "Training failed (exit code 1) - see the training log.")
+        # the window's own lines are no reason; a new tool forgets the output of the one before
+        dialog._remember_line("12 songs extracted")
+        dialog._remember_line("[GUI] Running: python train_segmentation.py train D:/Work")
+        dialog._on_finished(1)
+        self.assertEqual(dialog._status.text(), "Training failed (exit code 1) - see the training log.")
+        dialog._remember_line("[Error] [WinError 2] file not found")
+        dialog._on_finished(-1)
+        self.assertEqual(dialog._status.text(),
+                         "Training failed: [Error] [WinError 2] file not found - see the training log.")
 
     def test_the_status_names_the_pass_of_the_pitch_context_training(self):
         dialog = TrainingDialog({})

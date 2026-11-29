@@ -356,6 +356,31 @@ class TestExtractSongList:
         assert (work / "data" / "tr_00000.npz").exists() and not (work / "data" / "tr_00001.npz").exists()
         assert "removed 1 songs whose chart UltraSinger made" in capsys.readouterr().out
 
+    def test_extract_reports_charts_it_cannot_check_when_resuming(self, tmp_path, monkeypatch, capsys):
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        work = tmp_path / "work"
+        (work / "data").mkdir(parents=True)
+        songs = [{"id": f"tr_0000{i}", "folder": str(tmp_path / f"F{i}"), "txt": str(tmp_path / "gone.txt"),
+                  "media": ""} for i in range(2)]
+        for s in songs:
+            (work / "data" / f"{s['id']}.npz").write_bytes(b"x")
+        monkeypatch.setattr(ts, "MIN_TRAINING_SONGS", 2)
+        (work / "songs.json").write_text(json.dumps(songs), encoding="utf-8")
+
+        class _Stop(Exception):
+            pass
+
+        import audio_separator.separator as sepmod
+        monkeypatch.setattr(sepmod, "Separator", lambda *a, **k: (_ for _ in ()).throw(_Stop()))
+        with pytest.raises(_Stop):
+            ts.main(["extract", str(lib), str(work), "--limit", "1"])
+        out = capsys.readouterr().out
+        assert "2 charts of" in out and "their songs are kept" in out
+        assert (work / "data" / "tr_00000.npz").exists()
+        # --limit counts: two songs would do here, the one it extracts does not
+        assert "warning: only 1 songs to extract" in out
+
 
 class TestExtractProgressOutput:
     def test_progress_lines_for_the_gui(self, tmp_path, monkeypatch, capsys):

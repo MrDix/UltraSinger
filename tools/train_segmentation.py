@@ -146,7 +146,10 @@ def cmd_extract(args) -> int:
         # Charts that UltraSinger made are dropped as well (a work folder extracted
         # before they were skipped).
         songs = json.loads(songs_path.read_text(encoding="utf-8"))
-        generated_ids, _ = cb.generated_song_ids(songs)
+        generated_ids, unread = cb.generated_song_ids(songs)
+        if unread:
+            print(f"{unread} charts of {songs_path} could not be read to check whether UltraSinger "
+                  f"made them; their songs are kept", flush=True)
         dropped = [s for s in songs if folder_key(s["folder"]) in excluded]
         generated = [s for s in songs if str(s["id"]) in generated_ids and s not in dropped]
         if dropped or generated:
@@ -170,12 +173,12 @@ def cmd_extract(args) -> int:
         if generated:
             print(f"skipped {len(generated)} charts that UltraSinger made: a model learns only from "
                   f"hand-made charts", flush=True)
+    if args.limit:
+        songs = songs[:args.limit]
     if len(songs) < MIN_TRAINING_SONGS:
         # (the pitch context model needs fewer: tools/train_pitch_context.py)
         print(f"warning: only {len(songs)} songs to extract; training a segmentation model needs at "
               f"least {MIN_TRAINING_SONGS} usable songs (see docs/segmentation-model.md)", flush=True)
-    if args.limit:
-        songs = songs[:args.limit]
 
     from audio_separator.separator import Separator
     from modules.Audio.separation import DEFAULT_AUDIO_SEPARATOR_MODEL

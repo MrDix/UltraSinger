@@ -335,7 +335,7 @@ class TrainingDialog(QDialog):
             "for a note sung beside it, for the Pitch Context setting. It needs the Work Folder "
             "above with extracted songs (Start Training extracts them), no GPU and only a few "
             "minutes, and at least 50 usable songs (charts that UltraSinger made are left "
-            "out). The finished model is set as Pitch Context Model in the settings; the "
+            "out, when the work folder has its songs.json). The finished model is set as Pitch Context Model in the settings; the "
             "step itself stays off until you choose a strength there."
         )
         self._pitch_model_out = self._path_row(
@@ -531,8 +531,12 @@ class TrainingDialog(QDialog):
         self._status.setText(f"{name} {current} / {total}")
 
     def _remember_line(self, line: str):
-        if line.strip():
-            self._last_line = line.strip()
+        """Keep the last output line of the running tool: what went wrong when it fails."""
+        line = line.strip()
+        if line.startswith("[GUI] Running:"):
+            self._last_line = ""  # the next tool starts: an earlier one's output is no reason
+        elif line and not line.startswith("[GUI]"):
+            self._last_line = line
 
     def _on_finished(self, code: int):
         self._set_start_buttons_enabled(True)
