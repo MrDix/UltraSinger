@@ -101,10 +101,11 @@ def excluded_example_ids(workdir: str, exclude_file: str) -> list[str]:
     songs_path = Path(workdir) / "songs.json"
     try:
         songs = json.loads(songs_path.read_text(encoding="utf-8"))
-        return sorted(song["id"] for song in songs if _folder_key(song["folder"]) in excluded)
+        return sorted(str(song["id"]) for song in songs if _folder_key(song["folder"]) in excluded)
     except (OSError, ValueError, TypeError, KeyError) as e:
         raise ValueError(f"the work folder's songs.json cannot be read ({e}), so the songs to "
-                         f"exclude cannot be found") from None
+                         f"exclude cannot be found (choose the work folder itself, not its data "
+                         f"folder)") from None
 
 
 def parse_progress(line: str) -> tuple[str, int, int] | None:
