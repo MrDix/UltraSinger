@@ -105,7 +105,15 @@ def repo(monkeypatch):
     monkeypatch.delenv(repository.TOKEN_ENV, raising=False)
     monkeypatch.setattr(rp, "_synced", {})
     monkeypatch.setattr(lyrics_sources, "_loaded_sources", {})
-    return fake
+    # The copies of the plugins the runs of a test make for themselves are removed with the
+    # test, also when it fails (and those of a test that put the list of the program back)
+    copies = []
+    monkeypatch.setattr(rp, "_own_copies", copies)
+    try:
+        yield fake
+    finally:
+        rp._remove_own_copies(copies)
+        rp._remove_own_copies()
 
 
 def pitch_model_bytes(tmp_path, value=0.5) -> bytes:
@@ -761,18 +769,73 @@ class TestSyncPlugins:
         repo.files = dict(self.FILES)
         root = tmp_path / "owner__repo"
         at_work, ended = root / "plugins.staging.4242-0123456789ab", root / "plugins.staging.17-ba9876543210"
-        for staging in (at_work, ended, root / "plugins.staging"):
+        long_at_work, unknown = root / "plugins.staging.5-aaaaaaaaaaaa", root / "plugins.staging.6-bbbbbbbbbbbb"
+        for staging in (at_work, ended, long_at_work, unknown):
             staging.mkdir(parents=True)
             (staging / "first.lyrics.py").write_bytes(b"in the making")
+        for staging in (at_work, ended, long_at_work):
+            rp._lock_of(staging).write_bytes(b"")
+        # an update that takes longer than the age of leftovers: its run holds the lock all the while
+        held = os.open(rp._lock_of(long_at_work), os.O_RDWR)
+        assert repository._os_lock(held)
         old = time.time() - repository.LEFTOVER_AGE_S - 60
-        for staging in (ended, root / "plugins.staging"):
-            os.utime(staging, (old, old))
-        folder = synced(tmp_path)
+        for staging in (ended, long_at_work, unknown):
+            for path in (staging, rp._lock_of(staging)):
+                if path.exists():
+                    os.utime(path, (old, old))
+        try:
+            folder = synced(tmp_path)
+        finally:
+            repository._os_unlock(held)
+            os.close(held)
         assert files_in(folder) == self.PLUGINS
-        # (what a run that was ended left, long ago, is removed)
-        assert sorted(p.name for p in root.iterdir() if not p.name.startswith("plugins.run.")) == [
-            "plugins", "plugins.json", at_work.name]
+        # What a run that was ended left, long ago, is removed: the old folder whose lock no run
+        # holds. Not a young one, not an old one whose lock is held, and not one of which that
+        # cannot be told (it has no lock file)
+        assert sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith("plugins.run.")) == [
+            "plugins", at_work.name, long_at_work.name, unknown.name]
+        assert not rp._lock_of(ended).exists()
         assert (at_work / "first.lyrics.py").read_bytes() == b"in the making"
+
+    def test_the_folder_of_the_downloads_is_locked_for_the_whole_update(self, repo, tmp_path, monkeypatch):
+        repo.files = dict(self.FILES)
+        root = tmp_path / "owner__repo"
+        seen = []
+        real = repo.urlopen
+
+        def urlopen(req, timeout=None):
+            if "/git/blobs/" in req.full_url:
+                staging, = [p for p in root.glob("plugins.staging.*") if p.is_dir()]
+                seen.append(repository.lock_state(rp._lock_of(staging)))
+            return real(req, timeout)
+
+        monkeypatch.setattr(repository.urllib.request, "urlopen", urlopen)
+        synced(tmp_path)
+        assert seen == [True] * len(self.PLUGINS)
+        assert not list(root.glob("plugins.staging*"))  # (the folder and its lock go with the update)
+
+    def test_where_files_cannot_be_locked_no_folder_is_removed_for_its_age(self, repo, tmp_path, monkeypatch):
+        import os
+        import time
+
+        # (the age alone does not say that a run was ended: such folders stay, also over this run)
+        repo.files = dict(self.FILES)
+        root = tmp_path / "owner__repo"
+        old_folders = [root / "plugins.staging.17-ba9876543210", root / "plugins.run.4242-0123456789ab",
+                       root / "plugins.run.5-aaaaaaaaaaaa"]
+        old = time.time() - repository.LEFTOVER_AGE_S - 3600
+        for folder in old_folders:
+            folder.mkdir(parents=True)
+            (folder / "first.lyrics.py").write_bytes(b"of another run")
+        rp._lock_of(old_folders[1]).write_bytes(b"")
+        for path in (*old_folders, rp._lock_of(old_folders[1])):
+            os.utime(path, (old, old))
+        monkeypatch.setattr(repository, "_os_lock", lambda fd: (_ for _ in ()).throw(OSError("no locking")))
+        own = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(own) == self.PLUGINS
+        repo.fail = urllib.error.URLError("no network")
+        assert files_in(rp.sync_plugins("owner/repo", cache=tmp_path)) == self.PLUGINS
+        assert all((folder / "first.lyrics.py").exists() for folder in old_folders)
 
     @staticmethod
     def _is_locked(lock: Path) -> bool:
@@ -1012,15 +1075,15 @@ class TestSyncPlugins:
             repo.files["plugins/" + name] = content
         monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
         monkeypatch.setattr(repository, "_is_held_by_another", lambda lock_file: True)
-        real_copy = rp.shutil.copyfile
+        real_copy = rp._copy_capped
 
-        def changed_by_the_holder_meanwhile(src, dst):
+        def changed_by_the_holder_meanwhile(src, dst, limit):
             # (after this run listed the old state offline, or the new one online)
             (cached / "second.lyrics.py").write_bytes(
                 old["second.lyrics.py"] if online else new["second.lyrics.py"])
-            return real_copy(src, dst)
+            return real_copy(src, dst, limit)
 
-        monkeypatch.setattr(rp.shutil, "copyfile", changed_by_the_holder_meanwhile)
+        monkeypatch.setattr(rp, "_copy_capped", changed_by_the_holder_meanwhile)
         # with network access: the list is the new one; what is cached of the old one is downloaded
         online = True
         folder = rp.sync_plugins("owner/repo", cache=tmp_path)
@@ -1078,19 +1141,19 @@ class TestSyncPlugins:
         cached = synced(tmp_path)
         lock = tmp_path / "owner__repo" / "plugins.lock"
         copied_under_the_lock = []
-        real_copy = rp.shutil.copyfile
+        real_copy = rp._copy_capped
 
-        def copyfile(src, dst):
+        def copy(src, dst, limit):
             copied_under_the_lock.append(self._is_locked(lock))
-            return real_copy(src, dst)
+            return real_copy(src, dst, limit)
 
-        monkeypatch.setattr(rp.shutil, "copyfile", copyfile)
+        monkeypatch.setattr(rp, "_copy_capped", copy)
         own = rp.sync_plugins("owner/repo", cache=tmp_path)
         assert copied_under_the_lock == [True] * len(self.PLUGINS)
         assert files_in(own) == self.PLUGINS
         # a cached file that is not the one of the list (changed on this computer) is not handed on:
         # offline the run gets no plugins, with network access the file is fetched again
-        monkeypatch.setattr(rp.shutil, "copyfile", real_copy)
+        monkeypatch.setattr(rp, "_copy_capped", real_copy)
         (cached / "first.lyrics.py").write_bytes(b"import os  # changed on this computer\n")
         repo.fail = urllib.error.URLError("no network")
         assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
@@ -1098,8 +1161,6 @@ class TestSyncPlugins:
         assert files_in(rp.sync_plugins("owner/repo", cache=tmp_path)) == self.PLUGINS
 
     def test_the_copies_of_a_run_are_removed_when_it_ends(self, repo, tmp_path, monkeypatch):
-        import atexit
-
         monkeypatch.setattr(rp, "_own_copies", [])
         repo.files = dict(self.FILES)
         root = tmp_path / "owner__repo"
@@ -1118,8 +1179,30 @@ class TestSyncPlugins:
         assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
         assert rp._own_copies == []
         assert sorted(p.name for p in root.iterdir()) == ["plugins", "plugins.json", other.name]
-        atexit.unregister(rp._remove_own_copies)
-        atexit.register(rp._remove_own_copies)
+
+    def test_the_copies_are_removed_when_the_program_ends(self, tmp_path):
+        import subprocess
+        import sys
+
+        # (a program of its own: the cleanup is the one the module registers for its end)
+        program = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from modules import repository, repository_plugins as rp\n"
+            "folder = Path(sys.argv[2])\n"
+            "held = repository.hold_lock(rp._lock_of(folder))\n"
+            "folder.mkdir(parents=True)\n"
+            "(folder / 'first.lyrics.py').write_text('X = 1')\n"
+            "rp._own_copies.append((folder, held))\n"
+            "print('made' if folder.is_dir() and rp._lock_of(folder).exists() else 'not made')\n")
+        folder = tmp_path / "owner__repo" / "plugins.run.1-abcdef012345"
+        source_folder = str(Path(repository.__file__).resolve().parent.parent)
+        done = subprocess.run([sys.executable, "-B", "-c", program, source_folder, str(folder)],
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0 and done.stdout.strip() == "made", done.stderr
+        assert not folder.exists() and not rp._lock_of(folder).exists()
+        assert not folder.parent.exists()  # (nothing else was cached there)
 
     def test_the_copy_of_a_run_that_still_lives_is_not_removed_however_old(self, repo, tmp_path):
         import os
@@ -1148,7 +1231,7 @@ class TestSyncPlugins:
 
         in_use, handle = a_copy("plugins.run.4242-0123456789ab", held=True)
         ended, _ = a_copy("plugins.run.17-ba9876543210", held=False)
-        no_lock = root / "plugins.run.5-aaaaaaaaaaaa"  # (of a run where files cannot be locked)
+        no_lock = root / "plugins.run.5-aaaaaaaaaaaa"  # (of a run that could not lock: it may still live)
         no_lock.mkdir()
         orphan = root / "plugins.run.6-bbbbbbbbbbbb.lock"  # (its folder is gone already)
         orphan.write_bytes(b"")
@@ -1158,7 +1241,8 @@ class TestSyncPlugins:
             rp.sync_plugins("owner/repo", cache=tmp_path)
             assert (in_use / "first.lyrics.py").read_bytes() == b"a copy" and rp._lock_of(in_use).exists()
             assert not ended.exists() and not rp._lock_of(ended).exists()
-            assert not no_lock.exists() and not orphan.exists()
+            assert not orphan.exists()
+            assert no_lock.exists()  # (whether its run lives cannot be told: it stays)
             # (also when the cached folder goes, with the plugins folder of the repository)
             repo.files = {"segmentation.pt": b"SEG"}
             assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
@@ -1188,6 +1272,62 @@ class TestSyncPlugins:
         assert not first.exists() and not second.exists()
         assert not list((tmp_path / "owner__repo").glob("plugins.run.*"))
 
+    def test_no_more_of_a_cached_file_is_copied_than_the_file_of_the_list_has(
+            self, repo, tmp_path, monkeypatch):
+        # (the cached file was replaced on this computer by a far larger one)
+        repo.files = dict(self.FILES)
+        cached = synced(tmp_path)
+        rp._remove_own_copies()
+        large = b"#" * 100_000
+        (cached / "first" / "words.json").write_bytes(large)
+        written = []
+        real_copy = rp._copy_capped
+
+        def copy(source, target, limit):
+            done = real_copy(source, target, limit)
+            written.append((source.name, limit, done, target.exists()))
+            return done
+
+        monkeypatch.setattr(rp, "_copy_capped", copy)
+        # A run that does not bring the cached folder up to date itself (another run holds the
+        # lock) goes by the list of the repository: no more is copied than the file has there,
+        # no part of the large file is left, and the file of the list is downloaded in its place
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        monkeypatch.setattr(repository, "_is_held_by_another", lambda lock_file: True)
+        downloads = repo.downloads()
+        own = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert ("words.json", len(self.PLUGINS["first/words.json"]), False, False) in written
+        assert files_in(own) == self.PLUGINS and repo.downloads() == downloads + 1
+        assert (cached / "first" / "words.json").read_bytes() == large  # (the cached folder is not its to change)
+        # without network access the size of the file is not known, only the limit of all files
+        # together: the copy is compared with its SHA, removed, and the run gets no plugins
+        rp._remove_own_copies()
+        written.clear()
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert [(name, done) for name, _limit, done, _there in written if name == "words.json"] == [
+            ("words.json", True)]
+        assert not list((tmp_path / "owner__repo").glob("plugins.run.*"))
+
+    def test_a_copy_is_cut_off_at_its_limit(self, tmp_path):
+        source_file, target = tmp_path / "source.bin", tmp_path / "target.bin"
+        source_file.write_bytes(b"0123456789")
+        assert rp._copy_capped(source_file, target, 10) is True and target.read_bytes() == b"0123456789"
+        assert rp._copy_capped(source_file, target, 9) is False and not target.exists()
+        assert rp._copy_capped(source_file, target, 0) is False and not target.exists()
+        source_file.write_bytes(b"")
+        assert rp._copy_capped(source_file, target, 0) is True and target.read_bytes() == b""
+
+    def test_the_copies_together_stay_within_the_limit(self, repo, tmp_path, monkeypatch):
+        repo.files = {"plugins/a.lyrics.py": b"#" * 60, "plugins/data/b.bin": b"#" * 40}
+        synced(tmp_path)
+        rp._remove_own_copies()
+        # (the limit is smaller by now than what is cached: no copy of more than it is made)
+        monkeypatch.setattr(rp, "MAX_PLUGIN_BYTES", 99)
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        assert not list((tmp_path / "owner__repo").glob("plugins.run.*"))
+
     def test_a_copy_that_could_not_be_made_leaves_no_lock(self, repo, tmp_path):
         repo.files = dict(self.FILES)
         cached = synced(tmp_path)
@@ -1207,6 +1347,7 @@ class TestSyncPlugins:
         for folder in (long_ago, at_work):
             folder.mkdir(parents=True)
             (folder / "first.lyrics.py").write_bytes(b"a copy")
+            rp._lock_of(folder).write_bytes(b"")  # (of a run that has ended: no run holds it)
         old = time.time() - repository.LEFTOVER_AGE_S - 60
         os.utime(long_ago, (old, old))
         monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)

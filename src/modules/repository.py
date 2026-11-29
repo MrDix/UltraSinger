@@ -456,21 +456,29 @@ class LockState:
         return self.held
 
 
-def _is_held_by_another(lock_file: Path) -> bool:
-    """Whether another holder has the lock right now."""
+def lock_state(lock_file: Path) -> bool | None:
+    """Whether a holder has the lock ``lock_file`` right now: True, or False
+    when it has none (the lock could be taken, and was given back). None
+    when that cannot be told: there is no such file, it cannot be opened,
+    or files cannot be locked here."""
     try:
         fd = os.open(lock_file, os.O_RDWR)
     except OSError:
-        return False
+        return None
     try:
         if _os_lock(fd):
             _os_unlock(fd)
             return False
         return True
     except OSError:
-        return False
+        return None
     finally:
         _close(fd)
+
+
+def _is_held_by_another(lock_file: Path) -> bool:
+    """Whether another holder has the lock right now."""
+    return lock_state(lock_file) is True
 
 
 def hold_lock(lock_file: Path) -> int | None:
@@ -539,7 +547,8 @@ def remove_leftovers(folder: Path, pattern: str, keep: Path | None = None) -> No
     """Remove the files and folders of ``folder`` that match ``pattern`` and
     are older than ``LEFTOVER_AGE_S``: what a run that was ended left in the
     making. (Not ``keep``, and nothing younger: it may be of a run that is
-    at work.)"""
+    at work.) For the caller that holds the lock of what the files are in
+    the making of: the age alone does not say that a run was ended."""
     try:
         found = list(folder.glob(pattern))
     except OSError:
@@ -701,6 +710,12 @@ def _fetch(owner: str, repo: str, path: str, token: str | None, target: Path, wh
             updating = True
             _update(contents_url(owner, repo, path), token, target, sha_file, sha, size, check,
                     f"{what} {blue_highlighted(f'{owner}/{repo}/{path}')}", what, locked)
+        elif not locked and _cached_sha(target, sha_file, what, tell=False)[0] is None:
+            # Without the lock another run may have replaced the copy while the repository was
+            # asked: it is the model of the repository only when a note still says which file it is
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the cached {what} was replaced by "
+                  f"another run meanwhile, and its SHA is not noted yet - it is not used")
+            return None
         return str(target)
     except Exception as e:  # noqa: BLE001 - fall back to the cache, never abort the conversion
         if updating or not locked:
@@ -808,5 +823,7 @@ def _update(url: str, token: str | None, target: Path, sha_file: Path, sha: str,
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the SHA of the downloaded {what} could "
               f"not be noted in {sha_file.name} - it is noted the next time")
         return
-    remove_leftovers(target.parent, glob.escape(sha_file.name) + ".new*")
-    remove_leftovers(target.parent, "*.part")
+    if locked:
+        # (without the lock, an old file in the making may be of a run that is still at work)
+        remove_leftovers(target.parent, glob.escape(sha_file.name) + ".new*")
+        remove_leftovers(target.parent, "*.part")

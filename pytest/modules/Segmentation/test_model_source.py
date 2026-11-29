@@ -1036,6 +1036,57 @@ class TestFetchUnderTheLock:
         out = capsys.readouterr().out
         assert "using the cached copy" not in out and "could not download the segmentation model" in out
 
+    def test_without_the_lock_an_unchanged_copy_is_checked_again_before_it_is_handed_out(
+            self, github, tmp_path, monkeypatch, capsys):
+        from modules import repository
+
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        checked = []
+        real_matches = repository.matches_sha
+        monkeypatch.setattr(repository, "matches_sha",
+                            lambda file, sha, name=None: checked.append(Path(file).name) or real_matches(file, sha, name))
+        updates = []
+        real_update = repository._update
+        monkeypatch.setattr(repository, "_update", lambda *a, **k: updates.append(a) or real_update(*a, **k))
+        # under the lock the copy is read once (no other run changes it meanwhile)
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert checked == [path.name]
+        # without it, once more after the repository was asked: the copy is still the model
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        checked.clear()
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert checked == [path.name] * 2 and updates == []
+
+        # While this run asks the repository, another run puts a file in the place of the copy
+        # and has not noted its SHA yet: the repository has the SHA this run read, the copy has not
+        real_urlopen = github.urlopen
+
+        def replaced_by_another_run_meanwhile(req, timeout=None):
+            path.write_bytes(b"MODEL-X")
+            return real_urlopen(req, timeout)
+
+        monkeypatch.setattr(ms.urllib.request, "urlopen", replaced_by_another_run_meanwhile)
+        capsys.readouterr()
+        assert ms.fetch_model("owner/repo", cache=tmp_path) is None
+        assert "was replaced by another run meanwhile" in capsys.readouterr().out
+        assert updates == []  # (no update is started for a SHA that did not change)
+
+    def test_without_the_lock_no_leftover_of_a_model_is_removed(self, github, tmp_path, monkeypatch):
+        import os
+        import time
+        from modules import repository
+
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        leftovers = [path.with_name(path.name + ".sha.new.4242-0123456789ab"), path.with_name("tmpabc123.part")]
+        old = time.time() - repository.LEFTOVER_AGE_S - 60
+        for leftover in leftovers:
+            leftover.write_bytes(b"in the making, for more than an hour")
+            os.utime(leftover, (old, old))
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        github.content = b"MODEL-2"
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert path.read_bytes() == b"MODEL-2" and all(leftover.exists() for leftover in leftovers)
+
     def test_the_state_of_the_lock(self, tmp_path, monkeypatch):
         from modules import repository
 
@@ -1048,6 +1099,23 @@ class TestFetchUnderTheLock:
         monkeypatch.setattr(repository, "_os_lock", lambda fd: (_ for _ in ()).throw(OSError("no locking")))
         with repository.cache_lock(lock, "model") as third:
             assert not third and not third.busy  # (files cannot be locked here)
+
+    def test_whether_a_lock_is_held_can_be_told_or_not(self, tmp_path, monkeypatch):
+        from modules import repository
+
+        lock = tmp_path / "plugins.run.1-a.lock"
+        assert repository.lock_state(lock) is None  # no such file
+        held = repository.hold_lock(lock)
+        assert held is not None and repository.lock_state(lock) is True
+        repository._os_unlock(held)
+        assert repository.lock_state(lock) is False  # it could be taken
+        assert repository.lock_state(lock) is False  # (and was given back)
+        monkeypatch.setattr(repository, "_os_lock", lambda fd: (_ for _ in ()).throw(OSError("no locking")))
+        assert repository.lock_state(lock) is None  # files cannot be locked here
+        assert repository.lock_is_held(lock) is False and repository.hold_lock(lock) is None
+        monkeypatch.undo()
+        repository.drop_lock(lock, held)
+        assert not lock.exists()
 
     def test_a_staged_note_that_is_gone_when_it_is_looked_at_does_not_hide_the_others(
             self, github, tmp_path, monkeypatch):
