@@ -255,8 +255,7 @@ def _has_others(folder: Path, paths: set[str]) -> bool:
 
 def _is_up_to_date(root: Path, files: dict[str, str], noted: bool) -> bool:
     """Whether the cached plugins folder is whole and holds exactly
-    ``files``: nothing is to be changed. Changes nothing itself, so it needs
-    no lock."""
+    ``files``: nothing is to be changed."""
     folder = root / PLUGINS_FOLDER
     return (_noted_files(root) == files and folder.is_dir() and _holds(folder, files, noted)
             and not _has_others(folder, set(files)))
@@ -339,10 +338,12 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
     On any network or access error the cached copy is used if there is a
     whole one.
 
-    One run at a time changes the cached folder (see
-    ``modules.repository.cache_lock``). The lock is only taken when there is
-    something to change: a folder that is up to date is used as it is, and
-    a run that waited for another finds it up to date and downloads nothing."""
+    One run at a time does this (see ``modules.repository.cache_lock``):
+    the list of the files in the repository, the comparison with the cached
+    folder, the downloads and the changes are of one moment under the lock.
+    A folder that is up to date is used as it is, so a run that waited for
+    another downloads nothing. A run that could not take the lock goes on
+    without it."""
     token = token or os.environ.get(repository.TOKEN_ENV) or None
     name = repository.repository_of(spec)
     if name is None:
@@ -351,42 +352,37 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
         return None
     owner, repo = name.split("/")
     root = (cache or plugins_cache_dir()) / f"{owner}__{repo}"
-    lock = root / "plugins.lock"
+    with repository.cache_lock(root / "plugins.lock", "plugins"):
+        return _sync(owner, repo, token, root)
+
+
+def _sync(owner: str, repo: str, token: str | None, root: Path) -> Path | None:
+    """``sync_plugins`` for the cache folder ``root`` of a repository, under
+    its lock (or without it, when it could not be taken)."""
+    name = f"{owner}/{repo}"
     try:
-        files = repository.remote_folder(owner, repo, PLUGINS_FOLDER, token)
+        try:
+            files = repository.remote_folder(owner, repo, PLUGINS_FOLDER, token)
+        except urllib.error.HTTPError as e:
+            # Only the list of the folder says that the folder is gone, and only of a repository
+            # that answers (one that may not be read answers 404 too). A file of the list that
+            # is not found when it is downloaded says nothing of the folder.
+            if e.code == 404 and repository.repository_reachable(owner, repo, token):
+                print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the repository {name} has no folder "
+                      f"{PLUGINS_FOLDER}: no plugins from it")
+                _remove_cache(root)
+                return None
+            raise
         files = _checked_files(files)
         _tell_unclaimed(files)
-        listed = {file.path: file.sha for file in files}
-        if _is_up_to_date(root, listed, noted=False):
+        if _is_up_to_date(root, {file.path: file.sha for file in files}, noted=False):
             return root / PLUGINS_FOLDER
-        with repository.cache_lock(lock, "plugins"):
-            # (another run may have brought it up to date while this one waited)
-            if _is_up_to_date(root, listed, noted=False):
-                return root / PLUGINS_FOLDER
-            return _mirror(owner, repo, token, root, files)
+        return _mirror(owner, repo, token, root, files)
     except UnusableFolder as e:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the plugins folder of {name} is not used: {e}")
         return None
     except Exception as e:  # noqa: BLE001 - fall back to the cache, never abort the conversion
-        gone = (isinstance(e, urllib.error.HTTPError) and e.code == 404
-                and repository.repository_reachable(owner, repo, token))
-        folder = None
-        if gone:
-            if (root / PLUGINS_FOLDER).exists() or (root / "plugins.json").exists():
-                with repository.cache_lock(lock, "plugins"):
-                    _remove_cache(root)
-        else:
-            # The lock is only taken when files that were not downloaded are to be removed
-            noted = _noted_files(root)
-            if noted is not None and _is_up_to_date(root, noted, noted=True):
-                folder = root / PLUGINS_FOLDER
-            elif noted is not None:
-                with repository.cache_lock(lock, "plugins"):
-                    folder = _cached(root)
-        if gone:
-            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the repository {name} has no folder "
-                  f"{PLUGINS_FOLDER}: no plugins from it")
-            return None
+        folder = _cached(root)
         if folder is not None:
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} could not check {name} for newer plugins "
                   f"({repository.describe_error(e)}) - using the cached copy")

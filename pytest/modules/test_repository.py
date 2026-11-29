@@ -747,29 +747,125 @@ class TestSyncPlugins:
         assert sorted(p.name for p in root.iterdir()) == ["plugins", "plugins.json", at_work.name]
         assert (at_work / "first.lyrics.py").read_bytes() == b"in the making"
 
-    def test_no_lock_is_taken_when_there_is_nothing_to_change(self, repo, tmp_path, monkeypatch):
-        # (a conversion that was ended holds no lock, but no run should wait for one it does not need)
+    @staticmethod
+    def _is_locked(lock: Path) -> bool:
+        """Whether a run holds the lock of this file right now (seen through another open handle)."""
+        import os
+
+        if not lock.exists():
+            return False
+        handle = os.open(lock, os.O_RDWR)
+        try:
+            if repository._os_lock(handle):
+                repository._os_unlock(handle)
+                return False
+            return True
+        finally:
+            os.close(handle)
+
+    def test_everything_is_done_under_the_lock(self, repo, tmp_path, monkeypatch):
+        # (the spies are put in place by the test: sync_plugins cannot leave them out)
+        lock = tmp_path / "owner__repo" / "plugins.lock"
+        taken, asked_under_the_lock = [], []
+        real_acquire, real_urlopen = repository._acquire_lock, repo.urlopen
+
+        def acquire(lock_file):
+            taken.append(lock_file)
+            return real_acquire(lock_file)
+
+        def urlopen(req, timeout=None):
+            asked_under_the_lock.append(self._is_locked(lock))
+            return real_urlopen(req, timeout)
+
+        monkeypatch.setattr(repository, "_acquire_lock", acquire)
+        monkeypatch.setattr(repository.urllib.request, "urlopen", urlopen)
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)  # all files are downloaded
+        downloads = repo.downloads()
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder  # nothing to change: no download
+        assert repo.downloads() == downloads
+        repo.files["plugins/third.lyrics.py"] = source("third")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder  # a new file
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder  # the cached copy
+        repo.fail = None
+        repo.files = {"segmentation.pt": b"SEG"}
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is None  # no plugins folder any more
+        assert taken == [lock] * 5
+        assert asked_under_the_lock and all(asked_under_the_lock)
+        assert not self._is_locked(lock)  # and it is given back every time
+
+    def test_the_cached_folder_is_only_read_and_changed_under_the_lock(self, repo, tmp_path, monkeypatch):
+        lock = tmp_path / "owner__repo" / "plugins.lock"
+        seen = []
+        for name in ("_is_up_to_date", "_mirror", "_cached", "_remove_cache"):
+            real = getattr(rp, name)
+            monkeypatch.setattr(rp, name, lambda *args, _real=real, _name=name, **kwargs: (
+                seen.append((_name, self._is_locked(lock))), _real(*args, **kwargs))[1])
+        repo.files = dict(self.FILES)
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.fail = urllib.error.URLError("no network")
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.fail = None
+        repo.files = {"segmentation.pt": b"SEG"}
+        rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert {name for name, _ in seen} == {"_is_up_to_date", "_mirror", "_cached", "_remove_cache"}
+        assert all(locked for _, locked in seen)
+
+    def test_a_run_that_waited_lists_the_folder_only_then(self, repo, tmp_path, monkeypatch):
+        # While this run waits for the lock, the repository gets a new file and the other run
+        # fetches it: this run must not go by a list it asked for before it waited (and remove it)
         repo.files = dict(self.FILES)
         folder = rp.sync_plugins("owner/repo", cache=tmp_path)
-        taken = []
-        real_acquire = repository._acquire_lock
-        monkeypatch.setattr(repository, "_acquire_lock", lambda lock: taken.append(lock) or real_acquire(lock))
-        downloads = repo.downloads()
+        real_acquire, state = repository._acquire_lock, {"waited": False}
+
+        def the_other_run_syncs_while_this_one_waits(lock_file):
+            if not state["waited"]:
+                state["waited"] = True
+                assert repo.requests == []  # (nothing was asked before the lock)
+                repo.files["plugins/third.lyrics.py"] = source("third")
+                rp.sync_plugins("owner/repo", cache=tmp_path)
+            return real_acquire(lock_file)
+
+        repo.requests.clear()
+        monkeypatch.setattr(repository, "_acquire_lock", the_other_run_syncs_while_this_one_waits)
         assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
-        (folder / "__pycache__").mkdir()
-        (folder / "__pycache__" / "first.lyrics.cpython-312.pyc").write_bytes(b"compiled")
+        assert (folder / "third.lyrics.py").read_bytes() == source("third")
+        assert repo.downloads() == 1
+        self._whole(repo, tmp_path, folder)
+
+    def test_a_file_that_is_not_found_when_it_is_downloaded_does_not_remove_the_cache(
+            self, repo, tmp_path, monkeypatch, capsys):
+        # (only the list of the folder says that the folder is gone; the repository answers here)
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        repo.files["plugins/first.lyrics.py"] = source("first, changed")
+        real = repo.urlopen
+
+        def the_file_is_not_found(req, timeout=None):
+            if "/git/blobs/" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+            return real(req, timeout)
+
+        monkeypatch.setattr(repository.urllib.request, "urlopen", the_file_is_not_found)
+        capsys.readouterr()
         assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        out = capsys.readouterr().out
+        assert "using the cached copy" in out and "has no folder" not in out
+        assert files_in(folder) == self.PLUGINS  # the copy from before, whole
+        monkeypatch.setattr(repository.urllib.request, "urlopen", real)
         repo.fail = urllib.error.URLError("no network")
         assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
-        assert taken == [] and repo.downloads() == downloads
-        # with something to change, it is taken: a file that was not downloaded (offline), a new one (online)
-        (folder / "added.lyrics.py").write_bytes(b"# put here on this computer\n")
+
+    def test_without_the_lock_the_sync_goes_on_as_ever(self, repo, tmp_path, monkeypatch, capsys):
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock_file: None)
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(folder) == self.PLUGINS
+        assert "going on without the lock" in capsys.readouterr().out
+        repo.fail = urllib.error.URLError("no network")
         assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
-        assert len(taken) == 1 and not (folder / "added.lyrics.py").exists()
-        repo.fail = None
-        repo.files["plugins/third.lyrics.py"] = source("third")
-        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
-        assert len(taken) == 2 and (folder / "third.lyrics.py").exists()
 
     def test_a_folder_without_its_list_of_files_is_brought_up_to_date(self, repo, tmp_path):
         # (as a run that was ended while it changed the folder leaves it)
