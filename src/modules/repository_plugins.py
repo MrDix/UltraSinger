@@ -77,54 +77,20 @@ _OWN_COPY = "plugins.run"
 _own_copies: list[tuple[Path, int | None]] = []
 
 
-def _lock_of(folder: Path) -> Path:
-    """The lock file of a folder of a run (its own copy, its downloads in the making)."""
-    return folder.with_name(folder.name + ".lock")
+_lock_of = repository.lock_of
 
 
 def _remove_own_copies(copies: list[tuple[Path, int | None]] | None = None) -> None:
     """Remove the copies of the plugins this run made for itself (at its
     end; one that is ended at once leaves them to a later run, see
-    ``_remove_abandoned``). ``copies``: these, not the ones of the run."""
+    ``modules.repository.remove_abandoned``). ``copies``: these, not the
+    ones of the run."""
     copies = _own_copies if copies is None else copies
     while copies:
         folder, held = copies.pop()
         shutil.rmtree(folder, ignore_errors=True)
         repository.drop_lock(_lock_of(folder), held)
         repository.remove_empty_folder(folder.parent)
-
-
-def _remove_abandoned(root: Path, prefix: str) -> None:
-    """Remove the folders ``<prefix>.<run>`` of runs that were ended at once
-    (their own copies of the plugins, their downloads in the making): those
-    older than ``modules.repository.LEFTOVER_AGE_S`` whose lock
-    (``<prefix>.<run>.lock``) no run holds any more.
-
-    The age alone does not say that a run was ended (a conversion can take
-    longer). So a folder is only removed when its lock could be taken: not
-    one whose lock is held, and not one of which that cannot be told (it has
-    no lock file, or files cannot be locked here). Where files cannot be
-    locked, such folders stay until a run that can lock removes them. (A
-    young one may be in the making, before its lock is taken.)"""
-    try:
-        found = list(root.glob(prefix + ".*"))
-    except OSError:
-        return
-    for path in found:
-        is_lock = path.name.endswith(".lock")
-        lock = path if is_lock else _lock_of(path)
-        try:
-            if is_lock and path.with_name(path.name[:-len(".lock")]).exists():
-                continue  # (it goes with its folder)
-            if time.time() - path.stat().st_mtime <= repository.LEFTOVER_AGE_S:
-                continue
-            if repository.lock_state(lock) is not False:
-                continue
-            if not is_lock:
-                shutil.rmtree(path, ignore_errors=True)
-            lock.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 atexit.register(_remove_own_copies)
@@ -267,9 +233,10 @@ def _remove_others(folder: Path, paths: set[str]) -> None:
 
 def _remove_leftovers(root: Path) -> None:
     """Remove what runs that were ended at once left: their downloads in the
-    making and their own copies (see ``_remove_abandoned``)."""
-    _remove_abandoned(root, _STAGING)
-    _remove_abandoned(root, _OWN_COPY)
+    making and their own copies (see ``modules.repository.remove_abandoned``).
+    For the run that holds the lock of the cache."""
+    repository.remove_abandoned(root, _STAGING)
+    repository.remove_abandoned(root, _OWN_COPY)
 
 
 def _remove_cache(root: Path) -> None:
@@ -345,12 +312,10 @@ def _tell_unclaimed(files: list[RemoteFile]) -> None:
 def _mirror(owner: str, repo: str, token: str | None, root: Path, files: list[RemoteFile]) -> Path:
     """Make the cached plugins folder hold exactly ``files``. Nothing of it is
     changed before all files that are new or changed are downloaded, into a
-    folder that only this run uses. (One run at a time does this, see
-    ``sync_plugins``; a run that went on without the lock still has its
-    downloads to itself.)"""
+    folder that only this run uses. For the run that holds the lock of the
+    cache (see ``sync_plugins``)."""
     folder, manifest = root / PLUGINS_FOLDER, root / "plugins.json"
     staging = root / f"{_STAGING}.{repository.run_id()}"
-    _remove_leftovers(root)
     budget = MAX_PLUGIN_BYTES
     staged = []
     # (held for the whole update: the folder is told to be in use, however long it takes)
@@ -415,9 +380,8 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
     made under the lock, so that it never loads files of two states of the
     folder: the cached folder may be changed by another run while this one
     still reads its plugins. A run that could not take the lock makes its
-    copy all the same, each file compared with the list it goes by; while
-    another run holds the lock, it does not change the cached folder
-    itself."""
+    copy all the same, each file compared with the list it goes by, and
+    changes nothing in the cache: only the run that holds the lock does."""
     token = token or os.environ.get(repository.TOKEN_ENV) or None
     name = repository.repository_of(spec)
     if name is None:
@@ -427,9 +391,7 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
     owner, repo = name.split("/")
     root = (cache or plugins_cache_dir()) / f"{owner}__{repo}"
     with repository.cache_lock(root / "plugins.lock", "plugins") as locked:
-        # Without the lock: the cached folder is still brought up to date where files cannot be
-        # locked at all (there is no run that holds a lock to disturb, and no cache otherwise)
-        return _sync(owner, repo, token, root, cached=bool(locked) or not locked.busy)
+        return _sync(owner, repo, token, root, cached=locked)
 
 
 def _copy_capped(source: Path, target: Path, limit: int) -> bool:
@@ -457,7 +419,7 @@ def _own_copy(owner: str, repo: str, token: str | None, root: Path, files: dict[
     whatever happens to the cached folder meanwhile, and no other run
     changes it. It is removed when the run ends (see
     ``_remove_own_copies``), or by a later run when its run was ended at
-    once (see ``_remove_abandoned``).
+    once (see ``_remove_leftovers``).
 
     ``noted``: the SHAs are those of the list on this computer; one that
     cannot be checked notes nothing.
@@ -467,7 +429,6 @@ def _own_copy(owner: str, repo: str, token: str | None, root: Path, files: dict[
             could it be downloaded.
     """
     cached, folder = root / PLUGINS_FOLDER, root / f"{_OWN_COPY}.{repository.run_id()}"
-    _remove_abandoned(root, _OWN_COPY)
     budget = MAX_PLUGIN_BYTES
     # (the lock first: from the moment the folder is there, it is told to be in use)
     held = repository.hold_lock(_lock_of(folder))
@@ -507,9 +468,10 @@ def _own_copy(owner: str, repo: str, token: str | None, root: Path, files: dict[
 def _sync(owner: str, repo: str, token: str | None, root: Path, cached: bool = True) -> Path | None:
     """``sync_plugins`` for the cache folder ``root`` of a repository.
 
-    ``cached``: the cached folder is brought up to date (under the lock, or
-    where there is none to be had). The run is given a copy of its own in
-    either case (see ``_own_copy``).
+    ``cached``: the run holds the lock, and the cached folder is brought up
+    to date; what earlier runs left is removed. Without the lock nothing in
+    the cache is changed. The run is given a copy of its own in either case
+    (see ``_own_copy``).
     """
     name = f"{owner}/{repo}"
     try:
@@ -528,8 +490,10 @@ def _sync(owner: str, repo: str, token: str | None, root: Path, cached: bool = T
             raise e.__cause__ or e
         files = _checked_files(files)
         _tell_unclaimed(files)
-        if cached and not _is_up_to_date(root, {file.path: file.sha for file in files}, noted=False):
-            _mirror(owner, repo, token, root, files)
+        if cached:
+            _remove_leftovers(root)
+            if not _is_up_to_date(root, {file.path: file.sha for file in files}, noted=False):
+                _mirror(owner, repo, token, root, files)
         return _own_copy(owner, repo, token, root, {file.path: (file.sha, file.size) for file in files},
                          download=True, noted=False)
     except UnusableFolder as e:
