@@ -426,12 +426,18 @@ class TestSyncPlugins:
         repo.files = dict(self.FILES)
         folder = synced(tmp_path)
         manifest = tmp_path / "owner__repo" / "plugins.json"
-        files = json.loads(manifest.read_text(encoding="utf-8"))["files"]
-        files["first.lyrics.py"] = note
-        manifest.write_text(json.dumps({"files": files}), encoding="utf-8")
+        noted = json.loads(manifest.read_text(encoding="utf-8"))
+        noted["files"]["first.lyrics.py"] = note  # (the list names the cached folder as before)
+        manifest.write_text(json.dumps(noted), encoding="utf-8")
+        assert rp._current(tmp_path / "owner__repo") == (folder, noted["files"])
         (folder / "first.lyrics.py").write_bytes(b"import os  # changed on this computer\n")
         repo.fail = urllib.error.URLError("no network")
         assert rp.sync_plugins("owner/repo", cache=tmp_path) is None
+        # (with the SHA of the file that is there noted in full, the copy is made: it is the
+        # note that is not taken, not the folder)
+        noted["files"]["first.lyrics.py"] = blob_sha(b"import os  # changed on this computer\n")
+        manifest.write_text(json.dumps(noted), encoding="utf-8")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) is not None
 
     def test_a_folder_in_the_place_of_a_file_and_the_other_way(self, repo, tmp_path):
         repo.files = {"plugins/a.lyrics.py": source(), "plugins/b/data.txt": b"data"}
@@ -857,13 +863,39 @@ class TestSyncPlugins:
             assert files_in(own) == self.PLUGINS
             assert cached_folder(tmp_path) == before and files_in(before) == self.PLUGINS
             assert (root / "plugins.json").read_bytes() == manifest
-            assert cache_entries(tmp_path) == ["cached", "plugins.json"]  # (nothing of the update is left)
+            # The new folder and its list are left where they are: once the step that names the
+            # folder was tried, the update removes neither (it cannot tell that it was not done)
+            left = [name for name in cache_entries(tmp_path) if name not in ("cached", "plugins.json")]
+            assert len(left) == 2 and sorted(name.split(".")[1] for name in left) == ["gen", "json"]
             repo.fail = urllib.error.URLError("no network")
             assert files_in(rp.sync_plugins("owner/repo", cache=tmp_path)) == self.PLUGINS
             repo.fail = None
-        # the next update is done as ever
+        # the next update is done as ever, and removes what the one that failed left
         folder = synced(tmp_path)
         assert folder != before and files_in(folder)["first.lyrics.py"] == source("first, changed")
+        assert cache_entries(tmp_path) == ["cached", "plugins.json"]
+
+    def test_a_folder_that_was_named_as_the_cached_one_is_not_removed_by_its_update(
+            self, repo, tmp_path, monkeypatch):
+        # The step that names the new folder is done, and the update is broken off right then
+        # (the program is ended): the folder the list names must be there
+        repo.files = dict(self.FILES)
+        root = tmp_path / "owner__repo"
+        real_replace = repository.os.replace
+
+        def ended_right_after(src, dst):
+            real_replace(src, dst)
+            if Path(dst) == root / "plugins.json":
+                raise KeyboardInterrupt
+
+        with monkeypatch.context() as patched:
+            patched.setattr(repository.os, "replace", ended_right_after)
+            with pytest.raises(KeyboardInterrupt):
+                rp.sync_plugins("owner/repo", cache=tmp_path)
+        folder = cached_folder(tmp_path)
+        assert files_in(folder) == self.PLUGINS
+        repo.fail = urllib.error.URLError("no network")
+        assert files_in(rp.sync_plugins("owner/repo", cache=tmp_path)) == self.PLUGINS
 
     def test_the_list_names_the_cached_folder(self, repo, tmp_path):
         repo.files = dict(self.FILES)
@@ -1507,6 +1539,93 @@ class TestSyncPlugins:
         os.utime(stays, (old, old))
         synced(tmp_path)
         assert not stays.exists() and not rp._lock_of(stays).exists()
+
+    @staticmethod
+    def _left_lock_file(root: Path, name: str) -> Path:
+        """The lock file of a run that was ended long ago, whose folder is gone."""
+        import os
+        import time
+
+        lock = root / name
+        root.mkdir(parents=True, exist_ok=True)
+        lock.write_bytes(b"")
+        old = time.time() - repository.LEFTOVER_AGE_S - 60
+        os.utime(lock, (old, old))
+        return lock
+
+    def test_a_lock_file_is_held_from_the_look_at_its_folder_to_its_removal(self, tmp_path, monkeypatch):
+        # A run comes for the lock file between the two steps of the run that removes what was
+        # left: it does not get it, so it makes no folder whose lock file is removed under it
+        root = tmp_path / "owner__repo"
+        lock = self._left_lock_file(root, "plugins.run.4242-0123456789ab.lock")
+        seen = []
+        real_release = repository._release_lock
+
+        def a_run_comes_for_it(lock_file, fd):  # (the folder was looked at; the lock file is about to go)
+            seen.append((repository.lock_state(lock_file), repository.hold_lock(lock_file)))
+            return real_release(lock_file, fd)
+
+        monkeypatch.setattr(repository, "_release_lock", a_run_comes_for_it)
+        repository.remove_abandoned(root, "plugins.run")
+        assert seen == [(True, None)] and not lock.exists()
+        # after, the run takes a lock file of its own making
+        monkeypatch.setattr(repository, "_release_lock", real_release)
+        held = repository.hold_lock(lock)
+        assert held is not None and repository._is_file_at(held, lock) and repository.lock_state(lock) is True
+        repository.remove_abandoned(root, "plugins.run")  # (not removed while it is held)
+        assert lock.exists()
+        repository.drop_lock(lock, held)
+
+    def test_a_run_whose_lock_file_is_removed_before_it_is_locked_takes_a_new_one(self, tmp_path, monkeypatch):
+        # A run opened its lock file and has not locked it yet when the run that removes what was
+        # left takes the file for one that was left: the run does not make its folder without a
+        # lock file that is there and held
+        root = tmp_path / "owner__repo"
+        lock = self._left_lock_file(root, "plugins.run.4242-0123456789ab.lock")
+        real_lock, state = repository._os_lock, {"swept": False}
+
+        def swept_before_it_is_locked(fd):
+            if not state["swept"]:
+                state["swept"] = True
+                repository.remove_abandoned(root, "plugins.run")
+            return real_lock(fd)
+
+        monkeypatch.setattr(repository, "_os_lock", swept_before_it_is_locked)
+        held = repository.hold_lock(lock)
+        assert state["swept"] and held is not None
+        # the lock the run holds is the one of the file at the path: a later run sees it held
+        assert lock.exists() and repository._is_file_at(held, lock)
+        monkeypatch.setattr(repository, "_os_lock", real_lock)
+        assert repository.lock_state(lock) is True
+        folder = root / "plugins.run.4242-0123456789ab"
+        folder.mkdir()
+        repository.remove_abandoned(root, "plugins.run")
+        assert folder.is_dir() and lock.exists()
+        repository.remove_own_folder(folder, held)
+        assert not folder.exists() and not lock.exists()
+
+    def test_a_lock_file_that_is_replaced_again_and_again_is_not_taken_for_held(self, tmp_path, monkeypatch):
+        lock = tmp_path / "plugins.run.4242-0123456789ab.lock"
+        checks = []
+        monkeypatch.setattr(repository, "_is_file_at", lambda fd, path: checks.append(fd) or False)
+        assert repository.hold_lock(lock) is None
+        assert len(checks) == repository._LOCK_RETRIES + 1
+        monkeypatch.undo()
+        held = repository.hold_lock(lock)  # (no lock was left held on the way)
+        assert held is not None
+        repository.drop_lock(lock, held)
+
+    def test_no_lock_file_is_made_for_a_folder_that_has_none(self, tmp_path):
+        import os
+        import time
+
+        root = tmp_path / "owner__repo"
+        folder = root / "plugins.run.4242-0123456789ab"
+        folder.mkdir(parents=True)
+        old = time.time() - repository.LEFTOVER_AGE_S - 60
+        os.utime(folder, (old, old))
+        repository.remove_abandoned(root, "plugins.run")
+        assert folder.is_dir() and not repository.lock_of(folder).exists()
 
     def test_the_copies_of_runs_of_long_ago_are_removed(self, repo, tmp_path, monkeypatch):
         import os

@@ -361,11 +361,14 @@ def _publish(owner: str, repo: str, token: str | None, root: Path, files: list[R
         if not _holds(folder, listed, noted=False):
             raise ValueError("a plugin file is not the one that was downloaded")
         tmp.write_text(json.dumps({"generation": folder.name, "files": listed}), encoding="utf-8")
-        os.replace(tmp, manifest)  # (from here on this generation is the cached folder)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         tmp.unlink(missing_ok=True)
         raise
+    # From here on this generation may be the cached folder: it is not removed by this update
+    # any more, whatever happens (also when the step is broken off: it may be done all the
+    # same). What is left of a step that failed is removed by a later run (see _remove_leftovers)
+    os.replace(tmp, manifest)
     _remove_leftovers(root)
     return folder
 

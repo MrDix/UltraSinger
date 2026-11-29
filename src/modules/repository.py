@@ -478,15 +478,48 @@ def hold_lock(lock_file: Path) -> int | None:
     """Take the lock ``lock_file`` for as long as this run lives, without
     waiting. Returns the open lock file (see ``drop_lock``), None when it
     cannot be locked. The system gives the lock back when the run ends,
-    however it ends (see ``_os_lock``)."""
+    however it ends (see ``_os_lock``).
+
+    As for the lock of the cache (see ``_acquire_lock``), the lock only
+    counts when the file that was locked is still the one at its path: a
+    run that removes lock files that were left (see ``remove_abandoned``)
+    may have removed it between the two steps. It is taken again then, so
+    the caller makes what the lock guards only once its lock file is there
+    and held."""
+    for _ in range(_LOCK_RETRIES + 1):
+        try:
+            lock_file.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(lock_file, os.O_RDWR | os.O_CREAT)
+        except OSError:
+            return None
+        try:
+            locked = _os_lock(fd)
+        except OSError:
+            locked = False
+        if not locked:
+            _close(fd)
+            return None
+        if _is_file_at(fd, lock_file):
+            return fd
+        _os_unlock(fd)
+        _close(fd)
+    return None
+
+
+def _take_left_lock(lock_file: Path) -> int | None:
+    """Take a lock file that a run left, without waiting and without making
+    one: the open lock file, None when there is none, a run holds it, or it
+    cannot be told (files cannot be locked here). While it is held, no run
+    takes this lock file for its own (see ``hold_lock``)."""
     try:
-        lock_file.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(lock_file, os.O_RDWR | os.O_CREAT)
+        fd = os.open(lock_file, os.O_RDWR)
     except OSError:
         return None
     try:
         if _os_lock(fd):
-            return fd
+            if _is_file_at(fd, lock_file):
+                return fd
+            _os_unlock(fd)
     except OSError:
         pass
     _close(fd)
@@ -571,8 +604,8 @@ def remove_abandoned(root: Path, prefix: str) -> None:
     locked, such folders stay. (A young one may be in the making, before its
     lock is taken.) A lock file is only removed when its folder is gone: of a
     folder that could not be removed it stays, and of one that is gone
-    already it is removed alone. For the run that holds the lock of the
-    cache."""
+    already it is removed alone. The lock is held while the folder and the
+    lock file are removed. For the run that holds the lock of the cache."""
     try:
         found = list(root.glob(glob.escape(prefix) + ".*"))
     except OSError:
@@ -580,20 +613,26 @@ def remove_abandoned(root: Path, prefix: str) -> None:
     for path in found:
         is_lock = path.name.endswith(".lock")
         lock = path if is_lock else lock_of(path)
+        folder = path.with_name(path.name[:-len(".lock")]) if is_lock else path
         try:
-            if is_lock and path.with_name(path.name[:-len(".lock")]).exists():
+            if is_lock and folder.exists():
                 continue  # (it goes with its folder)
             if time.time() - path.stat().st_mtime <= LEFTOVER_AGE_S:
                 continue
-            if lock_state(lock) is not False:
-                continue
-            if not is_lock:
-                shutil.rmtree(path, ignore_errors=True)
-                if path.exists():
-                    continue  # (its lock file stays with it: it is tried again by a later run)
-            lock.unlink(missing_ok=True)
         except OSError:
-            pass
+            continue
+        # The lock is taken, and held from the look at the folder to the removal of the lock
+        # file: a run cannot take the lock file for its own in between (and one that opened
+        # it before sees that it is no longer the file at its path, see hold_lock)
+        held = _take_left_lock(lock)
+        if held is None:
+            continue
+        shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            _os_unlock(held)  # (its lock file stays with it: it is tried again by a later run)
+            _close(held)
+        else:
+            _release_lock(lock, held)
 
 
 def _staged_notes(sha_file: Path) -> list[Path]:
