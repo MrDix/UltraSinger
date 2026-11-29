@@ -15,6 +15,7 @@ The models (``modules.Segmentation.model_source``,
 
 from __future__ import annotations
 
+import errno
 import glob
 import hashlib
 import json
@@ -47,8 +48,6 @@ JSON_MEDIA_TYPE = "application/vnd.github+json"
 # without the lock (as if they were alone; their files in the making have names of their own)
 LOCK_WAIT_S = 120.0
 LOCK_POLL_S = 0.25
-# A lock this old is one of a run that was ended while it held it
-LOCK_STALE_S = 900.0
 # Files in the making this old are those of a run that was ended, and are removed
 LEFTOVER_AGE_S = 3600.0
 
@@ -290,51 +289,119 @@ def run_id() -> str:
     return f"{os.getpid()}-{uuid.uuid4().hex[:12]}"
 
 
-def _acquire_lock(lock_file: Path) -> str | None:
-    """Take the lock ``lock_file`` (a file that is there while a run holds
-    it), waiting up to ``LOCK_WAIT_S`` for another run to give it back.
-    Returns what this run wrote into it, None when the lock could not be
-    taken: another run still holds it, or the file cannot be written. A lock
-    older than ``LOCK_STALE_S`` is one of a run that was ended, and is taken
-    over."""
-    mark = run_id()
+def _os_lock(fd: int) -> bool:
+    """Lock the open file ``fd`` for this run alone, without waiting: False
+    when another holder has it (another process, or another open handle of
+    this one). The system gives such a lock back by itself when the process
+    that holds it ends, however it ends.
+
+    Raises:
+        OSError: The file cannot be locked here (no file locking on this
+            system or this disk).
+    """
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except ImportError as e:
+        raise OSError("no file locking on this system") from e
+    except OSError as e:
+        if isinstance(e, BlockingIOError) or e.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            return False
+        raise
+    return True
+
+
+def _os_unlock(fd: int) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except (ImportError, OSError):
+        pass  # (closing the file gives the lock back as well)
+
+
+def _is_file_at(fd: int, path: Path) -> bool:
+    """Whether the open file ``fd`` is the one that lies at ``path`` now (the
+    holder before may have removed the lock file, and another run made a new
+    one: the lock on the old file locks nothing then)."""
+    try:
+        opened, there = os.fstat(fd), os.stat(path)
+    except OSError:
+        return False
+    if not opened.st_ino or not there.st_ino:
+        return True  # (a disk that does not tell files apart: taken at its word)
+    return (opened.st_dev, opened.st_ino) == (there.st_dev, there.st_ino)
+
+
+def _acquire_lock(lock_file: Path) -> int | None:
+    """Take the lock ``lock_file``, waiting up to ``LOCK_WAIT_S`` for another
+    run to give it back. Returns the open lock file, which holds the lock
+    until ``_release_lock``; None when the lock could not be taken: another
+    run still holds it, or the file cannot be opened or locked here.
+
+    The lock is one of the operating system on the open file (see
+    ``_os_lock``): when the run that holds it is ended (the conversion is
+    cancelled, the process killed), it is free at once, and the file that is
+    left behind locks nothing."""
     deadline = time.monotonic() + LOCK_WAIT_S
+    replaced = 0
     while True:
         try:
             lock_file.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                if time.time() - lock_file.stat().st_mtime > LOCK_STALE_S:
-                    lock_file.unlink()
-                    continue
-            except FileNotFoundError:
-                continue  # given back just now
-            except OSError:
-                return None
-            if time.monotonic() >= deadline:
-                return None
-            time.sleep(LOCK_POLL_S)
-            continue
+            fd = os.open(lock_file, os.O_RDWR | os.O_CREAT)
         except OSError:
             return None
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(mark)
+            locked = _os_lock(fd)
         except OSError:
-            _remove(lock_file)
+            _close(fd)
             return None
-        return mark
+        if locked:
+            if replaced >= 5 or _is_file_at(fd, lock_file):
+                return fd
+            # the file was removed by the run that gave the lock back: the one that is there now
+            replaced += 1
+            _os_unlock(fd)
+            _close(fd)
+            continue
+        _close(fd)
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(LOCK_POLL_S)
 
 
-def _release_lock(lock_file: Path, mark: str) -> None:
-    """Give the lock back, when it still is the one of this run (another run
-    may have taken it over as too old)."""
+def _close(fd: int) -> None:
     try:
-        if lock_file.read_text(encoding="utf-8") == mark:
-            lock_file.unlink()
-    except (OSError, ValueError):
+        os.close(fd)
+    except OSError:
         pass
+
+
+def _release_lock(lock_file: Path, fd: int) -> None:
+    """Give the lock back and remove its file, where no other run can be
+    misled by that: before the lock is given back where a file that is open
+    can be removed (a run that waits for it sees that its file is gone, see
+    ``_is_file_at``), after it on Windows (where a file another run has
+    open, to lock it, is not removed)."""
+    if os.name != "nt":
+        _remove(lock_file)
+    _os_unlock(fd)
+    _close(fd)
+    if os.name == "nt":
+        _remove(lock_file)
 
 
 @contextmanager
@@ -343,15 +410,15 @@ def cache_lock(lock_file: Path, what: str):
     one run at a time changes them. Fails open: when the lock cannot be
     taken (see ``_acquire_lock``), that is told and the run goes on without
     it. Yields whether the lock is held."""
-    mark = _acquire_lock(lock_file)
-    if mark is None:
+    fd = _acquire_lock(lock_file)
+    if fd is None:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the cached {what} could not be locked for the "
               f"update (another run may be updating it) - going on without the lock")
     try:
-        yield mark is not None
+        yield fd is not None
     finally:
-        if mark is not None:
-            _release_lock(lock_file, mark)
+        if fd is not None:
+            _release_lock(lock_file, fd)
 
 
 def remove_leftovers(folder: Path, pattern: str, keep: Path | None = None) -> None:

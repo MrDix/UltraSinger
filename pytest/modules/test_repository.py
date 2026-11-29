@@ -747,6 +747,51 @@ class TestSyncPlugins:
         assert sorted(p.name for p in root.iterdir()) == ["plugins", "plugins.json", at_work.name]
         assert (at_work / "first.lyrics.py").read_bytes() == b"in the making"
 
+    def test_no_lock_is_taken_when_there_is_nothing_to_change(self, repo, tmp_path, monkeypatch):
+        # (a conversion that was ended holds no lock, but no run should wait for one it does not need)
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        taken = []
+        real_acquire = repository._acquire_lock
+        monkeypatch.setattr(repository, "_acquire_lock", lambda lock: taken.append(lock) or real_acquire(lock))
+        downloads = repo.downloads()
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        (folder / "__pycache__").mkdir()
+        (folder / "__pycache__" / "first.lyrics.cpython-312.pyc").write_bytes(b"compiled")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        repo.fail = urllib.error.URLError("no network")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert taken == [] and repo.downloads() == downloads
+        # with something to change, it is taken: a file that was not downloaded (offline), a new one (online)
+        (folder / "added.lyrics.py").write_bytes(b"# put here on this computer\n")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert len(taken) == 1 and not (folder / "added.lyrics.py").exists()
+        repo.fail = None
+        repo.files["plugins/third.lyrics.py"] = source("third")
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert len(taken) == 2 and (folder / "third.lyrics.py").exists()
+
+    def test_a_folder_without_its_list_of_files_is_brought_up_to_date(self, repo, tmp_path):
+        # (as a run that was ended while it changed the folder leaves it)
+        repo.files = dict(self.FILES)
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        (tmp_path / "owner__repo" / "plugins.json").unlink()
+        downloads = repo.downloads()
+        assert rp.sync_plugins("owner/repo", cache=tmp_path) == folder
+        assert repo.downloads() == downloads  # (the files are there: only the list is written)
+        self._whole(repo, tmp_path, folder)
+
+    def test_a_lock_file_left_by_a_run_that_was_ended_costs_no_waiting(self, repo, tmp_path, monkeypatch):
+        slept = []
+        monkeypatch.setattr(repository.time, "sleep", slept.append)
+        repo.files = dict(self.FILES)
+        root = tmp_path / "owner__repo"
+        root.mkdir(parents=True)
+        (root / "plugins.lock").write_text("left behind", encoding="utf-8")
+        folder = rp.sync_plugins("owner/repo", cache=tmp_path)
+        assert files_in(folder) == self.PLUGINS and slept == []
+        assert not (root / "plugins.lock").exists()
+
     def test_the_lock_is_given_back_whatever_happens(self, repo, tmp_path):
         root = tmp_path / "owner__repo"
         repo.files = dict(self.FILES)
@@ -757,6 +802,9 @@ class TestSyncPlugins:
         repo.files = {"segmentation.pt": b"SEG"}
         rp.sync_plugins("owner/repo", cache=tmp_path)  # no plugins folder any more
         assert not (root / "plugins.lock").exists()
+        held = repository._acquire_lock(root / "plugins.lock")
+        assert held is not None
+        repository._release_lock(root / "plugins.lock", held)
         assert rp.plugins_cache_dir().parent == repository.cache_root()
 
 

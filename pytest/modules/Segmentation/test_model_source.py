@@ -10,6 +10,7 @@ import base64
 import hashlib
 import io
 import json
+import sys
 import urllib.error
 from pathlib import Path
 
@@ -470,7 +471,22 @@ class TestMatchesSha:
         assert "for segmentation.pt," in capsys.readouterr().out
 
 
+HOLDER = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from modules import repository
+held = repository._acquire_lock(Path(sys.argv[2]))
+print("held" if held is not None else "not held", flush=True)
+sys.stdin.read()  # until it is ended
+"""
+
+
 class TestCacheLock:
+    """The lock is one of the operating system on the open lock file. A
+    second open handle of the same process is another holder for it, so two
+    runs are told apart without a second process."""
+
     def test_held_and_given_back(self, tmp_path):
         from modules import repository
 
@@ -486,7 +502,8 @@ class TestCacheLock:
         with pytest.raises(RuntimeError):
             with repository.cache_lock(lock, "model"):
                 raise RuntimeError("the update failed")
-        assert not lock.exists()
+        with repository.cache_lock(lock, "model") as held:
+            assert held
 
     def test_a_second_run_waits_and_then_goes_on_without_it(self, tmp_path, monkeypatch, capsys):
         from modules import repository
@@ -498,69 +515,169 @@ class TestCacheLock:
                 assert first and not second
                 assert clock.slept == pytest.approx(repository.LOCK_WAIT_S)
                 assert "could not be locked for the update" in capsys.readouterr().out
-            assert lock.is_file()  # the run that went on without the lock does not give it back
-        assert not lock.exists()
+            # the run that went on without the lock did not give it back: it is still held
+            assert repository._acquire_lock(lock) is None
+        with repository.cache_lock(lock, "model") as third:
+            assert third
 
     def test_a_second_run_gets_it_once_it_is_given_back(self, tmp_path, monkeypatch):
         from modules import repository
 
         clock = FakeClock(monkeypatch)
         lock = tmp_path / "model.pt.lock"
-        mark = repository._acquire_lock(lock)
+        first = repository._acquire_lock(lock)
+        assert first is not None
 
         def given_back_while_waiting(seconds):
             clock.now += seconds
-            repository._release_lock(lock, mark)
+            repository._release_lock(lock, first)
 
         monkeypatch.setattr(repository.time, "sleep", given_back_while_waiting)
         with repository.cache_lock(lock, "model") as held:
             assert held
-        assert not lock.exists()
+        assert clock.now == pytest.approx(1000.0 + repository.LOCK_POLL_S)
 
-    def test_the_lock_of_a_run_that_was_ended_is_taken_over(self, tmp_path, monkeypatch):
+    def test_a_lock_file_that_was_left_behind_locks_nothing(self, tmp_path, monkeypatch):
         import os
         import time
         from modules import repository
 
         clock = FakeClock(monkeypatch)
         lock = tmp_path / "model.pt.lock"
-        ended = repository._acquire_lock(lock)
-        old = time.time() - repository.LOCK_STALE_S - 60
-        os.utime(lock, (old, old))
-        with repository.cache_lock(lock, "model") as held:
-            assert held and clock.slept == 0
-            # the run that was taken for ended does not give back the lock of the other
-            repository._release_lock(lock, ended)
-            assert lock.is_file()
-        assert not lock.exists()
+        lock.write_text("left by a run that was ended", encoding="utf-8")
+        long_ago = time.time() - 30 * 24 * 3600
+        os.utime(lock, (long_ago, long_ago))
+        for _ in range(2):  # (however old or new the file is)
+            with repository.cache_lock(lock, "model") as held:
+                assert held and clock.slept == 0
+            lock.write_text("left again", encoding="utf-8")
 
-    def test_a_lock_that_is_not_old_is_not_taken_over(self, tmp_path, monkeypatch):
-        import os
-        import time
+    def test_the_lock_of_a_run_that_was_killed_is_free_at_once(self, tmp_path, monkeypatch):
+        import subprocess
+        import sys
         from modules import repository
 
-        FakeClock(monkeypatch)
         lock = tmp_path / "model.pt.lock"
-        repository._acquire_lock(lock)
-        recent = time.time() - repository.LOCK_STALE_S + 60
-        os.utime(lock, (recent, recent))
-        assert repository._acquire_lock(lock) is None
+        source_folder = str(Path(repository.__file__).resolve().parent.parent)
+        holder = subprocess.Popen([sys.executable, "-B", "-c", HOLDER, source_folder, str(lock)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            assert holder.stdout.readline().strip() == "held"
+            # while the other process lives, the lock is its own
+            monkeypatch.setattr(repository, "LOCK_WAIT_S", 0.0)
+            assert repository._acquire_lock(lock) is None
+            # it is ended as the GUI ends a conversion that is cancelled: nothing of it is run any more
+            holder.kill()
+            holder.wait(timeout=30)
+            assert lock.exists()  # the file is left behind,
+            monkeypatch.setattr(repository, "LOCK_WAIT_S", 10.0)  # (no waiting, if all is as it should be)
+            with repository.cache_lock(lock, "model") as held:  # and locks nothing
+                assert held
+        finally:
+            holder.kill()
+            holder.wait(timeout=30)
+            holder.stdout.close()
+            holder.stdin.close()
 
-    def test_a_lock_that_cannot_be_written_is_no_error(self, tmp_path, monkeypatch, capsys):
+    def test_a_lock_file_that_cannot_be_opened_is_no_error(self, tmp_path, monkeypatch, capsys):
         from modules import repository
 
         def no_file(*args, **kwargs):
             raise PermissionError("the cache folder cannot be written")
 
+        clock = FakeClock(monkeypatch)
         monkeypatch.setattr(repository.os, "open", no_file)
         with repository.cache_lock(tmp_path / "model.pt.lock", "model") as held:
-            assert not held
+            assert not held and clock.slept == 0
         assert "going on without the lock" in capsys.readouterr().out
+
+    def test_a_system_without_file_locking_is_no_error(self, tmp_path, monkeypatch, capsys):
+        from modules import repository
+
+        def no_locking(fd):
+            raise OSError("no file locking on this system")
+
+        clock = FakeClock(monkeypatch)
+        monkeypatch.setattr(repository, "_os_lock", no_locking)
+        lock = tmp_path / "model.pt.lock"
+        with repository.cache_lock(lock, "model") as held:
+            assert not held and clock.slept == 0
+        assert "going on without the lock" in capsys.readouterr().out
+        lock.unlink()  # (the file is not left open)
+
+    def test_the_two_primitives(self, tmp_path):
+        import os
+        from modules import repository
+
+        lock = tmp_path / "model.pt.lock"
+        first = os.open(lock, os.O_RDWR | os.O_CREAT)
+        second = os.open(lock, os.O_RDWR | os.O_CREAT)
+        try:
+            assert repository._os_lock(first) is True
+            assert repository._os_lock(second) is False
+            repository._os_unlock(first)
+            assert repository._os_lock(second) is True
+            assert repository._os_lock(first) is False
+            repository._os_unlock(second)
+        finally:
+            os.close(first)
+            os.close(second)
+
+    def test_closing_the_file_gives_the_lock_back(self, tmp_path):
+        import os
+        from modules import repository
+
+        # (what the system does for a process that ends)
+        lock = tmp_path / "model.pt.lock"
+        first = os.open(lock, os.O_RDWR | os.O_CREAT)
+        assert repository._os_lock(first) is True
+        os.close(first)
+        second = os.open(lock, os.O_RDWR | os.O_CREAT)
+        try:
+            assert repository._os_lock(second) is True
+        finally:
+            os.close(second)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="an open file is not removed on Windows")
+    def test_a_lock_on_a_file_that_was_removed_meanwhile_is_not_taken(self, tmp_path, monkeypatch):
+        from modules import repository
+
+        # The run that held the lock removed its file while this one had it open, and a third
+        # run made a new one: the lock this run got on the old file locks nothing
+        lock = tmp_path / "model.pt.lock"
+        real_lock, state = repository._os_lock, {"calls": 0}
+
+        def removed_and_made_anew_before_it_is_locked(fd):
+            state["calls"] += 1
+            if state["calls"] == 1:
+                lock.unlink()
+                lock.write_text("", encoding="utf-8")
+            return real_lock(fd)
+
+        monkeypatch.setattr(repository, "_os_lock", removed_and_made_anew_before_it_is_locked)
+        held = repository._acquire_lock(lock)
+        assert held is not None and state["calls"] == 2
+        assert repository._is_file_at(held, lock)
+        repository._release_lock(lock, held)
+        assert not lock.exists()
 
     def test_the_names_of_two_runs_differ(self):
         from modules import repository
 
         assert repository.run_id() != repository.run_id()
+
+    def test_no_lock_is_taken_when_there_is_nothing_to_update(self, github, tmp_path, monkeypatch):
+        from modules import repository
+
+        ms.fetch_model("owner/repo", cache=tmp_path)
+
+        def never(lock_file):
+            raise AssertionError("the lock was taken")
+
+        monkeypatch.setattr(repository, "_acquire_lock", never)
+        assert ms.fetch_model("owner/repo", cache=tmp_path) is not None
+        github.fail = urllib.error.URLError("no network")
+        assert ms.fetch_model("owner/repo", cache=tmp_path) is not None
 
 
 class TestTwoRunsAtOnce:

@@ -164,6 +164,16 @@ def _is_cached_file(folder: Path, path: str) -> bool:
     return current.is_file() and not current.is_symlink()
 
 
+def _staying_folders(paths: set[str]) -> set[str]:
+    """The folders that stay with the files ``paths``: the one of the plugins
+    ("") and those of its files."""
+    staying = {""}
+    for path in paths:
+        parts = path.split("/")
+        staying.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
+    return staying
+
+
 def _remove_others(folder: Path, paths: set[str]) -> None:
     """Remove what lies in the folder and is not one of the files ``paths``.
     What Python wrote next to a plugin it loaded (``__pycache__``) stays in
@@ -171,11 +181,7 @@ def _remove_others(folder: Path, paths: set[str]) -> None:
     (also one a file takes the place of), it goes with it."""
     if not folder.is_dir():
         return
-    # The folders that stay: the one of the plugins and those of its files
-    staying = {""}
-    for path in paths:
-        parts = path.split("/")
-        staying.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
+    staying = _staying_folders(paths)
     for found in sorted(folder.rglob("*"), reverse=True):
         relative = found.relative_to(folder)
         if _PYTHON_CACHE in relative.parts:
@@ -200,22 +206,72 @@ def _remove_cache(root: Path) -> None:
     repository.remove_leftovers(root, _STAGING + "*")
 
 
+def _noted_files(root: Path) -> dict[str, str] | None:
+    """The files of the cached plugins folder and their SHAs, as the list
+    that was written after the last download notes them. None when there is
+    none that can be read."""
+    try:
+        files = json.loads((root / "plugins.json").read_text(encoding="utf-8"))["files"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(files, dict) or not all(isinstance(path, str) and isinstance(sha, str)
+                                               for path, sha in files.items()):
+        return None
+    return files
+
+
+def _holds(folder: Path, files: dict[str, str], noted: bool) -> bool:
+    """Whether the folder holds the files ``files`` (path: SHA) with this
+    content. ``noted``: the SHAs are those of the list on this computer; one
+    that cannot be checked (cut short) notes nothing."""
+    try:
+        for path, sha in files.items():
+            target = _inside(folder, _checked_path(path))
+            if (not _is_cached_file(folder, path) or (noted and not repository.is_sha(sha))
+                    or not repository.matches_sha(target, sha)):
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _has_others(folder: Path, paths: set[str]) -> bool:
+    """Whether a file lies in the folder that ``_remove_others`` would remove."""
+    staying = _staying_folders(paths)
+    try:
+        for found in folder.rglob("*"):
+            relative = found.relative_to(folder)
+            if found.is_dir() and not found.is_symlink():
+                continue
+            if _PYTHON_CACHE in relative.parts:
+                if "/".join(relative.parts[:relative.parts.index(_PYTHON_CACHE)]) not in staying:
+                    return True
+            elif relative.as_posix() not in paths:
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _is_up_to_date(root: Path, files: dict[str, str], noted: bool) -> bool:
+    """Whether the cached plugins folder is whole and holds exactly
+    ``files``: nothing is to be changed. Changes nothing itself, so it needs
+    no lock."""
+    folder = root / PLUGINS_FOLDER
+    return (_noted_files(root) == files and folder.is_dir() and _holds(folder, files, noted)
+            and not _has_others(folder, set(files)))
+
+
 def _cached(root: Path) -> Path | None:
     """The cached plugins folder, when it is whole: all its files have the
     content that was downloaded. Files that were not downloaded are removed."""
-    folder, manifest = root / PLUGINS_FOLDER, root / "plugins.json"
+    folder = root / PLUGINS_FOLDER
+    files = _noted_files(root)
+    if files is None or not _holds(folder, files, noted=True):
+        return None
     try:
-        files = json.loads(manifest.read_text(encoding="utf-8"))["files"]
-        if not isinstance(files, dict):
-            return None
-        for path, sha in files.items():
-            target = _inside(folder, _checked_path(path))
-            # (a SHA that cannot be checked, e.g. cut short, notes nothing)
-            if (not _is_cached_file(folder, path) or not repository.is_sha(str(sha))
-                    or not repository.matches_sha(target, str(sha))):
-                return None
         _remove_others(folder, set(files))
-    except (OSError, ValueError, KeyError, TypeError):
+    except OSError:
         return None
     return folder
 
@@ -284,8 +340,9 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
     whole one.
 
     One run at a time changes the cached folder (see
-    ``modules.repository.cache_lock``): a run that waited for another finds
-    the files up to date and downloads nothing."""
+    ``modules.repository.cache_lock``). The lock is only taken when there is
+    something to change: a folder that is up to date is used as it is, and
+    a run that waited for another finds it up to date and downloads nothing."""
     token = token or os.environ.get(repository.TOKEN_ENV) or None
     name = repository.repository_of(spec)
     if name is None:
@@ -299,7 +356,13 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
         files = repository.remote_folder(owner, repo, PLUGINS_FOLDER, token)
         files = _checked_files(files)
         _tell_unclaimed(files)
+        listed = {file.path: file.sha for file in files}
+        if _is_up_to_date(root, listed, noted=False):
+            return root / PLUGINS_FOLDER
         with repository.cache_lock(lock, "plugins"):
+            # (another run may have brought it up to date while this one waited)
+            if _is_up_to_date(root, listed, noted=False):
+                return root / PLUGINS_FOLDER
             return _mirror(owner, repo, token, root, files)
     except UnusableFolder as e:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the plugins folder of {name} is not used: {e}")
@@ -307,13 +370,19 @@ def sync_plugins(spec: str, token: str | None = None, cache: Path | None = None)
     except Exception as e:  # noqa: BLE001 - fall back to the cache, never abort the conversion
         gone = (isinstance(e, urllib.error.HTTPError) and e.code == 404
                 and repository.repository_reachable(owner, repo, token))
-        if not gone and not root.is_dir():
-            folder = None  # (nothing cached: nothing to lock, and no folder is made for it)
-        else:
-            with repository.cache_lock(lock, "plugins"):
-                if gone:
+        folder = None
+        if gone:
+            if (root / PLUGINS_FOLDER).exists() or (root / "plugins.json").exists():
+                with repository.cache_lock(lock, "plugins"):
                     _remove_cache(root)
-                folder = None if gone else _cached(root)
+        else:
+            # The lock is only taken when files that were not downloaded are to be removed
+            noted = _noted_files(root)
+            if noted is not None and _is_up_to_date(root, noted, noted=True):
+                folder = root / PLUGINS_FOLDER
+            elif noted is not None:
+                with repository.cache_lock(lock, "plugins"):
+                    folder = _cached(root)
         if gone:
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the repository {name} has no folder "
                   f"{PLUGINS_FOLDER}: no plugins from it")
