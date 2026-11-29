@@ -93,6 +93,24 @@ class TestParseSpec:
     def test_valid(self, spec, expected):
         assert ms.parse_repo_spec(spec) == expected
 
+    @pytest.mark.parametrize("spec, expected", [
+        # the address as the browser shows it writes a space as %20
+        ("https://github.com/owner/repo/blob/main/models/my%20model.pt", ("owner", "repo", "models/my model.pt")),
+        ("https://github.com/owner/repo/blob/main/models/100%25.pt", ("owner", "repo", "models/100%.pt")),
+        # a plain reference is taken letter by letter
+        ("owner/repo/models/my%20model.pt", ("owner", "repo", "models/my%20model.pt")),
+    ])
+    def test_percent_signs(self, spec, expected):
+        assert ms.parse_repo_spec(spec) == expected
+
+    @pytest.mark.parametrize("spec", ["https://github.com/owner/repo/blob/main/models/%2e%2e/x.pt",
+                                      "https://github.com/owner/repo/blob/main/a%2F..%2Fx.pt",
+                                      "https://github.com/owner/repo/blob/main/a%2F%2Fx.pt",
+                                      "https://github.com/owner/repo/blob/main/a%00.pt"])
+    def test_invalid_after_decoding(self, spec):
+        with pytest.raises(ValueError):
+            ms.parse_repo_spec(spec)
+
     @pytest.mark.parametrize("spec", ["", "noslash", "a b/c", "owner/repo/../x.pt",
                                       "owner/repo/models/..", "owner/repo/a//b.pt",
                                       # the help texts say raw download links are not accepted
@@ -164,6 +182,84 @@ class TestFetch:
         path = Path(ms.fetch_model("owner/repo", cache=cache))
         assert path.read_bytes() == github.content
         assert path.with_name(path.name + ".sha").read_text(encoding="utf-8") == blob_sha(github.content)
+
+    def test_a_file_named_in_a_browser_address_is_asked_for_once_encoded(self, github, tmp_path):
+        path = ms.fetch_model("https://github.com/owner/repo/blob/main/models/my%20model.pt", cache=tmp_path)
+        assert Path(path).name == "my model.pt"
+        assert all(r.full_url.endswith("/contents/models/my%20model.pt") for r in github.requests)
+
+    def test_a_sha_note_that_cannot_be_read_is_a_miss(self, github, tmp_path, capsys):
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        sha_file = path.with_name(path.name + ".sha")
+        sha_file.write_bytes(b"\xff\xfe\xff not text")
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert github.downloads() == 2
+        assert "incomplete or damaged" in capsys.readouterr().out
+        assert sha_file.read_text(encoding="utf-8") == blob_sha(b"MODEL-1")
+        # offline, a copy whose note cannot be read is not used, and nothing is raised
+        sha_file.write_bytes(b"\xff\xfe\xff not text")
+        github.fail = urllib.error.URLError("no network")
+        assert ms.fetch_model("owner/repo", cache=tmp_path) is None
+
+    def test_a_cached_copy_that_cannot_be_read_is_a_miss(self, github, tmp_path, monkeypatch):
+        from modules import repository
+
+        path = ms.fetch_model("owner/repo", cache=tmp_path)
+
+        def unreadable(file, sha, name=None):
+            if file == Path(path):
+                raise PermissionError("the cached copy cannot be read")
+            return True
+
+        monkeypatch.setattr(repository, "matches_sha", unreadable)
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == path
+        assert github.downloads() == 2
+        github.fail = urllib.error.URLError("no network")
+        assert ms.fetch_model("owner/repo", cache=tmp_path) is None
+
+    def test_an_update_broken_off_after_the_copy_was_replaced(self, github, tmp_path, monkeypatch):
+        from modules import repository
+
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        github.content = b"MODEL-2"
+        real_replace = repository.os.replace
+
+        def stops_before_the_sha_is_noted(src, dst):
+            if str(dst).endswith(".sha"):
+                raise OSError("broken off")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(repository.os, "replace", stops_before_the_sha_is_noted)
+        ms.fetch_model("owner/repo", cache=tmp_path)
+        assert path.read_bytes() == b"MODEL-2"
+        assert path.with_name(path.name + ".sha").read_text(encoding="utf-8") == blob_sha(b"MODEL-1")
+        monkeypatch.setattr(repository.os, "replace", real_replace)
+        # the next run without network access uses the new copy: it was complete and checked
+        github.fail = urllib.error.URLError("no network")
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert path.read_bytes() == b"MODEL-2"
+        assert path.with_name(path.name + ".sha").read_text(encoding="utf-8") == blob_sha(b"MODEL-2")
+        # and with network access nothing is downloaded again
+        github.fail = None
+        downloads = github.downloads()
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert github.downloads() == downloads
+
+    def test_an_update_broken_off_before_the_copy_was_replaced(self, github, tmp_path, capsys):
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        # as a run that was ended while it downloaded leaves it: the new SHA noted, the copy the old one
+        path.with_name(path.name + ".sha.new").write_text(blob_sha(b"MODEL-2"), encoding="utf-8")
+        github.fail = urllib.error.URLError("no network")
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert path.read_bytes() == b"MODEL-1"
+        assert "damaged" not in capsys.readouterr().out
+
+    def test_a_failed_update_leaves_the_copy_and_no_staged_sha(self, github, tmp_path):
+        path = Path(ms.fetch_model("owner/repo", cache=tmp_path))
+        github.content, github.served = b"MODEL-2", b"MOD"
+        assert ms.fetch_model("owner/repo", cache=tmp_path) == str(path)
+        assert path.read_bytes() == b"MODEL-1"
+        assert sorted(p.name for p in path.parent.iterdir()) == ["segmentation.pt", "segmentation.pt.sha"]
 
     def test_offline_uses_cache(self, github, tmp_path, capsys):
         path = ms.fetch_model("owner/repo", cache=tmp_path)

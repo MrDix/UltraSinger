@@ -209,6 +209,41 @@ class TestFetchPitchContextModel:
         pcs.fetch_pitch_context_model("owner/repo", cache=tmp_path / "cache")
         assert repo.requests[0].get_header("Authorization") == "Bearer env-token"
 
+    def test_a_file_fetched_as_a_segmentation_model_is_not_handed_out(self, repo, tmp_path, monkeypatch, capsys):
+        from modules.Segmentation import model_source
+
+        # one file of the repository named for both models; it is a segmentation model
+        monkeypatch.setattr(model_source, "_check_loads", lambda file: None)
+        repo.files = {"models/model.bin": b"a segmentation model"}
+        cache = tmp_path / "cache"
+        segmentation = model_source.fetch_model("owner/repo/models/model.bin", cache=cache)
+        assert Path(segmentation).read_bytes() == b"a segmentation model"
+        assert pcs.fetch_pitch_context_model("owner/repo/models/model.bin", cache=cache) is None
+        assert "not a pitch context model" in capsys.readouterr().out
+        # the copy of the segmentation model is still the one of its kind
+        downloads = repo.downloads()
+        assert model_source.fetch_model("owner/repo/models/model.bin", cache=cache) == segmentation
+        assert repo.downloads() == downloads
+
+    def test_the_same_kind_shares_its_copy(self, repo, tmp_path):
+        repo.files = {"pitch_context.npz": pitch_model_bytes(tmp_path)}
+        cache = tmp_path / "cache"
+        first = pcs.fetch_pitch_context_model("owner/repo", cache=cache)
+        assert pcs.fetch_pitch_context_model("owner/repo/pitch_context.npz", cache=cache) == first
+        assert repo.downloads() == 1
+        assert repository.cache_path(cache, "owner", "repo", "pitch_context.npz", pcs.CACHE_KIND) == Path(first)
+        assert repository.cache_path(cache, "owner", "repo", "pitch_context.npz") != Path(first)
+
+    def test_a_cache_that_cannot_be_read_is_a_miss(self, repo, tmp_path, capsys):
+        content = pitch_model_bytes(tmp_path)
+        repo.files = {"pitch_context.npz": content}
+        cache = tmp_path / "cache"
+        path = Path(pcs.fetch_pitch_context_model("owner/repo", cache=cache))
+        path.with_name(path.name + ".sha").write_bytes(b"\xff\xfe\xff not text")
+        assert pcs.fetch_pitch_context_model("owner/repo", cache=cache) == str(path)
+        assert repo.downloads() == 2
+        assert "incomplete or damaged" in capsys.readouterr().out
+
     def test_the_models_share_the_cache_without_meeting(self, repo, tmp_path):
         from modules.Segmentation import model_source
 
@@ -539,6 +574,19 @@ class TestSyncPlugins:
         assert rp.repository_plugins_folder(None) is None
         assert rp.repository_plugins_folder("not a repository") is None
 
+    def test_a_sync_that_fails_is_told_and_not_tried_again(self, repo, tmp_path, monkeypatch, capsys):
+        calls = []
+
+        def fails(spec, token=None, cache=None):
+            calls.append(spec)
+            raise PermissionError("the cache folder cannot be written")
+
+        monkeypatch.setattr(rp, "sync_plugins", fails)
+        assert rp.repository_plugins_folder("owner/repo") is None
+        assert "the plugins of owner/repo are not used (PermissionError" in capsys.readouterr().out
+        assert rp.repository_plugins_folder("owner/repo") is None
+        assert calls == ["owner/repo"]
+
     def test_cache_dir_is_per_user(self):
         assert rp.plugins_cache_dir().name == "plugins"
         assert rp.plugins_cache_dir().parent == repository.cache_root()
@@ -594,6 +642,17 @@ class TestLyricsSourcesOfTheRepository:
         sources = lyrics_sources.load_lyrics_sources(local, plugins)
         # (a local file that is switched off switches the one of the repository off with it)
         assert _texts(sources) == {"on": "on"}
+
+    def test_the_prefix_switches_a_local_file_of_the_same_name_off(self, tmp_path):
+        # (the same source under two file names in the local folder: the one with _ decides)
+        local, plugins = self._folders(
+            tmp_path, {"name.py": source("local"), "_name.lyrics.py": source("local, off"),
+                       "_other.py": source("local, off"), "other.lyrics.py": source("local"),
+                       "kept.py": source("kept")},
+            {"name.lyrics.py": source("repository"), "other.lyrics.py": source("repository")})
+        assert _texts(lyrics_sources.load_lyrics_sources(local, plugins)) == {"kept": "kept"}
+        assert _texts(lyrics_sources.load_lyrics_sources(local)) == {"kept": "kept"}
+        assert [p.name for p in lyrics_sources.source_files(local, plugins)] == ["kept.py"]
 
     def test_the_local_folder_as_before(self, tmp_path):
         local, _ = self._folders(tmp_path, {"plain.py": source("plain"), "named.lyrics.py": source("named"),

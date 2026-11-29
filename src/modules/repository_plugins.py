@@ -293,10 +293,17 @@ _synced: dict[str, Path | None] = {}
 
 def repository_plugins_folder(spec: str | None, token: str | None = None) -> Path | None:
     """The plugins folder of a repository, brought up to date once in a run
-    (see ``sync_plugins``). None without a repository."""
+    (see ``sync_plugins``). None without a repository, and when the folder
+    could not be brought up to date (e.g. a cache folder that cannot be
+    written): that is told, and not tried again in this run."""
     name = repository.repository_of(spec)
     if name is None:
         return None
     if name not in _synced:
-        _synced[name] = sync_plugins(name, token)
+        try:
+            _synced[name] = sync_plugins(name, token)
+        except Exception as e:  # noqa: BLE001 - plugins are an extra, never a reason to stop
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the plugins of {name} are not used "
+                  f"({e!r})")
+            _synced[name] = None
     return _synced[name]

@@ -1332,7 +1332,12 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
     if repo_spec:
         from modules.Pitcher.pitch_context_source import fetch_pitch_context_model
 
-        model_path = fetch_pitch_context_model(repo_spec, settings.segmentation_model_token)
+        try:
+            model_path = fetch_pitch_context_model(repo_spec, settings.segmentation_model_token)
+        except Exception as e:  # noqa: BLE001 - the step is an improvement, never a requirement
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the pitch context model could not be "
+                  f"fetched ({e!r})")
+            model_path = None
         if not model_path:
             reason = f"no model could be had from the {_pitch_context_model_name()}"
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} pitch context not applied: {reason} "
@@ -2264,7 +2269,12 @@ def _lookup_lyrics(process_data: ProcessData):
 
     plugins = {}
     if settings.lyrics_lookup and getattr(process_data, "own_lyrics", None) is None:
-        plugins_dir = _repository_plugins_dir()
+        try:
+            plugins_dir = _repository_plugins_dir()
+        except Exception as e:  # noqa: BLE001 - the lyrics are looked up without the plugins then
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the plugins of the repository are not "
+                  f"used ({e!r})")
+            plugins_dir = None
         if plugins_dir is not None:
             plugins["repository_plugins_dir"] = plugins_dir
     return find_song_lyrics(

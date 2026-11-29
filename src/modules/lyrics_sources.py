@@ -252,8 +252,9 @@ def source_files(folder: str | os.PathLike | None,
     Of the local ``folder``: its ``*.py`` files. Of the plugins folder of a
     repository: its ``*.lyrics.py`` files. A file whose name starts with
     ``_`` is switched off. A local file is used in the place of one of the
-    repository with the same name, also a local one that is switched off
-    (``_name.py`` switches ``name`` off in both places).
+    repository with the same name, also a local one that is switched off:
+    ``_name.py`` switches the source ``name`` off wherever it lies and
+    however its file is named (``name.py``, ``name.lyrics.py``).
     """
     local: dict[str, Path] = {}
     off = set()
@@ -264,7 +265,7 @@ def source_files(folder: str | os.PathLike | None,
                 off.add(name.lstrip("_"))
             else:
                 local.setdefault(name, path)
-    files = [(name, 0, path) for name, path in local.items()]
+    files = [(name, 0, path) for name, path in local.items() if name not in off]
     for path in plugin_files(repository_folder, LYRICS_SOURCE_EXTENSION):
         name = plugin_name(path.name)
         if _switched_off(name):

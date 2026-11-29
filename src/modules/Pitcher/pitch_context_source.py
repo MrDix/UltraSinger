@@ -15,6 +15,7 @@ from pathlib import Path
 from modules import repository
 
 DEFAULT_MODEL_FILE = "pitch_context.npz"
+CACHE_KIND = "pitch-context"
 
 
 def repo_spec(pitch_context_model_repo: str | None, segmentation_model_repo: str | None) -> str | None:
@@ -47,6 +48,8 @@ def _check_loads(file: Path) -> None:
 
 def fetch_pitch_context_model(spec: str, token: str | None = None, cache: Path | None = None) -> str | None:
     """Local path of the (cached) model from repository ``spec``, or ``None``
-    (see ``modules.repository.fetch_file``)."""
+    (see ``modules.repository.fetch_file``). The cached copy is one of its
+    own, also for a file that was fetched as a segmentation model before."""
     return repository.fetch_file(spec, DEFAULT_MODEL_FILE, "pitch context model",
-                                 check=lambda file: _check_loads(file), token=token, cache=cache)
+                                 check=lambda file: _check_loads(file), token=token, cache=cache,
+                                 kind=CACHE_KIND)

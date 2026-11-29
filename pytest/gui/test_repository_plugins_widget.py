@@ -220,6 +220,18 @@ class TestConversionTakesTheModelOfTheRepository(unittest.TestCase):
         self.assertEqual(result.reason, "no model could be had from the repository owner/repo/pitch_context.npz")
         self.assertIn(f"pitch context not applied: {result.reason}", out)
 
+    def test_a_fetch_that_raises_and_the_conversion_goes_on(self):
+        out = io.StringIO()
+        with _settings(segmentation_model_repo="owner/repo"), contextlib.redirect_stdout(out), \
+                patch("modules.Pitcher.pitch_context_source.fetch_pitch_context_model",
+                      side_effect=PermissionError("the cache cannot be read")), \
+                patch("modules.Pitcher.pitch_context.correct_note_pitches") as correct:
+            result = us._note_pitches_from_context(SimpleNamespace(midi_segments=[]), "lead.wav", True)
+        correct.assert_not_called()
+        self.assertFalse(result.applied)
+        self.assertEqual(result.reason, "no model could be had from the repository owner/repo/pitch_context.npz")
+        self.assertIn("the pitch context model could not be fetched (PermissionError", out.getvalue())
+
     def test_nothing_is_fetched_for_notes_the_step_is_not_for(self):
         out = io.StringIO()
         with _settings(segmentation_model_repo="owner/repo"), contextlib.redirect_stdout(out), \
@@ -299,6 +311,19 @@ class TestConversionLoadsThePluginsOfTheRepository(unittest.TestCase):
         own = SimpleNamespace(**{**vars(self.DATA), "own_lyrics": object()})
         _, plugins = self._lookup(data=own, segmentation_model_repo="owner/repo", repository_plugins=True)
         plugins.assert_not_called()
+
+    def test_a_sync_that_raises_and_the_lookup_goes_on(self):
+        out = io.StringIO()
+        with _settings(segmentation_model_repo="owner/repo", repository_plugins=True), \
+                patch("modules.lyrics_sources.find_song_lyrics", return_value="lyrics") as find, \
+                patch.object(us, "audio_length", return_value=200.0), contextlib.redirect_stdout(out), \
+                patch("modules.repository_plugins.repository_plugins_folder",
+                      side_effect=PermissionError("the cache folder cannot be written")):
+            self.assertEqual(us._lookup_lyrics(self.DATA), "lyrics")
+        find.assert_called_once()
+        self.assertNotIn("repository_plugins_dir", find.call_args.kwargs)
+        self.assertEqual(find.call_args.kwargs["sources_dir"], "D:/sources")
+        self.assertIn("the plugins of the repository are not used (PermissionError", out.getvalue())
 
     def test_no_plugins_folder_and_the_lookup_goes_on(self):
         with _settings(segmentation_model_repo="owner/repo", repository_plugins=True), \

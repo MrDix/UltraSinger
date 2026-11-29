@@ -45,7 +45,9 @@ def parse_repo_spec(spec: str, default_file: str) -> tuple[str, str, str]:
     without a path, the path is ``default_file``.
 
     In a pasted browser URL the ``blob/<branch>/`` part (also ``tree``/``raw``)
-    is dropped; the file is always taken from the default branch.
+    is dropped; the file is always taken from the default branch. Its path is
+    written as the browser writes it (``my%20model.pt``) and is decoded; the
+    path of a plain ``owner/repo/path`` is taken letter by letter.
     """
     spec = (spec or "").strip()
     m = _SPEC_RE.match(spec)
@@ -53,9 +55,9 @@ def parse_repo_spec(spec: str, default_file: str) -> tuple[str, str, str]:
         raise ValueError(f"not a repository reference: {spec!r} (expected owner/repo[/path])")
     owner, repo, path = m.group(1), m.group(2), (m.group(3) or "").strip("/")
     if re.match(r"https?://", spec):
-        path = re.sub(r"^(?:blob|tree|raw)/[^/]+(?:/|$)", "", path)
+        path = urllib.parse.unquote(re.sub(r"^(?:blob|tree|raw)/[^/]+(?:/|$)", "", path)).strip("/")
     path = path or default_file
-    if any(part in ("", ".", "..") for part in path.split("/")):
+    if "\0" in path or any(part in ("", ".", "..") for part in path.split("/")):
         raise ValueError(f"not a file path in the repository: {path!r}")
     return owner, repo, path
 
@@ -77,11 +79,14 @@ def cache_root() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ultrasinger"
 
 
-def cache_path(cache: Path, owner: str, repo: str, path: str) -> Path:
+def cache_path(cache: Path, owner: str, repo: str, path: str, kind: str = "") -> Path:
     """Cache location of a repository file: a folder per repository path (named
     by a hash of it), so that distinct paths never share a cache entry. The
-    file keeps its name."""
-    key = hashlib.sha256(f"{owner}/{repo}/{path}".encode("utf-8")).hexdigest()[:16]
+    file keeps its name. Files of another ``kind`` (see ``fetch_file``) have
+    entries of their own: a file that was checked as one kind of file is not
+    handed out as another."""
+    key = hashlib.sha256(f"{kind}:{owner}/{repo}/{path}".encode("utf-8") if kind
+                         else f"{owner}/{repo}/{path}".encode("utf-8")).hexdigest()[:16]
     return cache / f"{owner}__{repo}" / key / PurePosixPath(path).name
 
 
@@ -230,15 +235,63 @@ def describe_error(e: Exception) -> str:
     return str(e) or type(e).__name__
 
 
+def _remove(file: Path) -> None:
+    try:
+        file.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _cached_sha(target: Path, sha_file: Path, staged: Path, what: str) -> str | None:
+    """The SHA of the cached copy ``target``, None when there is no copy that
+    can be used: none at all, one that does not have the SHA noted next to
+    it (cut short, damaged), or one that cannot be read.
+
+    The SHA is noted in ``sha_file``. An update notes the new SHA in
+    ``staged`` before it replaces the copy, and moves it to ``sha_file``
+    after (see ``fetch_file``): a copy that has the staged SHA is the one of
+    an update that was broken off between the two, and is used.
+    """
+    told = False
+    try:
+        if not target.is_file():
+            return None
+        for noted in (sha_file, staged):
+            if not noted.is_file():
+                continue
+            told = True
+            sha = noted.read_text(encoding="utf-8").strip()
+            if sha and matches_sha(target, sha):
+                if noted is staged:
+                    try:
+                        os.replace(staged, sha_file)
+                    except OSError:
+                        pass  # it is found there again the next time
+                return sha
+    except (OSError, ValueError):  # (a note that is no text is a ValueError)
+        told = True
+    if told:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the cached {what} is incomplete "
+              f"or damaged - downloading it again")
+    return None
+
+
 def fetch_file(spec: str, default_file: str, what: str, check: Callable[[Path], None] | None = None,
-               token: str | None = None, cache: Path | None = None) -> str | None:
+               token: str | None = None, cache: Path | None = None, kind: str = "") -> str | None:
     """Local path of the (cached) file from repository ``spec``, or ``None``.
 
     ``what`` names the file in the messages ("segmentation model"). Downloads
     the file when it is not cached yet, its SHA changed or the cached copy
-    does not match its SHA (cut short, damaged). The SHA is noted next to the
-    copy only once the downloaded file was complete and passed ``check``. On
-    any network or access error the cached copy is used if there is one.
+    does not match its SHA (cut short, damaged) or cannot be read. A
+    download only replaces the copy once it was complete and passed
+    ``check``; the copy and the SHA noted next to it change together (see
+    ``_cached_sha``), so an update that was broken off leaves a copy that
+    can be used. On any network or access error the cached copy is used if
+    there is one. Never raises.
+
+    ``kind`` keeps the cached files of one kind apart from those of another
+    (each kind has a ``check`` of its own); without it, the entries are the
+    ones of the segmentation model.
     """
     token = token or os.environ.get(TOKEN_ENV) or None
     try:
@@ -246,19 +299,24 @@ def fetch_file(spec: str, default_file: str, what: str, check: Callable[[Path], 
     except ValueError as e:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} {e}")
         return None
-    target = cache_path(cache or cache_root() / "models", owner, repo, path)
+    target = cache_path(cache or cache_root() / "models", owner, repo, path, kind)
     sha_file = target.with_name(target.name + ".sha")
-    cached_sha = sha_file.read_text(encoding="utf-8").strip() if sha_file.exists() and target.exists() else None
-    if cached_sha is not None and not matches_sha(target, cached_sha):
-        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the cached {what} is incomplete "
-              f"or damaged - downloading it again")
-        cached_sha = None
+    staged = target.with_name(target.name + ".sha.new")
+    cached_sha = _cached_sha(target, sha_file, staged, what)
     try:
         sha, size = remote_file(owner, repo, path, token)
         if sha != cached_sha:
             print(f"{ULTRASINGER_HEAD} Downloading {what} {blue_highlighted(f'{owner}/{repo}/{path}')}")
-            download(contents_url(owner, repo, path), token, target, sha, size, check=check)
-            sha_file.write_text(sha, encoding="utf-8")
+            # The new SHA is noted first, the copy replaced then: whichever of the
+            # two the copy has after a broken-off update, it is one that was checked
+            target.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_text(sha, encoding="utf-8")
+            try:
+                download(contents_url(owner, repo, path), token, target, sha, size, check=check)
+            except BaseException:
+                _remove(staged)
+                raise
+            os.replace(staged, sha_file)
         return str(target)
     except Exception as e:  # noqa: BLE001 - fall back to the cache, never abort the conversion
         if cached_sha is not None:
