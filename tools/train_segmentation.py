@@ -173,11 +173,15 @@ def cmd_extract(args) -> int:
         if generated:
             print(f"skipped {len(generated)} charts that UltraSinger made: a model learns only from "
                   f"hand-made charts", flush=True)
+    # what train can find after this run: the songs within --limit, and listed songs beyond
+    # it that an earlier run extracted
+    available = len(songs) if not args.limit else (
+        len(songs[:args.limit]) + sum(1 for s in songs[args.limit:] if (data / f"{s['id']}.npz").exists()))
     if args.limit:
         songs = songs[:args.limit]
-    if len(songs) < MIN_TRAINING_SONGS:
+    if available < MIN_TRAINING_SONGS:
         # (the pitch context model needs fewer: tools/train_pitch_context.py)
-        print(f"warning: only {len(songs)} songs to extract; training a segmentation model needs at "
+        print(f"warning: only {available} songs for training; training a segmentation model needs at "
               f"least {MIN_TRAINING_SONGS} usable songs (see docs/segmentation-model.md)", flush=True)
 
     from audio_separator.separator import Separator

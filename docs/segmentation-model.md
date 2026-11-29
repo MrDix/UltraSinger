@@ -132,7 +132,7 @@ work folder extracted before (it finds the charts through the work folder's
 `songs.json`). A chart edited by hand after a conversion still names UltraSinger
 and is skipped as well. A chart re-pitched without a score leaves no mark, and
 charts from other tools are not recognised, so keep them out of the library you
-train on. `extract` warns when fewer than 100 songs are left to extract. `train` stops with a message when fewer than
+train on. `extract` warns when fewer than 100 songs are left for training. `train` stops with a message when fewer than
 100 usable songs are left (`--min-songs`); in the GUI the training window shows
 that message.
 

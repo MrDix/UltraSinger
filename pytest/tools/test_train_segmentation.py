@@ -330,7 +330,7 @@ class TestExtractSongList:
         assert [Path(s["folder"]).name for s in songs] == ["Artist - A", "Artist - C"]
         out = capsys.readouterr().out
         assert "skipped 1 charts that UltraSinger made" in out
-        assert "warning: only 2 songs to extract; training a segmentation model needs at least 100" in out
+        assert "warning: only 2 songs for training; training a segmentation model needs at least 100" in out
 
     def test_extract_drops_charts_ultrasinger_made_when_resuming(self, tmp_path, monkeypatch, capsys):
         lib = tmp_path / "lib"
@@ -378,8 +378,12 @@ class TestExtractSongList:
         out = capsys.readouterr().out
         assert "2 charts of" in out and "their songs are kept" in out
         assert (work / "data" / "tr_00000.npz").exists()
-        # --limit counts: two songs would do here, the one it extracts does not
-        assert "warning: only 1 songs to extract" in out
+        # both songs are extracted already: --limit 1 leaves train two, which do here
+        assert "warning" not in out
+        (work / "data" / "tr_00001.npz").unlink()
+        with pytest.raises(_Stop):
+            ts.main(["extract", str(lib), str(work), "--limit", "1"])
+        assert "warning: only 1 songs for training" in capsys.readouterr().out
 
 
 class TestExtractProgressOutput:
