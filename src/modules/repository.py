@@ -473,6 +473,39 @@ def _is_held_by_another(lock_file: Path) -> bool:
         _close(fd)
 
 
+def hold_lock(lock_file: Path) -> int | None:
+    """Take the lock ``lock_file`` for as long as this run lives, without
+    waiting. Returns the open lock file (see ``drop_lock``), None when it
+    cannot be locked. The system gives the lock back when the run ends,
+    however it ends (see ``_os_lock``)."""
+    try:
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_file, os.O_RDWR | os.O_CREAT)
+    except OSError:
+        return None
+    try:
+        if _os_lock(fd):
+            return fd
+    except OSError:
+        pass
+    _close(fd)
+    return None
+
+
+def drop_lock(lock_file: Path, fd: int | None) -> None:
+    """Give a lock of ``hold_lock`` back and remove its file."""
+    if fd is not None:
+        _os_unlock(fd)
+        _close(fd)
+    _remove(lock_file)
+
+
+def lock_is_held(lock_file: Path) -> bool:
+    """Whether a run holds the lock ``lock_file`` right now (this one, through
+    another open file, or another one)."""
+    return _is_held_by_another(lock_file)
+
+
 @contextmanager
 def cache_lock(lock_file: Path, what: str):
     """Hold the lock ``lock_file`` while cached files are changed, so that
