@@ -218,8 +218,8 @@ class TrainingDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Train Models")
         self.setModal(False)
-        self.setMinimumSize(760, 560)
-        self.resize(900, 720)
+        self.setMinimumSize(760, 640)
+        self.resize(900, 840)  # (two cards of inputs above the log)
         self._config = config
         self._thread: QThread | None = None
         self._worker: TrainingWorker | None = None
