@@ -149,10 +149,22 @@ class TestTraining:
         work = self._workdir(tmp_path)
         out = tmp_path / "models" / "m.pt"
         assert ts.main(["train", str(work), "--out", str(out), "--epochs", "1", "--steps", "2",
-                        "--batch-size", "2", "--cpu", "--val-fraction", "0.3"]) == 0
+                        "--batch-size", "2", "--cpu", "--val-fraction", "0.3", "--min-songs", "4"]) == 0
         model, decode = load_model(out)
         assert set(decode) >= {"onset_thr", "act_thr", "min_note_frames", "min_gap_frames"}
         assert decode["onset_thr"] in ts.DECODE_GRID["onset_thr"]
+
+    def test_train_refuses_too_few_songs(self, tmp_path):
+        """A handful of charts teaches a model too little: it would make charts worse."""
+        work = self._workdir(tmp_path)
+        out = tmp_path / "models" / "m.pt"
+        with pytest.raises(SystemExit, match="only 5 usable songs .* at least 100: hand-made charts"):
+            ts.main(["train", str(work), "--out", str(out), "--cpu"])
+        with pytest.raises(SystemExit, match="only 5 usable songs .* at least 6"):
+            ts.main(["train", str(work), "--out", str(out), "--cpu", "--min-songs", "6"])
+        with pytest.raises(SystemExit, match="--min-songs must be at least 4"):
+            ts.main(["train", str(work), "--out", str(out), "--cpu", "--min-songs", "3"])
+        assert not out.exists()
 
 
 class TestExtractSongList:
@@ -276,6 +288,103 @@ class TestExtractSongList:
                                              encoding="utf-8")
         assert sorted(i[0] for i in ts.load_dataset(tmp_path, 0.5)) == ["tr_00000", "tr_00002"]
 
+    def test_train_leaves_out_charts_ultrasinger_made(self, tmp_path, capsys):
+        """A work folder extracted before such charts were skipped still holds their examples."""
+        data = tmp_path / "data"
+        data.mkdir()
+        charts = []
+        for i, creator in enumerate(["someone", "UltraSinger [GitHub]", None]):
+            ts.save_example(data / f"tr_{i:05d}.npz", _analysis(500), _notes(), offset_ms=0.0, ref_fit=0.9)
+            txt = tmp_path / f"song{i}.txt"
+            txt.write_text("\n".join(["#TITLE:T", "#ARTIST:A"] + ([f"#CREATOR:{creator}"] if creator else [])
+                                     + ["#BPM:300", ": 0 2 60 la", "E"]), encoding="utf-8")
+            charts.append({"id": f"tr_{i:05d}", "txt": str(txt)})
+        charts.append({"id": "tr_00003", "txt": str(tmp_path / "gone.txt")})  # chart no longer there
+        ts.save_example(data / "tr_00003.npz", _analysis(500), _notes(), offset_ms=0.0, ref_fit=0.9)
+        (tmp_path / "songs.json").write_text(json.dumps(charts), encoding="utf-8")
+        assert sorted(i[0] for i in ts.load_dataset(tmp_path, 0.5)) == ["tr_00000", "tr_00002", "tr_00003"]
+        out = capsys.readouterr().out
+        assert "skipped 1 songs whose chart UltraSinger made" in out
+        assert "1 charts of" in out and "their examples are used" in out
+
+    def test_extract_skips_charts_ultrasinger_made(self, tmp_path, monkeypatch, capsys):
+        lib = tmp_path / "lib"
+        for name, creator in (("A", "#CREATOR:someone"), ("B", "#CREATOR: ultrasinger [GitHub] (repitched)"),
+                              ("C", "")):
+            d = lib / f"Artist - {name}"
+            d.mkdir(parents=True)
+            (d / "song.mp3").write_bytes(b"x")
+            lines = ["#TITLE:T", "#ARTIST:A", "#MP3:song.mp3", "#BPM:300", "#GAP:0"] + ([creator] if creator else [])
+            lines += [f": {i * 4} 2 60 la" for i in range(150)]
+            (d / "song.txt").write_text("\n".join(lines + ["E"]), encoding="utf-8")
+
+        class _Stop(Exception):
+            pass
+
+        import audio_separator.separator as sepmod
+        monkeypatch.setattr(sepmod, "Separator", lambda *a, **k: (_ for _ in ()).throw(_Stop()))
+        work = tmp_path / "work"
+        with pytest.raises(_Stop):
+            ts.main(["extract", str(lib), str(work)])
+        songs = json.loads((work / "songs.json").read_text(encoding="utf-8"))
+        assert [Path(s["folder"]).name for s in songs] == ["Artist - A", "Artist - C"]
+        out = capsys.readouterr().out
+        assert "skipped 1 charts that UltraSinger made" in out
+        assert "warning: only 2 songs for training; training a segmentation model needs at least 100" in out
+
+    def test_extract_drops_charts_ultrasinger_made_when_resuming(self, tmp_path, monkeypatch, capsys):
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        work = tmp_path / "work"
+        (work / "data").mkdir(parents=True)
+        songs = []
+        for i, creator in enumerate(["someone", "UltraSinger [GitHub]"]):
+            txt = tmp_path / f"song{i}.txt"
+            txt.write_text(f"#TITLE:T\n#CREATOR:{creator}\n#BPM:300\n: 0 2 60 la\nE", encoding="utf-8")
+            songs.append({"id": f"tr_{i:05d}", "folder": str(tmp_path / f"F{i}"), "txt": str(txt), "media": ""})
+            (work / "data" / f"tr_{i:05d}.npz").write_bytes(b"x")
+        (work / "songs.json").write_text(json.dumps(songs), encoding="utf-8")
+
+        class _Stop(Exception):
+            pass
+
+        import audio_separator.separator as sepmod
+        monkeypatch.setattr(sepmod, "Separator", lambda *a, **k: (_ for _ in ()).throw(_Stop()))
+        with pytest.raises(_Stop):
+            ts.main(["extract", str(lib), str(work)])
+        assert [s["id"] for s in json.loads((work / "songs.json").read_text(encoding="utf-8"))] == ["tr_00000"]
+        assert (work / "data" / "tr_00000.npz").exists() and not (work / "data" / "tr_00001.npz").exists()
+        assert "removed 1 songs whose chart UltraSinger made" in capsys.readouterr().out
+
+    def test_extract_reports_charts_it_cannot_check_when_resuming(self, tmp_path, monkeypatch, capsys):
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        work = tmp_path / "work"
+        (work / "data").mkdir(parents=True)
+        songs = [{"id": f"tr_0000{i}", "folder": str(tmp_path / f"F{i}"), "txt": str(tmp_path / "gone.txt"),
+                  "media": ""} for i in range(2)]
+        for s in songs:
+            (work / "data" / f"{s['id']}.npz").write_bytes(b"x")
+        monkeypatch.setattr(ts, "MIN_TRAINING_SONGS", 2)
+        (work / "songs.json").write_text(json.dumps(songs), encoding="utf-8")
+
+        class _Stop(Exception):
+            pass
+
+        import audio_separator.separator as sepmod
+        monkeypatch.setattr(sepmod, "Separator", lambda *a, **k: (_ for _ in ()).throw(_Stop()))
+        with pytest.raises(_Stop):
+            ts.main(["extract", str(lib), str(work), "--limit", "1"])
+        out = capsys.readouterr().out
+        assert "2 charts of" in out and "their songs are kept" in out
+        assert (work / "data" / "tr_00000.npz").exists()
+        # both songs are extracted already: --limit 1 leaves train two, which do here
+        assert "warning" not in out
+        (work / "data" / "tr_00001.npz").unlink()
+        with pytest.raises(_Stop):
+            ts.main(["extract", str(lib), str(work), "--limit", "1"])
+        assert "warning: only 1 songs for training" in capsys.readouterr().out
+
 
 class TestExtractProgressOutput:
     def test_progress_lines_for_the_gui(self, tmp_path, monkeypatch, capsys):
@@ -315,3 +424,29 @@ class TestExtractProgressOutput:
         assert "2 songs, 1 already extracted" in out
         assert "[2/2] tr_00001: ok" in out
         assert "tr_00000: ok" not in out  # existing examples are skipped
+
+
+class TestGeneratedCharts:
+    def test_a_chart_ultrasinger_made_names_it_as_its_creator(self):
+        from chart_benchmark import is_generated_chart
+        assert is_generated_chart("#TITLE:T\n#CREATOR:UltraSinger [GitHub]\n: 0 2 60 la\nE")
+        assert is_generated_chart("\n#creator:  ultrasinger [GitHub] (repitched)\n#BPM:300\n")
+        assert not is_generated_chart("#TITLE:T\n#CREATOR:someone\n: 0 2 60 la\nE")
+        assert not is_generated_chart("#TITLE:T\n#CREATOR:UltraSingerFan\n")
+        # a re-pitched chart keeps the creator of the chart it read, with UltraSinger's score appended
+        assert is_generated_chart("#TITLE:T\n#CREATOR:someone | Game score (Medium): 81.2%\n#BPM:300\n")
+        assert is_generated_chart("#CREATOR:someone | Score: total: 7210, notes: 6500 line: 710, golden: 0\n")
+        assert not is_generated_chart("#CREATOR:someone | someone else\n")
+        assert not is_generated_chart("#TITLE:T\n#BPM:300\n: 0 2 60 la\nE")
+        # the headers end where the notes begin
+        assert not is_generated_chart("#TITLE:T\n: 0 2 60 la\n#CREATOR:UltraSinger [GitHub]\nE")
+
+    def test_a_chart_file_that_cannot_be_read_is_not_judged(self, tmp_path):
+        from chart_benchmark import chart_file_is_generated, generated_song_ids
+        chart = tmp_path / "song.txt"
+        chart.write_bytes("\ufeff#TITLE:T\r\n#CREATOR:UltraSinger [GitHub]\r\n".encode("utf-8"))
+        assert chart_file_is_generated(chart) is True
+        assert chart_file_is_generated(tmp_path / "missing.txt") is None
+        songs = [{"id": "tr_00000", "txt": str(chart)}, {"id": 1, "txt": str(tmp_path / "missing.txt")},
+                 {"id": "tr_00002"}]
+        assert generated_song_ids(songs) == ({"tr_00000"}, 2)

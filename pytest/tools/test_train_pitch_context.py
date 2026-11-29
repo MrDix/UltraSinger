@@ -186,7 +186,7 @@ class TestTraining:
     def test_trains_and_writes_a_model(self, trained, capsys):
         folder, out = trained
         assert tp.main(["--data", str(folder / "work"), "--out", str(out), "--trees", "20",
-                        "--val-fraction", "0.34", "--exclude", "tr_0102"]) == 0
+                        "--val-fraction", "0.34", "--exclude", "tr_0102", "--min-songs", "2"]) == 0
         printed = capsys.readouterr().out
         assert "1 of 10 examples left out (--exclude)" in printed
         assert "6 usable songs of 9 (left out: 1 whose chart fits the vocal worse than 60%, " \
@@ -217,7 +217,7 @@ class TestTraining:
         outs = [tmp_path / "a.npz", tmp_path / "b.npz"]
         for out in outs:
             tp.main(["--data", str(folder / "work" / "data"), "--out", str(out), "--trees", "3",
-                     "--val-fraction", "0", "--limit", "4"])
+                     "--val-fraction", "0", "--limit", "4", "--min-songs", "2"])
         first, second = (load_model(out) for out in outs)
         assert np.array_equal(first.value, second.value) and np.array_equal(first.threshold, second.threshold)
         assert "held_out" not in first.info and first.info["songs"] == 4
@@ -254,7 +254,7 @@ class TestTraining:
         work = tmp_path / "work"
         for i in range(4):
             _write(work / "data", f"tr_{i:04d}", _example(70 + i))
-        options = ["--trees", "3", "--val-fraction", "0"]
+        options = ["--trees", "3", "--val-fraction", "0", "--min-songs", "2"]
         for out in (work / "pitch_context.npz",            # the documented command
                     work / "data" / "pitch_context.npz"):  # the model among the examples
             for run in ("first", "second"):
@@ -264,6 +264,27 @@ class TestTraining:
         assert tp.main(["--data", str(work / "data"), "--out", str(work / "data" / "pitch_context.npz"),
                         *options]) == 0
         assert "4 usable songs of 4" in capsys.readouterr().out
+
+    def test_examples_of_charts_ultrasinger_made_are_left_out(self, tmp_path, capsys):
+        work = tmp_path / "work"
+        songs = []
+        for i in range(5):
+            _write(work / "data", f"tr_{i:04d}", _example(80 + i))
+            txt = tmp_path / f"song{i}.txt"
+            creator = "UltraSinger [GitHub]" if i in (1, 3) else "someone"
+            txt.write_text(f"#TITLE:T\n#CREATOR:{creator}\n#BPM:300\n: 0 2 60 la\nE", encoding="utf-8")
+            songs.append({"id": f"tr_{i:04d}", "folder": str(tmp_path / f"F{i}"), "txt": str(txt)})
+        (work / "songs.json").write_text(json.dumps(songs), encoding="utf-8")
+        options = ["--out", str(tmp_path / "m.npz"), "--trees", "3", "--val-fraction", "0", "--min-songs", "2"]
+        for data in (work, work / "data"):  # the work folder, or its data folder
+            assert tp.main(["--data", str(data), *options]) == 0
+            printed = capsys.readouterr().out
+            assert "2 examples left out whose chart UltraSinger made" in printed, data
+            assert "3 usable songs of 3" in printed, data
+        (work / "songs.json").unlink()
+        assert tp.main(["--data", str(work), *options]) == 0
+        printed = capsys.readouterr().out
+        assert "no songs.json beside the examples" in printed and "5 usable songs of 5" in printed
 
     def test_the_model_stays_outside_the_repository(self, trained):
         folder, _ = trained
@@ -278,7 +299,13 @@ class TestTraining:
             tp.main(["--data", str(tmp_path), "--out", str(tmp_path / "m.npz")])
         _write(tmp_path, "tr_0001", _example(50))
         with pytest.raises(SystemExit, match="only 1 usable songs"):
+            tp.main(["--data", str(tmp_path), "--out", str(tmp_path / "m.npz"), "--min-songs", "2"])
+        _write(tmp_path, "tr_0002", _example(51))
+        # a handful of charts teaches a model too little: it would make charts worse
+        with pytest.raises(SystemExit, match="only 2 usable songs .* at least 50: hand-made charts"):
             tp.main(["--data", str(tmp_path), "--out", str(tmp_path / "m.npz")])
+        with pytest.raises(SystemExit, match="--min-songs must be at least 2"):
+            tp.main(["--data", str(tmp_path), "--out", str(tmp_path / "m.npz"), "--min-songs", "1"])
         # (a model file with more trees than any real one is refused when it is read)
         for arguments in (["--trees", "0"], ["--trees", "2001"], ["--val-fraction", "1"]):
             with pytest.raises(SystemExit):
