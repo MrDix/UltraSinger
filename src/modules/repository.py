@@ -569,7 +569,10 @@ def remove_abandoned(root: Path, prefix: str) -> None:
     one whose lock is held, and not one of which that cannot be told (it has
     no lock file, or files cannot be locked here). Where files cannot be
     locked, such folders stay. (A young one may be in the making, before its
-    lock is taken.) For the run that holds the lock of the cache."""
+    lock is taken.) A lock file is only removed when its folder is gone: of a
+    folder that could not be removed it stays, and of one that is gone
+    already it is removed alone. For the run that holds the lock of the
+    cache."""
     try:
         found = list(root.glob(glob.escape(prefix) + ".*"))
     except OSError:
@@ -586,6 +589,8 @@ def remove_abandoned(root: Path, prefix: str) -> None:
                 continue
             if not is_lock:
                 shutil.rmtree(path, ignore_errors=True)
+                if path.exists():
+                    continue  # (its lock file stays with it: it is tried again by a later run)
             lock.unlink(missing_ok=True)
         except OSError:
             pass

@@ -18,6 +18,12 @@ gone from the repository goes from the cache. Without network access the
 cached copy is used, when its files still have the content that was
 downloaded.
 
+The cached folder is never changed in its place. An update writes all files
+into a new folder (a generation, see ``_publish``) and names it as the
+cached one in one step, with the list of its files, once it is whole: an
+update that fails or is broken off leaves the cached folder and its list as
+they were.
+
 A run does not load the plugins from the cached folder, which another run
 may change beside it, but from a copy of its own (see ``_own_copy``): the
 files of one list, each compared with its SHA. The copy is removed when the
@@ -33,8 +39,8 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import re
 import shutil
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,9 +72,10 @@ PLUGIN_KINDS: dict[str, PluginKind] = {
     )
 }
 
-# The folder a run downloads into before the cached folder is changed: each run has one
-# of its own name (plugins.staging.<run>), so two runs at once do not empty each other's
-_STAGING = "plugins.staging"
+# The cached folder of the plugins is a generation: plugins.gen.<run of the update that wrote
+# it>. The list of its files (plugins.json) names the generation that is the cached one
+_GENERATION = "plugins.gen"
+_MANIFEST = "plugins.json"
 # The folder of a run: its own copy of the plugins, which no other run changes
 # (plugins.run.<run>). It is removed when the run ends. While the run lives, it holds a lock
 # of the operating system on a file next to the folder (plugins.run.<run>.lock): a later run
@@ -93,8 +100,6 @@ def _remove_own_copies(copies: list[tuple[Path, int | None]] | None = None) -> N
 
 
 atexit.register(_remove_own_copies)
-# The folder Python writes next to the modules it loaded
-_PYTHON_CACHE = "__pycache__"
 # Files in the plugins folder that are no plugins and need no telling
 _SILENT_NAMES = ("readme", "license", "licence", "changelog", "notice")
 
@@ -194,68 +199,54 @@ def _is_cached_file(folder: Path, path: str) -> bool:
     return current.is_file() and not current.is_symlink()
 
 
-def _staying_folders(paths: set[str]) -> set[str]:
-    """The folders that stay with the files ``paths``: the one of the plugins
-    ("") and those of its files."""
-    staying = {""}
-    for path in paths:
-        parts = path.split("/")
-        staying.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
-    return staying
-
-
-def _remove_others(folder: Path, paths: set[str]) -> None:
-    """Remove what lies in the folder and is not one of the files ``paths``.
-    What Python wrote next to a plugin it loaded (``__pycache__``) stays in
-    the folder and in the subfolders that stay; in a subfolder that goes
-    (also one a file takes the place of), it goes with it."""
-    if not folder.is_dir():
-        return
-    staying = _staying_folders(paths)
-    for found in sorted(folder.rglob("*"), reverse=True):
-        relative = found.relative_to(folder)
-        if _PYTHON_CACHE in relative.parts:
-            holder = "/".join(relative.parts[:relative.parts.index(_PYTHON_CACHE)])
-            if holder in staying:
-                continue
-            if found.is_dir() and not found.is_symlink():
-                found.rmdir()  # (emptied before: what lies in it comes first)
-            else:
-                found.unlink()
-            continue
-        if found.is_dir() and not found.is_symlink():
-            if not any(found.iterdir()):
-                found.rmdir()
-        elif relative.as_posix() not in paths:
-            found.unlink()
+def _generations(root: Path) -> list[Path]:
+    try:
+        return [path for path in root.glob(_GENERATION + ".*") if path.is_dir()]
+    except OSError:
+        return []
 
 
 def _remove_leftovers(root: Path) -> None:
-    """Remove what runs that were ended at once left: their downloads in the
-    making and their own copies (see ``modules.repository.remove_abandoned``).
-    For the run that holds the lock of the cache."""
-    repository.remove_abandoned(root, _STAGING)
+    """Remove what earlier runs left, for the run that holds the lock of the
+    cache: the generations that are not the cached one (those of updates
+    that failed or were broken off, and those a later update took the place
+    of: under the lock no other run has one in the making), the lists of
+    files that were not put in place, and the own copies of runs that were
+    ended at once (see ``modules.repository.remove_abandoned``)."""
+    current = _current(root)
+    for generation in _generations(root):
+        if current is None or generation != current[0]:
+            shutil.rmtree(generation, ignore_errors=True)
+    try:
+        parts = list(root.glob(_MANIFEST + ".*.part"))
+    except OSError:
+        parts = []
+    for part in parts:
+        part.unlink(missing_ok=True)
     repository.remove_abandoned(root, _OWN_COPY)
 
 
 def _remove_cache(root: Path) -> None:
-    shutil.rmtree(root / PLUGINS_FOLDER, ignore_errors=True)
-    (root / "plugins.json").unlink(missing_ok=True)
+    """Remove the cached plugins of a repository that has none any more: the
+    list first (from then on there is no cached folder), its generation after."""
+    (root / _MANIFEST).unlink(missing_ok=True)
     _remove_leftovers(root)
 
 
-def _noted_files(root: Path) -> dict[str, str] | None:
-    """The files of the cached plugins folder and their SHAs, as the list
-    that was written after the last download notes them. None when there is
-    none that can be read."""
+def _current(root: Path) -> tuple[Path, dict[str, str]] | None:
+    """The cached plugins folder (a generation) and its files with their
+    SHAs, as the list that was put in place with it notes them. None when
+    there is none that can be read."""
     try:
-        files = json.loads((root / "plugins.json").read_text(encoding="utf-8"))["files"]
+        noted = json.loads((root / _MANIFEST).read_text(encoding="utf-8"))
+        generation, files = noted["generation"], noted["files"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if not isinstance(files, dict) or not all(isinstance(path, str) and isinstance(sha, str)
-                                               for path, sha in files.items()):
+    if (not isinstance(generation, str) or not re.fullmatch(re.escape(_GENERATION) + r"\.[0-9a-f-]+", generation)
+            or not isinstance(files, dict)
+            or not all(isinstance(path, str) and isinstance(sha, str) for path, sha in files.items())):
         return None
-    return files
+    return root / generation, files
 
 
 def _holds(folder: Path, files: dict[str, str], noted: bool) -> bool:
@@ -274,18 +265,12 @@ def _holds(folder: Path, files: dict[str, str], noted: bool) -> bool:
 
 
 def _has_others(folder: Path, paths: set[str]) -> bool:
-    """Whether a file lies in the folder that ``_remove_others`` would remove
-    (one that is not of the list of its files)."""
-    staying = _staying_folders(paths)
+    """Whether a file lies in the folder that is not one of the files ``paths``."""
     try:
         for found in folder.rglob("*"):
-            relative = found.relative_to(folder)
             if found.is_dir() and not found.is_symlink():
                 continue
-            if _PYTHON_CACHE in relative.parts:
-                if "/".join(relative.parts[:relative.parts.index(_PYTHON_CACHE)]) not in staying:
-                    return True
-            elif relative.as_posix() not in paths:
+            if found.relative_to(folder).as_posix() not in paths:
                 return True
     except OSError:
         return True
@@ -295,9 +280,9 @@ def _has_others(folder: Path, paths: set[str]) -> bool:
 def _is_up_to_date(root: Path, files: dict[str, str], noted: bool) -> bool:
     """Whether the cached plugins folder is whole and holds exactly
     ``files``: nothing is to be changed."""
-    folder = root / PLUGINS_FOLDER
-    return (_noted_files(root) == files and folder.is_dir() and _holds(folder, files, noted)
-            and not _has_others(folder, set(files)))
+    current = _current(root)
+    return (current is not None and current[1] == files and current[0].is_dir()
+            and _holds(current[0], files, noted) and not _has_others(current[0], set(files)))
 
 
 def _tell_unclaimed(files: list[RemoteFile]) -> None:
@@ -308,51 +293,80 @@ def _tell_unclaimed(files: list[RemoteFile]) -> None:
                   f"not used")
 
 
-def _mirror(owner: str, repo: str, token: str | None, root: Path, files: list[RemoteFile]) -> Path:
-    """Make the cached plugins folder hold exactly ``files``. Nothing of it is
-    changed before all files that are new or changed are downloaded, into a
-    folder that only this run uses. For the run that holds the lock of the
-    cache (see ``sync_plugins``)."""
-    folder, manifest = root / PLUGINS_FOLDER, root / "plugins.json"
-    staging = root / f"{_STAGING}.{repository.run_id()}"
+def _fill(folder: Path, files: dict[str, tuple[str, int | None]], cached: Path | None,
+          source: tuple[str, str, str | None] | None, noted: bool) -> int:
+    """Put the plugin files ``files`` (path: SHA and size) into ``folder``.
+    Each file is copied from the cached folder ``cached`` and the copy
+    compared with its SHA; a file that is not cached with this content is
+    downloaded from ``source`` (owner, repository, token). So the folder
+    gets the files of one list, whatever happens to the cached folder
+    meanwhile. Returns the number of files that were downloaded.
+
+    ``noted``: the SHAs are those of the list on this computer; one that
+    cannot be checked notes nothing.
+
+    Raises:
+        OSError, ValueError: A file is neither cached with its content nor
+            could it be downloaded, or the files are too large together.
+    """
     budget = MAX_PLUGIN_BYTES
-    staged = []
-    # (held for the whole update: the folder is told to be in use, however long it takes)
-    held = repository.hold_lock(_lock_of(staging))
+    downloaded = 0
+    for path, (sha, size) in files.items():
+        target = _inside(folder, _checked_path(path))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copied = False
+        limit = min(budget, size) if size is not None else budget
+        if cached is not None and (not noted or repository.is_sha(sha)) and _is_cached_file(cached, path):
+            # (the cached file may be another one by now, of any size: no more of it is
+            # copied than the file of the list may have)
+            try:
+                copied = (_copy_capped(_inside(cached, path), target, limit)
+                          and repository.matches_sha(target, sha))
+            except OSError:
+                copied = False
+            if not copied:
+                target.unlink(missing_ok=True)
+        if not copied:
+            if source is None:
+                raise ValueError(f"{path} is not cached with the content that was downloaded")
+            owner, repo, token = source
+            repository.download(repository.blob_url(owner, repo, sha), token, target, sha, size, max_bytes=limit)
+            downloaded += 1
+        budget -= target.stat().st_size
+        if budget < 0:
+            raise ValueError(f"the plugin files have more than {MAX_PLUGIN_BYTES} bytes together")
+    return downloaded
+
+
+def _publish(owner: str, repo: str, token: str | None, root: Path, files: list[RemoteFile]) -> Path:
+    """Make the cached plugins folder hold exactly ``files``: write them
+    into a new generation (the files the cached one has already are copied,
+    the others downloaded), and name it as the cached folder in one step,
+    with the list of its files, once it is whole and each file was compared
+    with its SHA. Until then, and when the update fails, the cached folder
+    and its list are as they were. The generation before is removed after.
+    For the run that holds the lock of the cache (see ``sync_plugins``)."""
+    listed = {file.path: file.sha for file in files}
+    current = _current(root)
+    folder = root / f"{_GENERATION}.{repository.run_id()}"
+    manifest = root / _MANIFEST
+    tmp = manifest.with_name(f"{manifest.name}.{repository.run_id()}.part")
     try:
-        for file in files:
-            target = _inside(folder, file.path)
-            if _is_cached_file(folder, file.path) and repository.matches_sha(target, file.sha):
-                budget -= target.stat().st_size
-                continue
-            part = _inside(staging, file.path)
-            repository.download(repository.blob_url(owner, repo, file.sha), token, part, file.sha, file.size,
-                                max_bytes=min(budget, file.size) if file.size is not None else budget)
-            budget -= part.stat().st_size
-            staged.append((part, target))
-        if staged:
-            print(f"{ULTRASINGER_HEAD} Downloaded {len(staged)} plugin file(s) from "
+        folder.mkdir(parents=True)
+        downloaded = _fill(folder, {file.path: (file.sha, file.size) for file in files},
+                           current[0] if current else None, (owner, repo, token), noted=False)
+        if downloaded:
+            print(f"{ULTRASINGER_HEAD} Downloaded {downloaded} plugin file(s) from "
                   f"{blue_highlighted(f'{owner}/{repo}/{PLUGINS_FOLDER}')}")
-        # From here to the new list of files the folder counts as not whole
-        manifest.unlink(missing_ok=True)
-        _remove_others(folder, {file.path for file in files})
-        for part, target in staged:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.is_dir() and not target.is_symlink():
-                shutil.rmtree(target)  # (a folder that was left where the file belongs)
-            os.replace(part, target)
-        root.mkdir(parents=True, exist_ok=True)
-        folder.mkdir(exist_ok=True)
-        # The list is only written for a folder that holds its files (a run that went on
-        # without the lock may have changed them beside this one)
-        if not _holds(folder, {file.path: file.sha for file in files}, noted=False):
-            raise ValueError("the cached plugins were changed by another run meanwhile")
-        tmp = manifest.with_name(f"{manifest.name}.{repository.run_id()}.part")
-        tmp.write_text(json.dumps({"files": {file.path: file.sha for file in files}}), encoding="utf-8")
-        os.replace(tmp, manifest)
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-        repository.drop_lock(_lock_of(staging), held)
+        if not _holds(folder, listed, noted=False):
+            raise ValueError("a plugin file is not the one that was downloaded")
+        tmp.write_text(json.dumps({"generation": folder.name, "files": listed}), encoding="utf-8")
+        os.replace(tmp, manifest)  # (from here on this generation is the cached folder)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        tmp.unlink(missing_ok=True)
+        raise
+    _remove_leftovers(root)
     return folder
 
 
@@ -414,9 +428,8 @@ def _copy_capped(source: Path, target: Path, limit: int) -> bool:
 def _own_copy(owner: str, repo: str, token: str | None, root: Path, files: dict[str, tuple[str, int | None]],
               download: bool, noted: bool) -> Path:
     """A folder of this run's own with the plugin files ``files`` (path: SHA
-    and size). Each file is copied from the cached folder and the copy
-    compared with its SHA; a file that is not cached with this content is
-    downloaded (``download``). So the folder holds the files of one list,
+    and size; see ``_fill``: copied from the cached folder, or downloaded
+    with ``download``). So the folder holds the files of one list,
     whatever happens to the cached folder meanwhile, and no other run
     changes it. It is removed when the run ends (see
     ``_remove_own_copies``), or by a later run when its run was ended at
@@ -429,35 +442,13 @@ def _own_copy(owner: str, repo: str, token: str | None, root: Path, files: dict[
         OSError, ValueError: A file is neither cached with its content nor
             could it be downloaded.
     """
-    cached, folder = root / PLUGINS_FOLDER, root / f"{_OWN_COPY}.{repository.run_id()}"
-    budget = MAX_PLUGIN_BYTES
+    current = _current(root)
+    folder = root / f"{_OWN_COPY}.{repository.run_id()}"
     # (the lock first: from the moment the folder is there, it is told to be in use)
     held = repository.hold_lock(_lock_of(folder))
     try:
         folder.mkdir(parents=True)
-        for path, (sha, size) in files.items():
-            target = _inside(folder, _checked_path(path))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            copied = False
-            limit = min(budget, size) if size is not None else budget
-            if (not noted or repository.is_sha(sha)) and _is_cached_file(cached, path):
-                # (the cached file may be another one by now, of any size: no more of it is
-                # copied than the file of the list may have)
-                try:
-                    copied = (_copy_capped(_inside(cached, path), target, limit)
-                              and repository.matches_sha(target, sha))
-                except OSError:
-                    copied = False
-                if not copied:
-                    target.unlink(missing_ok=True)
-            if not copied:
-                if not download:
-                    raise ValueError(f"{path} is not cached with the content that was downloaded")
-                repository.download(repository.blob_url(owner, repo, sha), token, target, sha, size,
-                                    max_bytes=limit)
-            budget -= target.stat().st_size
-            if budget < 0:
-                raise ValueError(f"the plugin files have more than {MAX_PLUGIN_BYTES} bytes together")
+        _fill(folder, files, current[0] if current else None, (owner, repo, token) if download else None, noted)
     except BaseException:
         repository.remove_own_folder(folder, held)
         raise
@@ -493,7 +484,7 @@ def _sync(owner: str, repo: str, token: str | None, root: Path, cached: bool = T
         if cached:
             _remove_leftovers(root)
             if not _is_up_to_date(root, {file.path: file.sha for file in files}, noted=False):
-                _mirror(owner, repo, token, root, files)
+                _publish(owner, repo, token, root, files)
         return _own_copy(owner, repo, token, root, {file.path: (file.sha, file.size) for file in files},
                          download=True, noted=False)
     except UnusableFolder as e:
@@ -515,11 +506,11 @@ def _cached_copy(owner: str, repo: str, root: Path) -> Path | None:
     ``_own_copy``), when the cached folder is whole: all its files have the
     content that was downloaded. The cached folder is not changed (a file
     in it that was not downloaded is not copied)."""
-    files = _noted_files(root)
-    if files is None:
+    current = _current(root)
+    if current is None:
         return None
     try:
-        return _own_copy(owner, repo, None, root, {path: (sha, None) for path, sha in files.items()},
+        return _own_copy(owner, repo, None, root, {path: (sha, None) for path, sha in current[1].items()},
                          download=False, noted=True)
     except Exception:  # noqa: BLE001 - no copy that can be used
         return None
