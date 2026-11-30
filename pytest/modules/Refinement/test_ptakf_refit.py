@@ -376,6 +376,21 @@ class TestRefitNotesPtakfPitchFrames:
         assert result is not segments
         assert len(result) >= 1
 
+    def test_freestyle_and_rap_notes_pass_through(self):
+        """Notes charted without a sung pitch keep their type, pitch and word; the
+        sung note between them is refitted onto the detected tone."""
+        segments = [
+            MidiSegment(note="A3", start=1.0, end=1.5, word="shout ", note_type="R"),
+            MidiSegment(note="C4", start=1.5, end=2.0, word="sung ", note_type=":"),
+            MidiSegment(note="A3", start=2.0, end=2.5, word="back ", note_type="F"),
+            MidiSegment(note="A3", start=2.5, end=3.0, word="gold ", note_type="G"),
+        ]
+        frames = [{"tone": 26} for _ in range(400)]  # D4 everywhere
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, pitch_frames=frames)
+        assert result is not segments
+        assert [(s.note_type, s.note, s.word) for s in result] == [
+            ("R", "A3", "shout "), (":", "D4", "sung "), ("F", "A3", "back "), ("G", "A3", "gold ")]
+
     def test_load_audio_not_called_when_pitch_frames_given(self, monkeypatch):
         import ultrastar_score.audio as us_audio
 

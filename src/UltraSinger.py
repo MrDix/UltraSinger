@@ -914,11 +914,13 @@ def run() -> tuple[str, Score, Score]:
         )
 
     # Freestyle detection — notes sung without a pitch (harsh vocals, shouting,
-    # whispering) become freestyle notes. Before the passes below that compare
-    # the notes with the singing: a note without a pitch has nothing to be
-    # compared with. In the full vocal stem, also when the note pitches come
-    # from the lead vocal: several voices at once are told from a scream by
-    # their partials, and the lead stem drops singing it takes for backing.
+    # whispering) become freestyle notes (rap notes with --unpitched_as_rap,
+    # which the passes below leave as they leave freestyle notes). Before the
+    # passes below that compare the notes with the singing: a note without a
+    # pitch has nothing to be compared with. In the full vocal stem, also when
+    # the note pitches come from the lead vocal: several voices at once are
+    # told from a scream by their partials, and the lead stem drops singing it
+    # takes for backing.
     # Only on isolated vocals (in the full mix the instruments have the pitch).
     vocal_stem = process_data.process_data_paths.vocals_audio_file_path
     if (settings.freestyle_detection and not settings.ignore_audio and settings.use_separated_vocal
@@ -926,7 +928,8 @@ def run() -> tuple[str, Score, Score]:
         from modules.Pitcher.unpitched_notes import mark_unpitched_notes
 
         process_data.midi_segments = mark_unpitched_notes(
-            process_data.midi_segments, _stem_pitch_track(process_data, vocal_stem), vocal_stem
+            process_data.midi_segments, _stem_pitch_track(process_data, vocal_stem), vocal_stem,
+            as_rap=settings.unpitched_as_rap,
         )
 
     # Pre-compute ptAKF pitch frames once, up front, for reuse across every
@@ -1728,7 +1731,9 @@ def _write_settings_info_file(
                 pitch_context_model = _pitch_context_model_name() or "no model file"
                 f.write(f"  Pitch context:            {settings.pitch_context} ({pitch_context_model}): "
                         f"{pitch_context_result or 'not applied'}\n")
-            f.write(f"  Freestyle detection:      {settings.freestyle_detection}\n")
+            rap_info = (" (notes without a pitch as rap notes)"
+                        if settings.freestyle_detection and settings.unpitched_as_rap else "")
+            f.write(f"  Freestyle detection:      {settings.freestyle_detection}{rap_info}\n")
             f.write(f"  Noise reduction:          {settings.denoise_noise_reduction} dB\n")
             f.write(f"  Noise floor:              {settings.denoise_noise_floor} dB\n")
             f.write(f"  Noise floor tracking:     {settings.denoise_track_noise}\n")
@@ -3524,6 +3529,8 @@ def init_settings(argv: list[str]) -> Settings:
         elif opt == "--detect_freestyle":
             # Enabled by default now; the option of when it was not stays accepted
             settings.freestyle_detection = True
+        elif opt == "--unpitched_as_rap":
+            settings.unpitched_as_rap = True
         elif opt in RETIRED_FREESTYLE_OPTIONS:
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} {opt} is no longer used: the freestyle "
                   "detection needs no thresholds")
@@ -3635,6 +3642,9 @@ def init_settings(argv: list[str]) -> Settings:
         settings.yt_po_token = os.environ.get("ULTRASINGER_YT_PO_TOKEN") or None
     if transcriber_option is not None:
         settings.transcriber = transcriber_option
+    if settings.unpitched_as_rap and not settings.freestyle_detection:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} --unpitched_as_rap has no effect with "
+              "--disable_freestyle_detection: no notes are found to be without a pitch")
     # Resolve the chart style into the ptAKF refit switch. An explicit
     # --ptakf_refit/--disable_ptakf_refit always wins (advanced override).
     if settings.chart_style not in ("singable", "score"):
@@ -3728,6 +3738,7 @@ def arg_options():
         "no_metadata_tags",
         "disable_freestyle_detection",
         "detect_freestyle",
+        "unpitched_as_rap",
         *(option[2:] + ("" if option in RETIRED_FREESTYLE_FLAGS else "=") for option in RETIRED_FREESTYLE_OPTIONS),
         "interactive",
         "cookiefile=",

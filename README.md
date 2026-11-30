@@ -405,6 +405,11 @@ _Not all options working now!_
                                     separated vocal, or when partials stand out of its spectrum (several
                                     voices at once); harsh vocals sung on a pitch keep their notes. Needs
                                     the separated vocal.
+    --unpitched_as_rap              The notes the freestyle detection finds to be sung without a pitch
+                                    become rap notes instead of freestyle notes: the games score them by
+                                    rhythm only (any sound at the right time counts, the pitch is ignored).
+                                    Notes that are freestyle already (backing vocals) stay freestyle notes.
+                                    Off by default; only with the freestyle detection.
 
     [refinement]
     --disable_refine            Disable the reverse-scoring refinement pass. Refinement is enabled by default
@@ -907,6 +912,12 @@ Freestyle notes also come from words in brackets in the lyrics (backing vocals) 
 
 ```commandline
 -i XYZ --disable_freestyle_detection
+```
+
+**As rap notes instead (`--unpitched_as_rap`, GUI: "Pitch-less Notes as Rap"; off by default):** the notes the detection finds to be sung without a pitch become rap notes (`R`) instead of freestyle notes. The games score a rap note by rhythm only: any sound at the right time counts, the pitch is ignored, so a screamed or rapped passage earns points for being there on time (a game that does not know rap notes treats them as freestyle notes). Only the notes the detection decides on become rap notes: backing vocals in brackets and the freestyle notes of a segmentation model stay freestyle notes and are never scored, and so does the rest of their syllables. The passes after the detection leave rap notes as they leave freestyle notes: they are neither re-pitched nor split, and they do not become golden notes; the score the GAP is searched with counts them by rhythm, as the games do. Only with the freestyle detection on.
+
+```commandline
+-i XYZ --unpitched_as_rap
 ```
 
 The options of the earlier detection (`--detect_freestyle` and the `--freestyle_...` thresholds) are still accepted and do nothing.

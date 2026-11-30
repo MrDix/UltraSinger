@@ -189,6 +189,23 @@ class TestRefinePitchWithUscore:
         assert corrections == 0
         assert [(s.note, s.note_type) for s in result] == [("C4", ":"), ("C4", "F")]
 
+    def test_rap_notes_are_neither_corrected_nor_checked_against_the_fallback_audio(self):
+        """A rap note is charted without a sung pitch: its pitch is never corrected."""
+        segments = [MidiSegment(note="C4", start=0.0, end=1.0, word="a ", note_type="R"),
+                    MidiSegment(note="C4", start=1.0, end=2.0, word="b ", note_type="G"),
+                    MidiSegment(note="C4", start=2.0, end=3.0, word="c ", note_type="R")]
+        # tones far from the note in both (a correction would be made), none in the third
+        scores = {
+            "fake_vocal.wav": [FakeNoteScore(beats_hit=0, beats_total=10, detected_tones=[28] * 10),
+                               FakeNoteScore(beats_hit=0, beats_total=10, detected_tones=[28] * 10),
+                               FakeNoteScore(beats_hit=0, beats_total=10, detected_tones=[-1] * 10)],
+        }
+        result, corrections = self._run_refinement(segments, scores, hit_ratio_threshold=0.5,
+                                                   fallback_audio_path="full.wav")
+        assert corrections == 0
+        assert [(s.note, s.note_type) for s in result] == [("C4", "R"), ("C4", "G"), ("C4", "R")]
+        assert not any(s.pitch_refined for s in result)
+
     def test_note_with_tones_ignores_fallback_audio(self):
         segments = [MidiSegment(note="C4", start=0.0, end=1.0, word="a ")]
         scores = {

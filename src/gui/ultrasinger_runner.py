@@ -539,6 +539,8 @@ class UltraSingerRunner(QObject):
         # Freestyle detection (enabled by default; the toggle sends the disable)
         if not config.get("freestyle_detection", True):
             args.append("--disable_freestyle_detection")
+        elif config.get("unpitched_as_rap"):
+            args.append("--unpitched_as_rap")
         if config.get("disable_onset_correction"):
             args.append("--disable_onset_correction")
         if config.get("disable_phoneme_word_starts"):

@@ -231,6 +231,11 @@ def print_help() -> None:
                                     separated vocal, or when partials stand out of its spectrum (several
                                     voices at once); harsh vocals sung on a pitch keep their notes. Needs
                                     the separated vocal.
+    --unpitched_as_rap              The notes the freestyle detection finds to be sung without a pitch
+                                    become rap notes instead of freestyle notes: the games score them by
+                                    rhythm only (any sound at the right time counts, the pitch is ignored).
+                                    Notes that are freestyle already (backing vocals) stay freestyle notes.
+                                    Off by default; only with the freestyle detection.
 
     [refinement]
     --disable_refine            Disable the reverse-scoring refinement pass. Refinement is enabled by default

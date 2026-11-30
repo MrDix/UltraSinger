@@ -839,6 +839,23 @@ class TestNoteBeats(unittest.TestCase):
             os.remove(path)
         self.assertEqual([(int(s), int(d)) for s, d in notes], note_beats(segments, 1.0, _BPM, _MULT))
 
+    def test_scoring_chart_keeps_freestyle_and_rap_notes(self):
+        """The chart the refinement scores: freestyle notes are left out by the scorer, rap notes
+        are scored by rhythm as in the games (golden ones as plain ones), all others as normal notes."""
+        from src.modules.Refinement.refine_from_vocal import _write_temp_ultrastar_txt
+        length = 4.6 / _BEATS_PER_S
+        types = [":", "*", "F", "R", "G"]
+        segments = [_seg("la ", 1.0 + i * length, 1.0 + (i + 1) * length) for i in range(len(types))]
+        for segment, note_type in zip(segments, types):
+            segment.note_type = note_type
+        path = _write_temp_ultrastar_txt(segments, _BPM)
+        try:
+            with open(path, encoding="utf-8") as f:
+                written = [line.split()[0] for line in f if line[:2] in (": ", "F ", "R ", "G ", "* ")]
+        finally:
+            os.remove(path)
+        self.assertEqual(written, [":", ":", "F", "R", "R"])
+
 
 class TestLinebreakBeat(unittest.TestCase):
     """When the view changes to the next line; 28 beats per second as above."""

@@ -695,6 +695,22 @@ class ConversionSettingsForm(QWidget):
                            reset_callback=lambda: self._freestyle_detection.setChecked(
                                _DEFAULTS["freestyle_detection"]))
 
+        # The notes found without a pitch as rap notes (scored by rhythm only)
+        self._unpitched_as_rap = ToggleSwitch(
+            checked=self._config.get("unpitched_as_rap", _DEFAULTS["unpitched_as_rap"])
+        )
+        card.add_toggle_row("Pitch-less Notes as Rap", self._unpitched_as_rap,
+                           "The notes the freestyle detection finds to be sung without a pitch "
+                           "become rap notes instead of freestyle notes: the games score them by "
+                           "rhythm only, so any sound at the right time counts and the pitch is "
+                           "ignored (a game that does not know rap notes treats them as freestyle). "
+                           "Backing vocals and other notes that are freestyle already stay "
+                           "freestyle notes. Only with the freestyle detection.",
+                           reset_callback=lambda: self._unpitched_as_rap.setChecked(
+                               _DEFAULTS["unpitched_as_rap"]))
+        self._unpitched_as_rap.setEnabled(self._freestyle_detection.isChecked())
+        self._freestyle_detection.toggled.connect(self._unpitched_as_rap.setEnabled)
+
         # Vocal separation
         self._separation = ToggleSwitch(
             checked=not self._config.get("disable_separation", False)
@@ -1943,6 +1959,7 @@ class ConversionSettingsForm(QWidget):
             "disable_reference_lyrics": not self._reference_lyrics.isChecked(),
             "disable_synced_lyrics_check": not self._synced_lyrics_check.isChecked(),
             "freestyle_detection": self._freestyle_detection.isChecked(),
+            "unpitched_as_rap": self._unpitched_as_rap.isChecked(),
             "llm_correct": self._llm_correct.isChecked(),
             "llm_provider_id": self.get_selected_provider_id(),
             "llm_retry_on_rate_limit": self._llm_retry.isChecked(),
