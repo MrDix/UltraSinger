@@ -113,8 +113,11 @@ def print_score(score: Score) -> None:
 def voice_in(start_time: float, end_time: float, pitched_data: PitchedData) -> bool:
     """Whether the voice is there between *start_time* and *end_time*: a frame
     of the pitch track (those nearest to the times, as for a note's pitch) is
-    more than ``VOICE_CONFIDENCE`` sure of a pitch."""
+    more than ``VOICE_CONFIDENCE`` sure of a pitch. Never for a time outside
+    the pitch track: no frame there tells of a voice."""
     if len(pitched_data.times) == 0:
+        return False
+    if end_time < pitched_data.times[0] or start_time > pitched_data.times[-1]:
         return False
     start = find_nearest_index(pitched_data.times, start_time)
     end = find_nearest_index(pitched_data.times, end_time)

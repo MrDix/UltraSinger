@@ -1709,7 +1709,7 @@ class TestNotesComparedWithTheVocalStem(unittest.TestCase):
         self.assertNotIn("clear steps", [name for name, _ in self._passes(pitch_change_split=False)])
 
     def test_the_notes_without_a_pitch_become_rap_notes_only_with_the_option(self):
-        self._passes()
+        self._passes(unpitched_as_rap=False)
         self.assertFalse(self.as_rap)
         self._passes(unpitched_as_rap=True)
         self.assertTrue(self.as_rap)

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QApplication
 from src.gui.config import _DEFAULTS
 from src.gui.settings_tab import ConversionSettingsForm
 from src.gui.ultrasinger_runner import UltraSingerRunner
+import src.UltraSinger as us
 from src.UltraSinger import init_settings
 
 _app = QApplication.instance() or QApplication([])
@@ -73,6 +74,9 @@ class TestUnpitchedAsRapWidget(unittest.TestCase):
 class TestBuildArgsAndCli(unittest.TestCase):
     def setUp(self):
         self.runner = UltraSingerRunner()
+        # init_settings fills the shared settings: leave these as the class has them for later tests
+        self.addCleanup(lambda: [vars(us.settings).pop(name, None)
+                                 for name in ("freestyle_detection", "unpitched_as_rap")])
 
     def _args(self, **changes):
         config = dict(_DEFAULTS)

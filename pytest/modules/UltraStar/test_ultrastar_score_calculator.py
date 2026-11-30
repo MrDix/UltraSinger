@@ -135,6 +135,22 @@ E
         self.assertTrue(voice_in(0.5, 0.5, track))  # one frame
         self.assertFalse(voice_in(0.0, 1.0, PitchedData([], [], [])))
 
+    def test_no_voice_outside_the_pitch_track(self):
+        """A time the track does not reach tells of no voice, not of its first or last frame."""
+        track = PitchedData([0.0, 0.5, 1.0], [100.0] * 3, [0.9] * 3)
+        self.assertFalse(voice_in(5.0, 6.0, track))  # after its end
+        self.assertFalse(voice_in(-2.0, -1.0, track))  # before its start
+        self.assertTrue(voice_in(0.8, 3.0, track))  # partly inside
+        self.assertTrue(voice_in(-1.0, 0.2, track))
+        self.assertTrue(voice_in(1.0, 1.0, track))  # one frame, at its end
+
+    def test_a_rap_note_after_the_pitch_track_scores_nothing(self):
+        chart = self._chart()
+        short = PitchedData([k * 0.01 for k in range(91)], [100.0] * 91, [0.9] * 91)  # ends before the rap notes
+        with _singing(chart, {"one"}):
+            simple, _ = calculate_score(short, chart)
+        self.assertEqual((simple.notes, simple.golden), (2250, 0))  # the normal note only
+
 
 class TestGetScore(unittest.TestCase):
     def _score(self, hits: int, parts: int, line_bonus: float):

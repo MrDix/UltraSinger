@@ -116,6 +116,11 @@ class TestInputKindOptions(unittest.TestCase):
 
 
 class TestFreestyleDetectionOptions(unittest.TestCase):
+    def setUp(self):
+        # init_settings fills the shared settings: leave these as the class has them for later tests
+        self.addCleanup(lambda: [vars(us.settings).pop(name, None)
+                                 for name in ("freestyle_detection", "unpitched_as_rap")])
+
     def test_enabled_by_default_and_disabled_by_option(self):
         self.assertTrue(init_settings(["-i", "test.mp3"]).freestyle_detection)
         self.assertFalse(init_settings(["-i", "test.mp3", "--disable_freestyle_detection"]).freestyle_detection)
