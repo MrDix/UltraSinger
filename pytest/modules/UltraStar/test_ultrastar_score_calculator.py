@@ -107,6 +107,21 @@ E
             self.assertEqual(score.golden, 4500)
             self.assertEqual(score.line_bonus, 667)  # the two rap notes of three
 
+    def test_rap_notes_of_a_given_chart_are_scored_by_rhythm_without_the_option(self):
+        """A chart that has rap notes already (an UltraStar txt as input) is scored by rhythm too,
+        with the option off: the internal score scores rap notes as the games do."""
+        from modules.Ultrastar.ultrastar_txt import UltrastarTxtNoteTypeTag
+        from Settings import Settings
+        self.assertFalse(Settings().unpitched_as_rap)
+        chart = self._chart()
+        self.assertEqual([n.noteType for n in chart.UltrastarNoteLines],
+                         [UltrastarTxtNoteTypeTag.NORMAL, UltrastarTxtNoteTypeTag.RAP,
+                          UltrastarTxtNoteTypeTag.RAP_GOLDEN])
+        with _singing(chart, {"one"}):  # the normal note on its pitch
+            simple, accurate = calculate_score(self._track(0.9), chart)
+        for score in (simple, accurate):
+            self.assertEqual(score.score, 10000)
+
     def test_no_voice_no_points(self):
         chart = self._chart()
         with _singing(chart, set()):

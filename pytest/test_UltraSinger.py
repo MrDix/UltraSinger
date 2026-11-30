@@ -534,14 +534,14 @@ class TestOctaveConsistencyFlags(unittest.TestCase):
 class TestFreestyleInfoLine(unittest.TestCase):
     """The info file tells whether the notes without a pitch became rap notes."""
 
-    def _info(self, unpitched_as_rap):
+    def _info(self, unpitched_as_rap, freestyle_detection=True):
         import os
         import tempfile
         from unittest.mock import patch
 
         import src.UltraSinger as us
         with tempfile.TemporaryDirectory() as d, \
-                patch.object(us.settings, "freestyle_detection", True), \
+                patch.object(us.settings, "freestyle_detection", freestyle_detection), \
                 patch.object(us.settings, "unpitched_as_rap", unpitched_as_rap):
             us._write_settings_info_file(d, None, None)
             with open(os.path.join(d, "ultrasinger_parameter.info"), encoding="utf-8") as f:
@@ -552,6 +552,9 @@ class TestFreestyleInfoLine(unittest.TestCase):
 
     def test_as_rap_notes(self):
         self.assertIn("Freestyle detection:      True (notes without a pitch as rap notes)\n", self._info(True))
+
+    def test_not_without_the_detection(self):
+        self.assertIn("Freestyle detection:      False\n", self._info(True, freestyle_detection=False))
 
 
 class TestOctaveInfoLines(unittest.TestCase):

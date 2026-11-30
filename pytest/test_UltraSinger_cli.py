@@ -126,6 +126,22 @@ class TestFreestyleDetectionOptions(unittest.TestCase):
         self.assertTrue(settings.unpitched_as_rap)
         self.assertTrue(settings.freestyle_detection)
 
+    def test_rap_notes_without_the_detection_are_noted_to_have_no_effect(self):
+        for args in (["--unpitched_as_rap", "--disable_freestyle_detection"],
+                     ["--disable_freestyle_detection", "--unpitched_as_rap"]):
+            with self.subTest(args=args):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    settings = init_settings(["-i", "test.mp3", *args])
+                self.assertFalse(settings.freestyle_detection)
+                self.assertIn("--unpitched_as_rap has no effect", out.getvalue())
+
+    def test_no_note_with_the_detection_on(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            init_settings(["-i", "test.mp3", "--unpitched_as_rap"])
+        self.assertNotIn("has no effect", out.getvalue())
+
     def test_the_option_of_when_it_was_disabled_by_default_is_accepted(self):
         self.assertTrue(init_settings(["-i", "test.mp3", "--detect_freestyle"]).freestyle_detection)
 

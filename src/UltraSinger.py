@@ -1731,7 +1731,8 @@ def _write_settings_info_file(
                 pitch_context_model = _pitch_context_model_name() or "no model file"
                 f.write(f"  Pitch context:            {settings.pitch_context} ({pitch_context_model}): "
                         f"{pitch_context_result or 'not applied'}\n")
-            rap_info = " (notes without a pitch as rap notes)" if settings.unpitched_as_rap else ""
+            rap_info = (" (notes without a pitch as rap notes)"
+                        if settings.freestyle_detection and settings.unpitched_as_rap else "")
             f.write(f"  Freestyle detection:      {settings.freestyle_detection}{rap_info}\n")
             f.write(f"  Noise reduction:          {settings.denoise_noise_reduction} dB\n")
             f.write(f"  Noise floor:              {settings.denoise_noise_floor} dB\n")
@@ -3641,6 +3642,9 @@ def init_settings(argv: list[str]) -> Settings:
         settings.yt_po_token = os.environ.get("ULTRASINGER_YT_PO_TOKEN") or None
     if transcriber_option is not None:
         settings.transcriber = transcriber_option
+    if settings.unpitched_as_rap and not settings.freestyle_detection:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} --unpitched_as_rap has no effect with "
+              "--disable_freestyle_detection: no notes are found to be without a pitch")
     # Resolve the chart style into the ptAKF refit switch. An explicit
     # --ptakf_refit/--disable_ptakf_refit always wins (advanced override).
     if settings.chart_style not in ("singable", "score"):
