@@ -121,6 +121,9 @@ def voice_in(start_time: float, end_time: float, pitched_data: PitchedData) -> b
         return False
     start = find_nearest_index(pitched_data.times, start_time)
     end = find_nearest_index(pitched_data.times, end_time)
+    if end_time > pitched_data.times[-1]:
+        # The interval runs past the track: its last frame lies inside it
+        end = len(pitched_data.times)
     confidences = pitched_data.confidence[start:max(end, start + 1)]
     return any(confidence > VOICE_CONFIDENCE for confidence in confidences)
 

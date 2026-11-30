@@ -144,6 +144,12 @@ E
         self.assertTrue(voice_in(-1.0, 0.2, track))
         self.assertTrue(voice_in(1.0, 1.0, track))  # one frame, at its end
 
+    def test_the_last_frame_counts_when_the_interval_runs_past_it(self):
+        """Only the last frame has a voice, and the note runs past the end of the track."""
+        track = PitchedData([0.96, 1.0, 1.04], [100.0] * 3, [0.1, 0.1, 0.9])
+        self.assertTrue(voice_in(1.0, 1.1, track))
+        self.assertFalse(voice_in(0.96, 1.0, track))  # it ends before the last frame
+
     def test_a_rap_note_after_the_pitch_track_scores_nothing(self):
         chart = self._chart()
         short = PitchedData([k * 0.01 for k in range(91)], [100.0] * 91, [0.9] * 91)  # ends before the rap notes
