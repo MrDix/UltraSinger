@@ -43,7 +43,8 @@ As an option (``as_rap``), the notes this pass finds to be without a pitch
 become rap notes (``R``) instead: the games score them by rhythm only, so
 any sound at the right time counts and the pitch is ignored. Only the notes
 the pass decides on: the freestyle notes that were there before stay
-freestyle notes (backing vocals never become scored notes).
+freestyle notes (backing vocals never become scored notes), and so do the
+notes of their syllables (a syllable is of one kind, as in step 4).
 """
 
 import math
@@ -263,7 +264,9 @@ def as_freestyle(midi_segments: list[MidiSegment], unpitched: list[bool],
     model) and stand in such a run go to its pitch with it, so a passage
     never jumps between two heights; a run of them alone stays as it is.
     They stay freestyle notes with *as_rap* too: only the *unpitched* notes
-    become rap notes.
+    become rap notes, and not those of a syllable with a freestyle note
+    from before (a syllable is of one kind: the continuation of a backing
+    vocal is a backing vocal too).
     """
     sung = [segment.note for segment, flag in zip(midi_segments, unpitched)
             if not flag and segment.note_type in JUDGED_TYPES]
@@ -273,6 +276,16 @@ def as_freestyle(midi_segments: list[MidiSegment], unpitched: list[bool],
     if not marked:
         return result
     pitch = sung[0] if sung else marked[len(marked) // 2]
+    rap = [as_rap and flag for flag in unpitched]
+    if as_rap:
+        first = 0
+        while first < len(midi_segments):
+            last = first
+            while last + 1 < len(midi_segments) and midi_segments[last + 1].word.strip() == "~":
+                last += 1
+            if any(segment.note_type == "F" for segment in midi_segments[first:last + 1]):
+                rap[first:last + 1] = [False] * (last - first + 1)
+            first = last + 1
     index = 0
     while index < len(result):
         if not unpitched[index] and result[index].note_type != "F":
@@ -285,8 +298,8 @@ def as_freestyle(midi_segments: list[MidiSegment], unpitched: list[bool],
             end += 1
         if any(unpitched[index:end]):
             result[index:end] = [
-                replace(segment, note_type="R" if as_rap and flag else "F", note=pitch)
-                for segment, flag in zip(result[index:end], unpitched[index:end])]
+                replace(segment, note_type="R" if flag else "F", note=pitch)
+                for segment, flag in zip(result[index:end], rap[index:end])]
         index = end
     return result
 

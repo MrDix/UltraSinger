@@ -309,8 +309,8 @@ class TestAsRap(unittest.TestCase):
         self.assertIs(result[1], segments[1])
 
     def test_a_syllable_of_an_earlier_freestyle_head_and_a_continuation_without_a_pitch(self):
-        """The head of the syllable was freestyle before (a backing vocal) and stays freestyle; its
-        "~" continuation, judged with it, becomes a rap note: the syllable is of two types then."""
+        """The head of the syllable was freestyle before (a backing vocal): its "~" continuation the pass
+        finds without a pitch stays a freestyle note too, as a syllable is of one kind."""
         times, has_pitch, loud = _frames((0.0, 1.0, True, True), (1.0, 2.5, False, True), (2.5, 3.5, True, True))
         segments = [_note(0.0, 1.0, note="D4"), _note(1.0, 1.4, word="ah ", note="B4", note_type="F"),
                     _note(1.4, 2.5, word="~", note="A5"), _note(2.5, 3.5, note="G4")]
@@ -318,7 +318,17 @@ class TestAsRap(unittest.TestCase):
         self.assertEqual(unpitched, [False, False, True, False])
         result = as_freestyle(segments, unpitched, as_rap=True)
         self.assertEqual([(s.note_type, s.note) for s in result],
-                         [(":", "D4"), ("F", "D4"), ("R", "D4"), (":", "G4")])
+                         [(":", "D4"), ("F", "D4"), ("F", "D4"), (":", "G4")])
+
+    def test_a_syllable_with_an_earlier_freestyle_continuation_stays_freestyle(self):
+        """Any freestyle note of a syllable from before keeps the syllable's flagged notes freestyle;
+        other syllables of the run become rap notes."""
+        segments = [_note(0.0, 0.3, note="D4"), _note(0.3, 0.6, word="la ", note="A5"),
+                    _note(0.6, 0.9, word="~", note="B4", note_type="F"), _note(0.9, 1.2, word="~", note="C5"),
+                    _note(1.2, 1.5, word="yeah ", note="E5"), _note(1.5, 1.8, word="~", note="F5")]
+        result = as_freestyle(segments, [False, True, False, True, True, True], as_rap=True)
+        self.assertEqual([(s.note_type, s.note) for s in result],
+                         [(":", "D4"), ("F", "D4"), ("F", "D4"), ("F", "D4"), ("R", "D4"), ("R", "D4")])
 
     def test_off_by_default(self):
         segments = [_note(0.0, 0.3, note="D4"), _note(0.3, 0.6, note="B4", note_type="F"), _note(0.6, 0.9, note="A5")]
