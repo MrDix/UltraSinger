@@ -48,6 +48,28 @@ class TestFreestyleDetectionWidget(unittest.TestCase):
         self.assertNotIn("freestyle_harmonicity", config)
 
 
+class TestUnpitchedAsRapWidget(unittest.TestCase):
+    def test_off_by_default(self):
+        self.assertFalse(_DEFAULTS["unpitched_as_rap"])
+        form = ConversionSettingsForm({})
+        self.assertFalse(form._unpitched_as_rap.isChecked())
+        self.assertTrue(form._unpitched_as_rap.isEnabled())
+        self.assertFalse(form.collect_config()["unpitched_as_rap"])
+
+    def test_the_saved_choice_is_shown_and_collected(self):
+        form = ConversionSettingsForm({"unpitched_as_rap": True})
+        self.assertTrue(form._unpitched_as_rap.isChecked())
+        self.assertTrue(form.collect_config()["unpitched_as_rap"])
+
+    def test_only_with_the_freestyle_detection(self):
+        form = ConversionSettingsForm({"freestyle_detection": False, "unpitched_as_rap": True})
+        self.assertFalse(form._unpitched_as_rap.isEnabled())
+        form._freestyle_detection.setChecked(True)
+        self.assertTrue(form._unpitched_as_rap.isEnabled())
+        form._freestyle_detection.setChecked(False)
+        self.assertFalse(form._unpitched_as_rap.isEnabled())
+
+
 class TestBuildArgsAndCli(unittest.TestCase):
     def setUp(self):
         self.runner = UltraSingerRunner()
@@ -66,6 +88,19 @@ class TestBuildArgsAndCli(unittest.TestCase):
         args = self._args(freestyle_detection=False)
         self.assertIn("--disable_freestyle_detection", args)
         self.assertFalse(init_settings(args).freestyle_detection)
+
+    def test_rap_notes_send_their_option(self):
+        args = self._args(unpitched_as_rap=True)
+        self.assertIn("--unpitched_as_rap", args)
+        settings = init_settings(args)
+        self.assertTrue(settings.unpitched_as_rap)
+        self.assertTrue(settings.freestyle_detection)
+
+    def test_rap_notes_are_not_sent_by_default_nor_without_the_detection(self):
+        self.assertNotIn("--unpitched_as_rap", self._args())
+        args = self._args(freestyle_detection=False, unpitched_as_rap=True)
+        self.assertNotIn("--unpitched_as_rap", args)
+        self.assertFalse(init_settings(args).unpitched_as_rap)
 
     def test_a_missing_setting_counts_as_enabled(self):
         config = dict(_DEFAULTS)

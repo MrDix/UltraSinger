@@ -10,7 +10,8 @@ import librosa
 from modules.Midi.MidiSegment import MidiSegment
 from modules.Ultrastar.coverter.ultrastar_converter import ultrastar_note_to_midi_note
 from modules.Ultrastar.ultrastar_parser import parse
-from modules.Ultrastar.ultrastar_score_calculator import Points, calculate_score, get_score
+from modules.Pitcher.pitched_data import PitchedData
+from modules.Ultrastar.ultrastar_score_calculator import Points, calculate_score, get_score, voice_in
 
 # 300 #BPM: a beat is 0.05 s, so each 20-beat note lasts 1 s (11 parts of 0.09 s)
 CHART = """#TITLE:Title
@@ -67,6 +68,57 @@ class TestCalculateScore(unittest.TestCase):
         self.assertEqual(simple.golden, 0)
         self.assertEqual(simple.line_bonus, 333)  # one of the three scored notes
         self.assertEqual(simple.score, 2583)
+
+
+class TestRapNotes(unittest.TestCase):
+    """The games score a rap note by rhythm only: any voice at the right time counts."""
+
+    RAP_CHART = """#TITLE:Title
+#ARTIST:Artist
+#BPM:300
+#GAP:0
+: 0 20 5 one
+R 20 20 7 rap
+G 40 20 9 gold
+E
+"""
+
+    def _chart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "song.txt")
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(self.RAP_CHART)
+            return parse(path)
+
+    @staticmethod
+    def _track(confidence_from_1s: float):
+        """A pitch track of a wrong pitch: confident in the first note, *confidence_from_1s* after it."""
+        times = [k * 0.01 for k in range(301)]
+        return PitchedData(times, [100.0] * len(times),
+                           [0.9 if t < 1.0 else confidence_from_1s for t in times])
+
+    def test_a_voice_at_the_right_time_scores_whatever_its_pitch(self):
+        chart = self._chart()
+        with _singing(chart, set()):  # every pitch wrong
+            simple, accurate = calculate_score(self._track(0.9), chart)
+        for score in (simple, accurate):
+            # 11 parts per note, the golden rap note counts twice: 9000 * 33 / 44
+            self.assertEqual(score.notes, 2250)
+            self.assertEqual(score.golden, 4500)
+            self.assertEqual(score.line_bonus, 667)  # the two rap notes of three
+
+    def test_no_voice_no_points(self):
+        chart = self._chart()
+        with _singing(chart, set()):
+            simple, _ = calculate_score(self._track(0.1), chart)
+        self.assertEqual((simple.notes, simple.golden, simple.line_bonus), (0, 0, 0))
+
+    def test_voice_in(self):
+        track = self._track(0.1)
+        self.assertTrue(voice_in(0.2, 0.3, track))
+        self.assertFalse(voice_in(1.5, 1.6, track))
+        self.assertTrue(voice_in(0.5, 0.5, track))  # one frame
+        self.assertFalse(voice_in(0.0, 1.0, PitchedData([], [], [])))
 
 
 class TestGetScore(unittest.TestCase):

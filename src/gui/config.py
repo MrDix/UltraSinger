@@ -86,6 +86,8 @@ _DEFAULTS = {
     "disable_synced_lyrics_check": False,
     # Freestyle detection
     "freestyle_detection": True,
+    # The notes the freestyle detection finds to be without a pitch as rap notes
+    "unpitched_as_rap": False,
     # LLM
     "llm_correct": False,
     "llm_providers": [],  # list of LLMProvider dicts

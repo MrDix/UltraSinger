@@ -120,6 +120,12 @@ class TestFreestyleDetectionOptions(unittest.TestCase):
         self.assertTrue(init_settings(["-i", "test.mp3"]).freestyle_detection)
         self.assertFalse(init_settings(["-i", "test.mp3", "--disable_freestyle_detection"]).freestyle_detection)
 
+    def test_notes_without_a_pitch_as_rap_notes_is_off_by_default(self):
+        self.assertFalse(init_settings(["-i", "test.mp3"]).unpitched_as_rap)
+        settings = init_settings(["-i", "test.mp3", "--unpitched_as_rap"])
+        self.assertTrue(settings.unpitched_as_rap)
+        self.assertTrue(settings.freestyle_detection)
+
     def test_the_option_of_when_it_was_disabled_by_default_is_accepted(self):
         self.assertTrue(init_settings(["-i", "test.mp3", "--detect_freestyle"]).freestyle_detection)
 

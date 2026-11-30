@@ -280,6 +280,41 @@ class TestAsFreestyle(unittest.TestCase):
                          ("word ", 0.0, 0.3, True))
 
 
+class TestAsRap(unittest.TestCase):
+    """The option: the notes the pass finds to be without a pitch become rap notes."""
+
+    def test_the_notes_without_a_pitch_become_rap_notes_on_the_pitch_of_the_run(self):
+        segments = [_note(0.0, 0.3, note="D4"), _note(0.3, 0.6, note="A5"), _note(0.6, 0.9, note="F3", note_type="*"),
+                    _note(0.9, 1.2, note="G4"), _note(1.2, 1.5, note="C6")]
+        result = as_freestyle(segments, [False, True, True, False, True], as_rap=True)
+        self.assertEqual([(s.note_type, s.note) for s in result],
+                         [(":", "D4"), ("R", "D4"), ("R", "D4"), (":", "G4"), ("R", "G4")])
+
+    def test_freestyle_notes_that_were_there_before_stay_freestyle(self):
+        """Backing vocals of the lyrics, a segmentation model's freestyle notes: never scored rap notes,
+        also within a run of notes without a pitch (they go to its pitch, as without the option)."""
+        segments = [_note(0.0, 0.3, note="D4"), _note(0.3, 0.6, note="B4", note_type="F"), _note(0.6, 0.9, note="A5"),
+                    _note(0.9, 1.2, note="E3", note_type="F"), _note(1.2, 1.5, note="G4"),
+                    _note(1.5, 1.8, note="C5", note_type="F")]
+        result = as_freestyle(segments, [False, False, True, False, False, False], as_rap=True)
+        self.assertEqual([(s.note_type, s.note) for s in result],
+                         [(":", "D4"), ("F", "D4"), ("R", "D4"), ("F", "D4"), (":", "G4"), ("F", "C5")])
+        self.assertIs(result[5], segments[5])
+
+    def test_rap_notes_that_were_there_before_stay_as_they_are(self):
+        segments = [_note(0.0, 0.3, note="D4"), _note(0.3, 0.6, note="G4", note_type="R"),
+                    _note(0.6, 0.9, note="A5")]
+        result = as_freestyle(segments, [False, False, True], as_rap=True)
+        self.assertEqual([(s.note_type, s.note) for s in result], [(":", "D4"), ("R", "G4"), ("R", "D4")])
+        self.assertIs(result[1], segments[1])
+
+    def test_off_by_default(self):
+        segments = [_note(0.0, 0.3, note="D4"), _note(0.3, 0.6, note="B4", note_type="F"), _note(0.6, 0.9, note="A5")]
+        unpitched = [False, False, True]
+        self.assertEqual(as_freestyle(segments, unpitched), as_freestyle(segments, unpitched, as_rap=False))
+        self.assertEqual([s.note_type for s in as_freestyle(segments, unpitched)], [":", "F", "F"])
+
+
 class TestMarkUnpitchedNotes(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -304,6 +339,28 @@ class TestMarkUnpitchedNotes(unittest.TestCase):
         self.assertEqual({s.note for s in result[4:8]}, {"D4"})
         self.assertEqual([s.note for s in result[8:]], ["A5", "A5"])
         self.assertEqual("".join(s.note_type for s in segments), ":" * 10)
+
+    def test_as_rap_notes_with_the_option(self):
+        segments, pitched_data = self._song()
+        segments[5].note_type = "F"  # a backing vocal of the lyrics within the harsh vocals
+        result = mark_unpitched_notes(segments, pitched_data, self.stem, as_rap=True)
+        self.assertEqual("".join(s.note_type for s in result), "::::RFRR::")
+        self.assertEqual({s.note for s in result[4:8]}, {"D4"})
+
+    def test_the_option_changes_only_the_type_of_the_notes_without_a_pitch(self):
+        import contextlib
+        import io
+        segments, pitched_data = self._song()
+        segments[5].note_type = "F"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            freestyle = mark_unpitched_notes(segments, pitched_data, self.stem)
+            rap = mark_unpitched_notes(segments, pitched_data, self.stem, as_rap=True)
+        self.assertEqual([(s.start, s.end, s.note, s.word) for s in freestyle],
+                         [(s.start, s.end, s.note, s.word) for s in rap])
+        self.assertEqual("".join(s.note_type for s in freestyle), "::::FFFF::")
+        self.assertIn("charted as freestyle notes", out.getvalue())
+        self.assertIn("charted as rap notes", out.getvalue())
 
     def test_a_song_without_them_gives_the_notes_back(self):
         soundfile.write(self.stem, _voice(220.0, 2.0, 0.3).astype(np.float32), SAMPLE_RATE)

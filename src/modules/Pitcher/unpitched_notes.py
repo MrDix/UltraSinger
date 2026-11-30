@@ -38,6 +38,12 @@ Notes that are freestyle already (backing vocals of the lyrics, the
 segmentation model's freestyle notes) count as neighbours and stay
 freestyle; next to notes without a pitch they go to the pitch of that run,
 so a passage is charted on one height. Rap notes stay as they are.
+
+As an option (``as_rap``), the notes this pass finds to be without a pitch
+become rap notes (``R``) instead: the games score them by rhythm only, so
+any sound at the right time counts and the pitch is ignored. Only the notes
+the pass decides on: the freestyle notes that were there before stay
+freestyle notes (backing vocals never become scored notes).
 """
 
 import math
@@ -245,15 +251,19 @@ def find_unpitched_notes(midi_segments: list[MidiSegment], times: np.ndarray,
     return unpitched
 
 
-def as_freestyle(midi_segments: list[MidiSegment], unpitched: list[bool]) -> list[MidiSegment]:
-    """The notes with the *unpitched* ones as freestyle notes, each run of
-    freestyle notes with one of them on one pitch: that of the last sung
-    note before it (of the first sung note of the song for a run at its
-    start; in a song without a sung note, the middle one of their pitches).
+def as_freestyle(midi_segments: list[MidiSegment], unpitched: list[bool],
+                 as_rap: bool = False) -> list[MidiSegment]:
+    """The notes with the *unpitched* ones as freestyle notes (rap notes
+    with *as_rap*), each run of freestyle notes with one of them on one
+    pitch: that of the last sung note before it (of the first sung note of
+    the song for a run at its start; in a song without a sung note, the
+    middle one of their pitches).
 
     Freestyle notes that were there before (of the lyrics, of a segmentation
     model) and stand in such a run go to its pitch with it, so a passage
     never jumps between two heights; a run of them alone stays as it is.
+    They stay freestyle notes with *as_rap* too: only the *unpitched* notes
+    become rap notes.
     """
     sung = [segment.note for segment, flag in zip(midi_segments, unpitched)
             if not flag and segment.note_type in JUDGED_TYPES]
@@ -274,22 +284,26 @@ def as_freestyle(midi_segments: list[MidiSegment], unpitched: list[bool]) -> lis
         while end < len(result) and (unpitched[end] or result[end].note_type == "F"):
             end += 1
         if any(unpitched[index:end]):
-            result[index:end] = [replace(segment, note_type="F", note=pitch) for segment in result[index:end]]
+            result[index:end] = [
+                replace(segment, note_type="R" if as_rap and flag else "F", note=pitch)
+                for segment, flag in zip(result[index:end], unpitched[index:end])]
         index = end
     return result
 
 
 def mark_unpitched_notes(midi_segments: list[MidiSegment], pitched_data: PitchedData | None,
-                         vocal_audio_path: str) -> list[MidiSegment]:
+                         vocal_audio_path: str, as_rap: bool = False) -> list[MidiSegment]:
     """Make the notes that are sung without a pitch freestyle notes.
 
     Args:
         midi_segments: The notes, in order. Not changed.
         pitched_data: Pitch track of the vocal stem.
         vocal_audio_path: The vocal stem the pitch track is of.
+        as_rap: Make them rap notes instead (scored by rhythm only); the
+            freestyle notes that were there before stay freestyle notes.
 
     Returns:
-        The notes, those without a pitch as freestyle notes; the given list
+        The notes, those without a pitch as freestyle (or rap) notes; the given list
         when there is nothing to judge, the stem cannot be read or its
         analysis fails.
     """
@@ -310,6 +324,7 @@ def mark_unpitched_notes(midi_segments: list[MidiSegment], pitched_data: Pitched
     count = sum(unpitched)
     if not count:
         return midi_segments
+    charted_as = "rap notes (scored by rhythm only)" if as_rap else "freestyle notes"
     print(f"{ULTRASINGER_HEAD} {blue_highlighted(str(count))} of {len(midi_segments)} notes are sung without "
-          "a pitch (harsh vocals, shouting, whispering): charted as freestyle notes")
-    return as_freestyle(midi_segments, unpitched)
+          f"a pitch (harsh vocals, shouting, whispering): charted as {charted_as}")
+    return as_freestyle(midi_segments, unpitched, as_rap=as_rap)

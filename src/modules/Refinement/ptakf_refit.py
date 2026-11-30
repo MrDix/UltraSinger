@@ -431,7 +431,7 @@ def _refit(
     for orig, note in zip(midi_segments, parsed_notes, strict=True):
         covered.update(range(note.start_beat, note.start_beat + note.duration))
 
-        if orig.note_type in ("F", "R"):
+        if orig.note_type in ("F", "R", "G"):
             planned.append((note.start_beat, note.duration, orig.note,
                             orig.word, orig.note_type, orig.line_break_after))
             continue

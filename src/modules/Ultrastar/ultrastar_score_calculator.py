@@ -16,7 +16,7 @@ from modules.console_colors import (
     light_blue_highlighted,
     underlined,
 )
-from modules.Midi.midi_creator import create_midi_note_from_pitched_data
+from modules.Midi.midi_creator import create_midi_note_from_pitched_data, find_nearest_index
 from modules.Ultrastar.coverter.ultrastar_converter import (
     get_end_time_from_ultrastar,
     get_start_time_from_ultrastar,
@@ -27,6 +27,9 @@ from modules.Pitcher.pitched_data import PitchedData
 
 MAX_SONG_SCORE = 10000
 MAX_SONG_LINE_BONUS = 1000
+# A part of a rap note counts when the pitch track is this sure of a voice in
+# it (the confidence a note's pitch is taken from as well)
+VOICE_CONFIDENCE = 0.4
 
 
 class Points:
@@ -107,6 +110,18 @@ def print_score(score: Score) -> None:
     )
 
 
+def voice_in(start_time: float, end_time: float, pitched_data: PitchedData) -> bool:
+    """Whether the voice is there between *start_time* and *end_time*: a frame
+    of the pitch track (those nearest to the times, as for a note's pitch) is
+    more than ``VOICE_CONFIDENCE`` sure of a pitch."""
+    if len(pitched_data.times) == 0:
+        return False
+    start = find_nearest_index(pitched_data.times, start_time)
+    end = find_nearest_index(pitched_data.times, end_time)
+    confidences = pitched_data.confidence[start:max(end, start + 1)]
+    return any(confidence > VOICE_CONFIDENCE for confidence in confidences)
+
+
 def calculate_score(pitched_data: PitchedData, ultrastar_class: UltrastarTxtValue) -> (Score, Score):
     """Calculate score."""
 
@@ -137,6 +152,7 @@ def calculate_score(pitched_data: PitchedData, ultrastar_class: UltrastarTxtValu
 
         ultrastar_midi_note = ultrastar_note_to_midi_note(int(note_line.pitch))
         ultrastar_note = librosa.midi_to_note(ultrastar_midi_note)
+        is_rap = note_line.noteType in (UltrastarTxtNoteTypeTag.RAP.value, UltrastarTxtNoteTypeTag.RAP_GOLDEN.value)
 
         for part in range(parts):
             start = start_time + step_size * part
@@ -145,14 +161,20 @@ def calculate_score(pitched_data: PitchedData, ultrastar_class: UltrastarTxtValu
             if end_time < end or part == parts - 1:
                 end = end_time
 
-            midi_segment = create_midi_note_from_pitched_data(start, end, pitched_data, note_line.word)
+            if is_rap:
+                # The games score a rap note by rhythm only: a part counts
+                # when the voice is there, whatever its pitch
+                simple_hit = accurate_hit = voice_in(start, end, pitched_data)
+            else:
+                midi_segment = create_midi_note_from_pitched_data(start, end, pitched_data, note_line.word)
+                simple_hit = midi_segment.note[:-1] == ultrastar_note[:-1]  # Ignore octave high
+                accurate_hit = midi_segment.note == ultrastar_note
 
-            if midi_segment.note[:-1] == ultrastar_note[:-1]:
-                # Ignore octave high
+            if simple_hit:
                 simple_points = add_point(note_line.noteType, simple_points)
                 simple_part_line_bonus_points += 1
 
-            if midi_segment.note == ultrastar_note:
+            if accurate_hit:
                 # Octave high must be the same
                 accurate_points = add_point(note_line.noteType, accurate_points)
                 accurate_part_line_bonus_points += 1

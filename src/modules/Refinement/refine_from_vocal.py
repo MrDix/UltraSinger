@@ -33,6 +33,8 @@ from modules.Pitcher.pitched_data import PitchedData
 from modules.Midi.midi_creator import find_nearest_index
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted
 
+UNPITCHED_TYPES = ("F", "R", "G")  # freestyle and rap notes have no sung pitch to correct
+
 
 def _ptakf_tone_to_midi(tone: int) -> int:
     """Convert ptAKF tone index to MIDI note number.
@@ -87,8 +89,10 @@ def _write_temp_ultrastar_txt(
         word = seg.word if seg.word else "~"
         # A freestyle note has no pitch to be compared with the singing: the
         # scorer leaves it out, so it is neither re-pitched nor part of the
-        # score the GAP is searched with
-        note_type = "F" if seg.note_type == "F" else ":"
+        # score the GAP is searched with. A rap note has no pitch either, but
+        # the games score its rhythm: it stays a rap note, so the GAP search
+        # counts it as they do (golden ones count like the others here)
+        note_type = seg.note_type if seg.note_type in ("F", "R") else "R" if seg.note_type == "G" else ":"
         lines.append(f"{note_type} {start_beat} {duration} {pitch} {word}")
 
     lines.append("E")
@@ -253,8 +257,8 @@ def refine_pitch_with_uscore(
     for i, (seg, ns) in enumerate(
         zip(midi_segments, all_note_scores, strict=True)
     ):
-        if seg.note_type == "F":
-            continue  # no pitch to correct (the scorer has no tone for it in either audio)
+        if seg.note_type in UNPITCHED_TYPES:
+            continue  # no pitch to correct (freestyle and rap notes are charted without a sung pitch)
         if fallback_audio_path and ns.beats_total > 0 and not any(t >= 0 for t in ns.detected_tones):
             unchecked.append(i)
             continue

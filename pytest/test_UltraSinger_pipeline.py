@@ -1635,9 +1635,10 @@ class TestNotesComparedWithTheVocalStem(unittest.TestCase):
         def stem_track(data, stem_path):
             return stem_path
 
-        def freestyle(segments, track, stem_path):
+        def freestyle(segments, track, stem_path, as_rap=False):
             calls.append(("freestyle", track))
             self.assertEqual(stem_path, "stem.wav")
+            self.as_rap = as_rap
             return segments
 
         def steady(segments, track):
@@ -1706,6 +1707,12 @@ class TestNotesComparedWithTheVocalStem(unittest.TestCase):
 
     def test_no_clear_steps_without_the_pitch_change_split(self):
         self.assertNotIn("clear steps", [name for name, _ in self._passes(pitch_change_split=False)])
+
+    def test_the_notes_without_a_pitch_become_rap_notes_only_with_the_option(self):
+        self._passes()
+        self.assertFalse(self.as_rap)
+        self._passes(unpitched_as_rap=True)
+        self.assertTrue(self.as_rap)
 
     def test_the_freestyle_detection_can_be_turned_off(self):
         self.assertNotIn("freestyle", [name for name, _ in self._passes(freestyle_detection=False)])

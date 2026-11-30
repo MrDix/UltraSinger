@@ -167,6 +167,10 @@ class Settings:
     # Freestyle detection — notes that are sung without a pitch (harsh vocals,
     # shouting, whispering) become UltraStar freestyle notes (displayed but not scored)
     freestyle_detection = True
+    # With the freestyle detection: the notes it finds to be without a pitch
+    # become rap notes (scored by rhythm only) instead of freestyle notes; the
+    # freestyle notes that were there before (backing vocals) stay freestyle
+    unpitched_as_rap = False
 
     # Denoise
     denoise_noise_reduction = 20  # Noise reduction in dB (0.01-97, default: 20). Previous default was 70 which destroyed vocal nuances needed by Whisper.
