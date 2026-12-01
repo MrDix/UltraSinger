@@ -169,7 +169,7 @@ def print_help() -> None:
                             karaoke separation of the vocal stem) whenever that stem kept at least 80 % of the
                             singing; this avoids charting harmonies or backing vocals. Use this flag to take the
                             pitches from the full vocal stem instead (saves the extra separation, e.g. on a CPU).
-                            The separation is skipped when the GPU has less than about 2.2 GB free.
+                            The separation is skipped when the GPU has less than about 2.5 GB free.
     --pitch_context         off|balanced|strong, default off. With a segmentation model and a pitch context model
                             (--pitch_context_model): move single notes by up to two semitones, from the pitch that
                             was sung to the pitch a hand-made chart would write, judged from the note's pitch

@@ -38,7 +38,7 @@ dependencies = [
     "torchaudio==2.8.0",
     "torchvision==0.23.0",
     "torchfcpe>=0.0.4",
-    "audio-separator>=0.25",
+    "audio-separator>=0.36",
     # Qwen3-ASR transcriber (--transcriber)
     "qwen-asr==0.0.6",
     # Phonemes of the lyrics for the phoneme word starts (eSpeak NG library

@@ -3902,7 +3902,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "audio-separator", specifier = ">=0.25" },
+    { name = "audio-separator", specifier = ">=0.36" },
     { name = "bgutil-ytdlp-pot-provider", marker = "extra == 'potoken'", specifier = ">=2.0.2,<3" },
     { name = "black", marker = "extra == 'dev'" },
     { name = "chardet", specifier = "<6.0.0" },
