@@ -18,14 +18,14 @@ from modules.console_colors import ULTRASINGER_HEAD
 from modules.DeviceDetection.device_detection import free_gpu_memory, release_gpu_memory
 from modules.Segmentation.features import VOICED_CONFIDENCE, VocalAnalysis
 
-KARAOKE_MODEL = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
+KARAOKE_MODEL = "mel_band_roformer_karaoke_gabox_v2.ckpt"
 # The lead stem must keep at least this share of the vocal stem's voiced time
 MIN_VOICED_RATIO = 0.8
-# Free GPU memory the karaoke separation needs: it peaked at 1.7 GB, plus
+# Free GPU memory the karaoke separation needs: it peaked at 2.0 GB, plus
 # room for PyTorch's memory cache. With much less, the driver moves it into
 # shared system memory, where it ran some 30 times slower (49 instead of 2
 # minutes).
-MIN_FREE_GPU_BYTES = int(2.2 * 2 ** 30)
+MIN_FREE_GPU_BYTES = int(2.5 * 2 ** 30)
 
 
 class NotEnoughGpuMemory(RuntimeError):

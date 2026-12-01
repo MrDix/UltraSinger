@@ -751,6 +751,18 @@ class TestLeadVocalPitch:
         assert chosen is None and ratio == pytest.approx(0.7)
         assert lead_vocal.choose_pitch_source(vocals, None) == (None, 0.0)
 
+    def test_karaoke_model_is_known_to_the_separator(self):
+        # The separator downloads only the models it lists; a renamed or unknown
+        # model would make every lead-vocal separation fail at run time.
+        import json
+        from pathlib import Path
+
+        import audio_separator
+
+        listed = json.loads((Path(audio_separator.__file__).parent / "models.json").read_text(encoding="utf-8"))
+        roformers = listed["roformer_download_list"].values()
+        assert any(lead_vocal.KARAOKE_MODEL in files for files in roformers)
+
     def test_separation_is_cached(self, tmp_path, monkeypatch):
         calls = []
 
@@ -889,7 +901,7 @@ class TestSegmenterLeadPitch:
 
     def test_too_little_gpu_memory_falls_back(self, tmp_path, monkeypatch, capsys):
         def no_memory(p, c, **kw):
-            raise lead_vocal.NotEnoughGpuMemory("only 1.0 GB of GPU memory free, the separation needs about 2.2 GB")
+            raise lead_vocal.NotEnoughGpuMemory("only 1.0 GB of GPU memory free, the separation needs about 2.5 GB")
         result, seen = self._run(tmp_path, monkeypatch, no_memory)
         assert result.segments and seen["pitch_analysis"] is None and seen["check_analysis"] is None
         assert "lead-vocal pitch skipped: only 1.0 GB" in capsys.readouterr().out
