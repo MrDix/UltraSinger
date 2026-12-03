@@ -1425,9 +1425,12 @@ def _chart_confidence(process_data: ProcessData, ultrastar_file_output: str, seg
         if not model_path:
             from modules.Confidence.model import fetch_chart_confidence_model
 
-            model_path = fetch_chart_confidence_model(repo, settings.segmentation_model_token)
+            why: list[str] = []
+            model_path = fetch_chart_confidence_model(repo, settings.segmentation_model_token, reasons=why)
             if not model_path:
                 reason = f"no model could be had from the {_chart_confidence_model_name()}"
+                if why:
+                    reason += f": {why[0]}"
                 print(f"{ULTRASINGER_HEAD} Chart confidence: not estimated - {reason}")
                 return f"not estimated - {reason}"
         if uscore_result:

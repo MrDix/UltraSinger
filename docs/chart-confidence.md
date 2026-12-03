@@ -102,7 +102,10 @@ the model can come from it as well: put the file into the root of the
 repository as `chart_confidence.npz`. Without a local
 `--chart_confidence_model` file it is downloaded from there with the same
 access token, cached, and only kept when it arrived complete and loads as a
-chart confidence model. A repository that has no such file is no error.
+chart confidence model. A repository that has no such file is no error;
+that answer is remembered for an hour (for the same access token), so the
+repository is not asked on every conversion. A file put there later is
+found at the latest an hour after.
 
 ```commandline
 uv run python src/UltraSinger.py -i "song.mp3" --segmentation_model_repo owner/models-repo

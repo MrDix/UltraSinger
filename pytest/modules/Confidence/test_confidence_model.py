@@ -223,6 +223,44 @@ class TestModelOfARepository:
             assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) is None
         asked.assert_called_once()
 
+    def test_another_token_asks_again(self, tmp_path):
+        with patch("modules.repository.remote_file", side_effect=self._http_error(404)):
+            assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) is None
+        marker = next(tmp_path.rglob("*" + M.MISSING_SUFFIX))
+        assert "tok" not in marker.read_text(encoding="utf-8")  # only a hash of it is kept
+        with patch("modules.repository.remote_file", return_value=("0" * 40, 10)) as asked, \
+                patch("modules.repository.fetch_file", return_value="cached.npz"):
+            assert M.fetch_chart_confidence_model("owner/repo", token="tok", cache=tmp_path) == "cached.npz"
+        asked.assert_called_once()
+        assert not marker.exists()  # the model is there now: the marker is gone
+
+    def test_a_marker_from_the_future_does_not_block(self, tmp_path):
+        import os
+        import time
+
+        with patch("modules.repository.remote_file", side_effect=self._http_error(404)):
+            M.fetch_chart_confidence_model("owner/repo", cache=tmp_path)
+        marker = next(tmp_path.rglob("*" + M.MISSING_SUFFIX))
+        future = time.time() + 7 * 24 * 3600
+        os.utime(marker, (future, future))
+        with patch("modules.repository.remote_file", side_effect=self._http_error(404)) as asked:
+            assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) is None
+        asked.assert_called_once()
+
+    def test_the_reason_is_handed_to_the_caller(self, tmp_path):
+        import urllib.error
+
+        why: list[str] = []
+        with patch("modules.repository.remote_file", side_effect=self._http_error(404)):
+            M.fetch_chart_confidence_model("owner/repo", cache=tmp_path, reasons=why)
+            M.fetch_chart_confidence_model("owner/repo", cache=tmp_path, reasons=why)
+        assert "has no chart_confidence.npz" in why[0]
+        assert "less than an hour ago" in why[1]
+        why.clear()
+        with patch("modules.repository.remote_file", side_effect=urllib.error.URLError("certificate verify failed")):
+            M.fetch_chart_confidence_model("other/repo", cache=tmp_path, reasons=why)
+        assert "could not be reached" in why[0] and "certificate" in why[0]
+
     def test_no_network_and_no_copy_is_no_warning(self, capsys, tmp_path):
         import urllib.error
 

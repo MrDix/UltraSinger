@@ -129,6 +129,16 @@ class TestChartConfidenceStep(unittest.TestCase):
                                  "owner/repo/chart_confidence.npz")
         self.assertEqual(out.count("\n"), 1)
 
+    def test_the_reason_of_the_repository_is_told_in_the_one_line(self):
+        def fetch(repo, token, reasons=None):
+            reasons.append("it has no chart_confidence.npz")
+
+        with patch("modules.Confidence.model.fetch_chart_confidence_model", side_effect=fetch):
+            result, out = self._run(segmentation_model_repo="owner/repo")
+        self.assertEqual(result, "not estimated - no model could be had from the repository "
+                                 "owner/repo/chart_confidence.npz: it has no chart_confidence.npz")
+        self.assertEqual(out.count("\n"), 1)
+
     def test_no_error_reaches_the_conversion(self):
         before = self.txt.read_bytes()
         for target in ("modules.Confidence.chart_confidence.estimate",
