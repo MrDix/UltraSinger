@@ -382,7 +382,9 @@ def fetch_chart_confidence_model(repo: str, token: str | None = None, cache: Pat
     except urllib.error.HTTPError as e:
         if e.code == 404:
             _note_missing(missing, token)
-            told.append(f"it has no {DEFAULT_MODEL_FILE} (or may not be read without a token)")
+            told.append(f"it has no {DEFAULT_MODEL_FILE} "
+                        + ("(or may not be read with this access token)" if token
+                           else "(a private repository needs an access token)"))
             return None
     except (urllib.error.URLError, OSError) as e:
         if missing is not None:  # no network and no cached copy: nothing fetch_file could fall back to
