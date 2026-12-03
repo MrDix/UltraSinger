@@ -23,6 +23,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass
 
+from modules.Confidence import pipeline_numbers
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted
 from modules.DeviceDetection.device_detection import free_gpu_memory, release_gpu_memory
 from modules.Speech_Recognition.TranscriptionResult import TranscriptionResult
@@ -242,6 +243,7 @@ def _with_spans_heard_again(words: list, spans: list[tuple[float, float]], audio
     found = [w for w in found if w.start is not None and any(start <= w.start < end for start, end in spans)]
     print(f"{ULTRASINGER_HEAD} Transcribed {len(spans)} sung {'part' if len(spans) == 1 else 'parts'} without "
           f"words once more: {blue_highlighted(str(len(found)))} words")
+    pipeline_numbers.note(pipeline_numbers.TRANSCRIBED_AGAIN, len(spans))
     # each found word before the first word that starts after it; the order of the others stays
     out = list(words)
     for w in sorted(found, key=lambda w: w.start):

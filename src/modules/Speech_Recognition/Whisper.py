@@ -16,6 +16,7 @@ from torch.cuda import OutOfMemoryError
 
 from modules.DeviceDetection.device_detection import release_gpu_memory
 from modules.Speech_Recognition.TranscriptionResult import TranscriptionResult
+from modules.Confidence import pipeline_numbers
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted, red_highlighted
 from modules.Speech_Recognition.TranscribedData import TranscribedData, from_whisper
 from modules.Speech_Recognition.sung_text import sung_words
@@ -129,6 +130,7 @@ def detect_language_with_confidence(audio_path: str, device: str = "cpu",
         f"{ULTRASINGER_HEAD} Language detected: "
         f"{blue_highlighted(language)} ({probability:.0%} confidence)"
     )
+    pipeline_numbers.note(pipeline_numbers.LANGUAGE_DETECTED, language, pipeline_numbers.percent(probability))
 
     if probability < _LANG_CONFIDENCE_THRESHOLD:
         if language not in CORE_LANGUAGES:

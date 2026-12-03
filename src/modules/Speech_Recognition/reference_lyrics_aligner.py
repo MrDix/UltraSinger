@@ -42,6 +42,7 @@ from typing import Optional
 import librosa
 import numpy as np
 
+from modules.Confidence import pipeline_numbers
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted
 from modules.DeviceDetection.device_detection import free_gpu_memory, is_out_of_memory, release_gpu_memory
 from modules.Midi.MidiSegment import MidiSegment
@@ -488,6 +489,7 @@ def align_lyrics_to_audio(
         f"{blue_highlighted(str(len(words)))} of "
         f"{blue_highlighted(str(total_lrc_words))} words aligned"
     )
+    pipeline_numbers.note(pipeline_numbers.REFERENCE_ALIGNMENT, len(words), total_lrc_words)
 
     return words
 
@@ -607,6 +609,7 @@ def _print_line_check(result, line_time: str) -> None:
         f"{ULTRASINGER_HEAD} Lyrics alignment: {blue_highlighted(str(result.fit))} of "
         f"{blue_highlighted(str(result.lines))} lines at their {line_time} ({result.emission}, {end})"
     )
+    pipeline_numbers.note(pipeline_numbers.LYRICS_ALIGNMENT, result.fit, result.lines)
     changes = []
     if result.moved:
         changes.append(f"moved {_count_lines(result.moved)} to their {line_time}")
@@ -1191,6 +1194,7 @@ def _notes_from_words(
             f"{ULTRASINGER_HEAD} Trimmed {blue_highlighted(str(trimmed_count))} "
             f"words to voiced regions"
         )
+        pipeline_numbers.note(pipeline_numbers.WORDS_TRIMMED, trimmed_count)
 
     # Step 2c: Split long notes at silence gaps.
     # Within long words (>1.5s), the singer may pause (breath marks,
@@ -1681,6 +1685,8 @@ def create_midi_segments_from_checked_synced_lyrics(
         texts, check.backing_sung = _lead_brackets([seg["text"] for seg in segments], lines, transcription_words)
         segments = [{"text": texts[i], "start": checked.times[i]} for i in kept]
     print(f"{ULTRASINGER_HEAD} Synced lyrics checked by the transcription: {check}")
+    if check.checked:
+        pipeline_numbers.note(pipeline_numbers.SYNCED_LYRICS_CHECK, check.confirmed, check.lines)
     if not segments:
         return [], check
 

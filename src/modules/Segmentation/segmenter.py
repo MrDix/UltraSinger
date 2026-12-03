@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import NamedTuple
 
+from modules.Confidence import pipeline_numbers
 from modules.Midi.MidiSegment import MidiSegment
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted
 
@@ -30,6 +31,9 @@ class ModelSegmentation(NamedTuple):
     segments: list[MidiSegment]
     pitch_audio_path: str  # the stem the note pitches were taken from (lead or full vocal)
     heard_starts: int | None = None  # words started where a transcription heard them (None: not looked at)
+    # What the model saw on the vocal stem (modules.Confidence.chart_confidence.SegmentationFrames):
+    # the chart confidence estimator rates the finished chart with it
+    frames: object | None = None
 
 
 class LeadStem(NamedTuple):
@@ -60,9 +64,21 @@ def _lead_pitch(vocal_analysis, vocals_path: str, cache_folder: str | None,
     if lead is None:
         print(f"{ULTRASINGER_HEAD} Lead-vocal pitch not used: the lead stem keeps only {ratio:.0%} of the "
               f"singing (needs {MIN_VOICED_RATIO:.0%})")
+        pipeline_numbers.note(pipeline_numbers.LEAD_VOCAL_UNUSED, pipeline_numbers.percent(ratio))
         return LeadStem(lead_path, lead_analysis, False)
     print(f"{ULTRASINGER_HEAD} Note pitches from the lead vocal (keeps {ratio:.0%} of the singing)")
+    pipeline_numbers.note(pipeline_numbers.LEAD_VOCAL_USED, pipeline_numbers.percent(ratio))
     return LeadStem(lead_path, lead, True)
+
+
+def _frames(probs, onset, analysis):
+    """What the model saw, for the chart confidence; None when it cannot be kept."""
+    try:
+        from modules.Confidence.chart_confidence import SegmentationFrames
+
+        return SegmentationFrames(probs, onset, analysis.rms)
+    except Exception:  # noqa: BLE001 - the notes do not depend on it
+        return None
 
 
 def lock_pitches(segments: list[MidiSegment], notes) -> int:
@@ -168,9 +184,11 @@ def segment_with_model(
         freestyle = sum(1 for s in segments if s.note_type == "F")
         print(f"{ULTRASINGER_HEAD} Model segmentation: {len(segments)} notes "
               f"({freestyle} freestyle, {locked} with a well-tracked pitch) from {len(syllables)} syllables")
+        pipeline_numbers.note(pipeline_numbers.MODEL_SEGMENTATION, len(segments), freestyle, locked, len(syllables))
         if heard_starts:
             print(f"{ULTRASINGER_HEAD} {heard_starts} words start where the transcription heard them")
-        return ModelSegmentation(segments, pitch_audio_path, heard_starts)
+            pipeline_numbers.note(pipeline_numbers.HEARD_WORD_STARTS, heard_starts)
+        return ModelSegmentation(segments, pitch_audio_path, heard_starts, _frames(probs, onset, analysis))
     except Exception as e:  # noqa: BLE001 - fail open, never lose the chart
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} model segmentation failed ({e!r}) "
               f"- keeping word-based notes")

@@ -75,6 +75,7 @@ from modules.Midi.midi_creator import (
     correct_vocal_center,
     create_midi_file,
 )
+from modules.Confidence import pipeline_numbers
 from modules.Midi.MidiSegment import MidiSegment
 from modules.Midi.note_length_calculator import get_thirtytwo_note_second, get_sixteenth_note_second
 from modules.Pitcher.Pitcher import (
@@ -255,6 +256,12 @@ def run() -> tuple[str, Score, Score]:
     if settings.write_settings_info:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Settings info file will be written')}")
 
+    if settings.chart_confidence and settings.chart_confidence_model:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Chart confidence: {os.path.basename(settings.chart_confidence_model)}')}")
+
+    # (the numbers the steps note about their work are those of this conversion)
+    pipeline_numbers.reset()
+
     # (before anything is downloaded or made)
     lyrics_of_option = _check_lyrics_options()
 
@@ -397,6 +404,7 @@ def run() -> tuple[str, Score, Score]:
                         + (" (it may run to check their times)"
                            if settings.check_synced_lyrics and not remote_first else "")
                     )
+                    pipeline_numbers.note(pipeline_numbers.SYNCED_LYRICS_FOUND)
             if early_plain and (whisper_skipped or remote_first):
                 use_lyrics, lyrics_language = _lyrics_language_check(
                     early_lyrics_info, early_plain, process_data.media_info.language, language_is_confident,
@@ -810,6 +818,7 @@ def run() -> tuple[str, Score, Score]:
     # separated vocal; the word segments above only provide lyrics and timing.
     # Fails open: on any problem the word-based segments are kept.
     model_segmentation_used = False
+    segmentation_frames = None  # what the model saw on the vocal stem (for the chart confidence)
     # Audio the note pitches come from. The steps below that compare the notes
     # with the singing (refinement, ptAKF refit, game score) use the same audio,
     # so they do not pull lead-vocal pitches back to a louder backing voice.
@@ -850,6 +859,7 @@ def run() -> tuple[str, Score, Score]:
             process_data.midi_segments = model_result.segments
             note_pitch_audio = model_result.pitch_audio_path
             model_segmentation_used = True
+            segmentation_frames = getattr(model_result, "frames", None)
             heard_starts = getattr(model_result, "heard_starts", None)
             if heard_starts is not None:
                 heard_word_starts_result = f"{heard_starts} words start where they were heard"
@@ -1178,6 +1188,13 @@ def run() -> tuple[str, Score, Score]:
                 ultrastar_file_output, uscore_result["medium"]["total_pct"]
             )
 
+    # Chart confidence — how close the finished chart is expected to be to a
+    # hand-made one, and which of its lines are doubtful. Only told (log, a
+    # JSON file next to the chart, the info file): the chart stays as it is.
+    chart_confidence_result = _chart_confidence(
+        process_data, ultrastar_file_output, segmentation_frames, model_segmentation_used, notes_refit,
+        uscore_result)
+
     # Create Midi
     if settings.create_midi:
         create_midi_file(process_data.media_info.bpm, settings.output_folder_path, process_data.midi_segments,
@@ -1213,6 +1230,7 @@ def run() -> tuple[str, Score, Score]:
             plain_from_synced=process_data.plain_lyrics_from_synced,
             model_segmentation_used=model_segmentation_used,
             pitch_context_result=pitch_context_result,
+            chart_confidence_result=chart_confidence_result,
             phoneme_word_starts_result=phoneme_word_starts_result,
             heard_word_starts_result=heard_word_starts_result,
             lyrics_source=process_data.lyrics_source,
@@ -1358,6 +1376,67 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
             return PitchContextResult(False, reason=reason)
     return correct_note_pitches(
         process_data.midi_segments, track, model_path, settings.pitch_context)
+
+
+def _chart_confidence_model_name() -> str | None:
+    """What names the chart confidence model in the messages: the name of the
+    local file, else the file of the model repository. None when neither is set."""
+    from modules.Confidence.model import DEFAULT_MODEL_FILE
+
+    if settings.chart_confidence_model:
+        return os.path.basename(settings.chart_confidence_model)
+    repo = _model_repository()
+    return f"repository {repo}/{DEFAULT_MODEL_FILE}" if repo else None
+
+
+def _chart_confidence(process_data: ProcessData, ultrastar_file_output: str, segmentation_frames,
+                      model_segmentation_used: bool, notes_refit: bool,
+                      uscore_result: "dict[str, dict] | None") -> "ChartConfidence | str | None":
+    """Rate the finished chart (see ``modules.Confidence``): the result, the
+    reason why there is none, or None when the step is off or no model is set
+    at all (nothing is told then). Never raises and never changes the chart.
+
+    Only for the notes of the segmentation model as the conversion makes them
+    by default: the estimator is trained on such charts and needs what the
+    model saw. A local model file wins; otherwise the model is the file
+    ``chart_confidence.npz`` of the model repository, if one is set.
+    """
+    if not settings.chart_confidence:
+        return None
+    repo = _model_repository()
+    if not settings.chart_confidence_model and not (settings.segmentation_model or repo):
+        return None
+    try:
+        from modules.Confidence.chart_confidence import estimate
+
+        reason = None
+        if settings.ignore_audio or not model_segmentation_used or segmentation_frames is None:
+            reason = "the notes are not from a segmentation model"
+        elif notes_refit:
+            reason = "the notes are refit to the games' pitch detection (ptAKF refit)"
+        elif not settings.chart_confidence_model and not repo:
+            reason = "no model is set (--chart_confidence_model, or chart_confidence.npz in a model repository)"
+        if reason:
+            print(f"{ULTRASINGER_HEAD} Chart confidence: not estimated - {reason}")
+            return f"not estimated - {reason}"
+        model_path = settings.chart_confidence_model
+        if not model_path:
+            from modules.Confidence.model import fetch_chart_confidence_model
+
+            model_path = fetch_chart_confidence_model(repo, settings.segmentation_model_token)
+            if not model_path:
+                reason = f"no model could be had from the {_chart_confidence_model_name()}"
+                print(f"{ULTRASINGER_HEAD} Chart confidence: not estimated - {reason}")
+                return f"not estimated - {reason}"
+        if uscore_result:
+            pipeline_numbers.note(pipeline_numbers.GAME_SCORE,
+                                  *(uscore_result[level]["total_pct"] for level in ("easy", "medium", "hard")))
+        return estimate(ultrastar_file_output, model_path, process_data.pitched_data, segmentation_frames,
+                        pipeline_numbers.snapshot())
+    except Exception as e:  # noqa: BLE001 - a rating of the chart must never cost the conversion
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the chart confidence could not be estimated "
+              f"({e!r})")
+        return f"not estimated - failed ({e!r})"
 
 
 def _cover_of_special_version(process_data: ProcessData) -> None:
@@ -1532,6 +1611,7 @@ def _write_settings_info_file(
         plain_from_synced: bool = False,
         model_segmentation_used: bool = False,
         pitch_context_result: "PitchContextResult | None" = None,
+        chart_confidence_result: "ChartConfidence | str | None" = None,
         phoneme_word_starts_result: str | None = None,
         heard_word_starts_result: str | None = None,
         lyrics_source: str | None = None,
@@ -1731,6 +1811,14 @@ def _write_settings_info_file(
                 pitch_context_model = _pitch_context_model_name() or "no model file"
                 f.write(f"  Pitch context:            {settings.pitch_context} ({pitch_context_model}): "
                         f"{pitch_context_result or 'not applied'}\n")
+            if not settings.chart_confidence:
+                f.write("  Chart confidence:         off\n")
+            elif chart_confidence_result is None:
+                f.write("  Chart confidence:         not estimated (no model)\n")
+            else:
+                told = (chart_confidence_result if isinstance(chart_confidence_result, str)
+                        else chart_confidence_result.summary())
+                f.write(f"  Chart confidence:         {told} ({_chart_confidence_model_name() or 'no model'})\n")
             rap_info = (" (notes without a pitch as rap notes)"
                         if settings.freestyle_detection and settings.unpitched_as_rap else "")
             f.write(f"  Freestyle detection:      {settings.freestyle_detection}{rap_info}\n")
@@ -3514,6 +3602,12 @@ def init_settings(argv: list[str]) -> Settings:
             settings.pitch_context_model = arg or None
         elif opt == "--pitch_context_model_repo":
             settings.pitch_context_model_repo = arg or None
+        elif opt == "--disable_chart_confidence":
+            settings.chart_confidence = False
+        elif opt == "--chart_confidence_model":
+            # A missing file is not fatal: the step says so and the chart is not rated
+            # (e.g. a stale path in a saved GUI config).
+            settings.chart_confidence_model = arg or None
         elif opt in ("--disable_lyrics_lookup"):
             settings.lyrics_lookup = False
         elif opt == "--lyrics_file":
@@ -3731,6 +3825,8 @@ def arg_options():
         "pitch_context=",
         "pitch_context_model=",
         "pitch_context_model_repo=",
+        "disable_chart_confidence",
+        "chart_confidence_model=",
         "disable_lyrics_lookup",
         "lyrics_file=",
         "lyrics_sources_dir=",

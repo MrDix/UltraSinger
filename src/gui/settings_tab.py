@@ -960,6 +960,46 @@ class ConversionSettingsForm(QWidget):
                      "conversion says so and goes on without it.",
                      reset_callback=lambda: self._set_pitch_context(_DEFAULTS["pitch_context"]))
 
+        self._chart_confidence = ToggleSwitch(
+            checked=not self._config.get("disable_chart_confidence", False)
+        )
+        card.add_toggle_row("Chart Confidence", self._chart_confidence,
+                            "Only with a Segmentation Model and a Chart Confidence Model: rate the "
+                            "finished chart without any reference. The conversion tells how much "
+                            "agreement with a hand-made chart it expects (in percent, with a traffic "
+                            "light: red for the charts it expects among the worst fifth) and which "
+                            "chart lines are doubtful, by line number and first words. The same is "
+                            "written to a small file next to the chart (\"<song> [Confidence].json\"). "
+                            "The chart itself is never changed. On by default; without a model the "
+                            "conversion says so in one line and goes on.",
+                            reset_callback=lambda: self._chart_confidence.setChecked(
+                                not _DEFAULTS["disable_chart_confidence"]))
+        chart_confidence_model_tooltip = (
+            "Trained chart confidence model (.npz) for the Chart Confidence setting above. "
+            "No model is shipped: it is trained with tools/train_chart_confidence.py from "
+            "charts generated for songs that have a hand-made chart (see "
+            "docs/chart-confidence.md). Leave empty to use the file chart_confidence.npz "
+            "of the Model Repository, if one is set."
+        )
+        self._chart_confidence_model = QLineEdit()
+        self._chart_confidence_model.setPlaceholderText(
+            "Optional: trained model file (.npz); empty = from the Model Repository")
+        self._chart_confidence_model.setText(self._config.get("chart_confidence_model", ""))
+        chart_confidence_row = QHBoxLayout()
+        chart_confidence_row.setContentsMargins(0, 0, 0, 0)
+        chart_confidence_row.addWidget(self._chart_confidence_model, 1)
+        chart_confidence_browse = QPushButton("Browse")
+        chart_confidence_browse.setToolTip("Pick a trained chart confidence model file (.npz).")
+        chart_confidence_browse.clicked.connect(
+            lambda: self._browse_file(self._chart_confidence_model, "Chart confidence model (*.npz)")
+        )
+        chart_confidence_row.addWidget(chart_confidence_browse)
+        chart_confidence_container = QWidget()
+        chart_confidence_container.setLayout(chart_confidence_row)
+        card.add_row("Chart Confidence Model", chart_confidence_container, chart_confidence_model_tooltip,
+                     reset_callback=lambda: self._chart_confidence_model.setText(
+                         _DEFAULTS["chart_confidence_model"]))
+
         self._vocal_gap_fill = ToggleSwitch(
             checked=self._config.get("vocal_gap_fill", False)
         )
@@ -1954,6 +1994,8 @@ class ConversionSettingsForm(QWidget):
             "lead_vocal_pitch": self._lead_vocal_pitch.isChecked(),
             "pitch_context": self._pitch_context.currentData(),
             "pitch_context_model": self._pitch_context_model.text().strip(),
+            "disable_chart_confidence": not self._chart_confidence.isChecked(),
+            "chart_confidence_model": self._chart_confidence_model.text().strip(),
             "keep_numbers": self._keep_numbers.isChecked(),
             "disable_lyrics_lookup": not self._lyrics_lookup.isChecked(),
             "disable_reference_lyrics": not self._reference_lyrics.isChecked(),

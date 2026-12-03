@@ -57,6 +57,8 @@ class Settings:
     pitch_context = "off"  # off|balanced|strong: move segmentation-model notes by up to 2 semitones to the pitch their musical context suggests (needs pitch_context_model)
     pitch_context_model = None  # Path to a trained pitch context model (.npz, see tools/train_pitch_context.py); None = pitch_context.npz of the model repository, if one is set
     pitch_context_model_repo = None  # Repository "owner/repo[/path]" of the pitch context model, when it is not pitch_context.npz in the repository of segmentation_model_repo
+    chart_confidence = True  # With a segmentation model and a chart confidence model: rate the finished chart (expected agreement with a hand-made chart, doubtful lines); the chart itself is never changed
+    chart_confidence_model = None  # Path to a trained chart confidence model (.npz, see tools/train_chart_confidence.py); None = chart_confidence.npz of the model repository, if one is set
     lyrics_lookup = True  # Look up reference lyrics from LRCLIB and correct Whisper transcription
     lyrics_file = None  # Text file with the lyrics of the song (plain lines or LRC), used instead of a lookup; None = the file next to the input file under its name (.lrc, .txt), if there is one
     lyrics_sources_dir = None  # Folder of the user's own lyrics sources (Python files with find_lyrics); None = lyrics_sources in the settings folder

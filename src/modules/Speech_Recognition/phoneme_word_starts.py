@@ -26,6 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
+from modules.Confidence import pipeline_numbers
 from modules.Midi.MidiSegment import MidiSegment
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted
 
@@ -415,6 +416,7 @@ def correct_word_starts(segments: list[MidiSegment], vocals_path: str, language:
         return segments, "no word starts earlier"
     moved = f"{len(moves)} word starts earlier" if len(moves) == 1 else f"{len(moves)} words start earlier"
     print(f"{ULTRASINGER_HEAD} Phoneme word starts: {blue_highlighted(moved)}, where their sounds begin")
+    pipeline_numbers.note(pipeline_numbers.PHONEME_WORD_STARTS, len(moves))
     return move_word_starts(segments, moves), moved
 
 

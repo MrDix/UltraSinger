@@ -53,6 +53,7 @@ from dataclasses import replace
 import librosa
 import numpy as np
 
+from modules.Confidence import pipeline_numbers
 from modules.Midi.MidiSegment import MidiSegment
 from modules.Pitcher.pitched_data import PitchedData
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted
@@ -340,4 +341,5 @@ def mark_unpitched_notes(midi_segments: list[MidiSegment], pitched_data: Pitched
     charted_as = "rap notes (scored by rhythm only)" if as_rap else "freestyle notes"
     print(f"{ULTRASINGER_HEAD} {blue_highlighted(str(count))} of {len(midi_segments)} notes are sung without "
           f"a pitch (harsh vocals, shouting, whispering): charted as {charted_as}")
+    pipeline_numbers.note(pipeline_numbers.UNPITCHED_NOTES, count, len(midi_segments))
     return as_freestyle(midi_segments, unpitched, as_rap=as_rap)

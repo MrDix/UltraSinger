@@ -76,7 +76,8 @@ PER_SONG_SETTINGS = frozenset(
 # does it switch on the plugins of the repository (downloaded code).
 _NOT_IMPORTED = frozenset({
     "ffmpeg_path", "musescore_path", "cache_folder", "segmentation_model",
-    "segmentation_model_repo", "repository_plugins", "pitch_context_model", "whisper_model", "whisper_align_model",
+    "segmentation_model_repo", "repository_plugins", "pitch_context_model", "chart_confidence_model",
+    "whisper_model", "whisper_align_model",
     "audio_separator_model", "demucs_model", "remote_stt_api_base_url",
     "remote_stt_model",
 })
