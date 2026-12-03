@@ -89,7 +89,7 @@ class TestChartConfidenceStep(unittest.TestCase):
 
     def test_one_line_when_the_notes_are_not_the_models(self):
         cases = (
-            ({"frames": None}, "the notes are not from a segmentation model"),
+            ({"frames": None}, "what the segmentation model saw could not be kept"),
             ({"model_segmentation_used": False}, "the notes are not from a segmentation model"),
             ({"ignore_audio": True}, "the notes are not from a segmentation model"),
             ({"notes_refit": True}, "the notes are refit to the games' pitch detection (ptAKF refit)"),
@@ -177,6 +177,12 @@ class TestChartConfidenceInfoLine(unittest.TestCase):
                           segmentation_model_repo="owner/repo")
         self.assertIn("  Chart confidence:         not estimated - the notes are not from a segmentation model "
                       "(repository owner/repo/chart_confidence.npz)\n", info)
+
+    def test_not_estimated_without_a_model_name_says_it_once(self):
+        reason = "not estimated - no model is set (--chart_confidence_model, or chart_confidence.npz in a model repository)"
+        info = self._info(reason, segmentation_model="D:/Models/seg.pt")
+        self.assertIn(f"  Chart confidence:         {reason}\n", info)
+        self.assertNotIn("(no model)", info)
 
 
 class TestOptionLine(unittest.TestCase):

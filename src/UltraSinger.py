@@ -1410,8 +1410,10 @@ def _chart_confidence(process_data: ProcessData, ultrastar_file_output: str, seg
         from modules.Confidence.chart_confidence import estimate
 
         reason = None
-        if settings.ignore_audio or not model_segmentation_used or segmentation_frames is None:
+        if settings.ignore_audio or not model_segmentation_used:
             reason = "the notes are not from a segmentation model"
+        elif segmentation_frames is None:
+            reason = "what the segmentation model saw could not be kept"
         elif notes_refit:
             reason = "the notes are refit to the games' pitch detection (ptAKF refit)"
         elif not settings.chart_confidence_model and not repo:
@@ -1818,7 +1820,8 @@ def _write_settings_info_file(
             else:
                 told = (chart_confidence_result if isinstance(chart_confidence_result, str)
                         else chart_confidence_result.summary())
-                f.write(f"  Chart confidence:         {told} ({_chart_confidence_model_name() or 'no model'})\n")
+                model_name = _chart_confidence_model_name()
+                f.write(f"  Chart confidence:         {told}{f' ({model_name})' if model_name else ''}\n")
             rap_info = (" (notes without a pitch as rap notes)"
                         if settings.freestyle_detection and settings.unpitched_as_rap else "")
             f.write(f"  Freestyle detection:      {settings.freestyle_detection}{rap_info}\n")

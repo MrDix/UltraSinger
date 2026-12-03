@@ -3,7 +3,9 @@
 Everything here is computed without a reference chart, from four sources:
 
 * the chart as it was written (notes and line breaks of the TXT),
-* the pitch track of the vocal the notes were made from (SwiftF0, 16 ms frames),
+* the pitch track the conversion made for the chart's pitches (SwiftF0, 16 ms
+  frames, on the processed vocal whose silences are muted; the estimator was
+  trained on this same track),
 * what the segmentation model saw on the vocal stem: its class probabilities
   (none / pitched / freestyle), its onset probabilities and the loudness (RMS),
 * numbers the conversion noted about its own work (``pipeline_numbers``).
@@ -201,8 +203,9 @@ def on_frame_grid(times) -> bool:
 class SongFrames:
     """Per-frame arrays (16 ms grid) and per-note measurements of one song.
 
-    ``f0_hz`` and ``f0_conf`` are the pitch track of the vocal the notes were
-    made from, ``probs`` (frames x 3) and ``onset`` the output of the
+    ``f0_hz`` and ``f0_conf`` are the pitch track the conversion made for the
+    chart's pitches (the processed vocal, silences muted; the same track the
+    estimator was trained on), ``probs`` (frames x 3) and ``onset`` the output of the
     segmentation model, ``rms`` the loudness of the vocal stem it ran on. The
     number of frames is the one of the model output; the other arrays are cut
     or filled with zeros to it. ``notes`` as in ``Chart``.

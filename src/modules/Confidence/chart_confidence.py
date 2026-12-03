@@ -156,7 +156,7 @@ def estimate(txt_path: str, model_path: str, pitched_data, frames: SegmentationF
              numbers: dict[str, tuple] | None = None, sidecar: bool = True) -> ChartConfidence | str:
     """Rate the chart ``txt_path``, tell the result and write it next to the chart.
 
-    ``pitched_data`` is the pitch track of the vocal the notes were made from
+    ``pitched_data`` is the pitch track the conversion made for the chart's pitches
     (times, frequencies, confidence), ``frames`` what the segmentation model
     saw. Returns the result, or the reason why there is none (also told).
     Never raises and never changes the chart.

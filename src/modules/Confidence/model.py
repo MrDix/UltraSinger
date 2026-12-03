@@ -302,6 +302,21 @@ def _check_loads(file: Path) -> None:
         raise ValueError(f"the downloaded file is not a chart confidence model ({type(e).__name__})") from e
 
 
+MISSING_SUFFIX = ".missing"
+MISSING_TTL_S = 24 * 3600  # how long the answer "the repository has no model" is remembered
+
+
+def _note_missing(marker: Path | None) -> None:
+    """Remember that the repository has no model file (best effort)."""
+    if marker is None:
+        return
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError:
+        pass
+
+
 def fetch_chart_confidence_model(repo: str, token: str | None = None, cache: Path | None = None) -> str | None:
     """Local path of the (cached) model ``chart_confidence.npz`` in the root of
     the repository ``owner/repo``, or ``None`` (see ``modules.repository.fetch_file``).
@@ -309,22 +324,38 @@ def fetch_chart_confidence_model(repo: str, token: str | None = None, cache: Pat
     The chart is rated by default, so many repositories of a segmentation
     model will have no such file. While no copy is cached, that is asked
     first and is no warning (the caller tells in one line that there is no
-    model). Everything else is left to ``fetch_file``, which warns and uses
-    the cached copy if there is one.
+    model). The answer "no such file" is remembered for a day (a marker next
+    to the cache location), so that conversions do not ask the repository
+    each time. Without a network and without a cached copy there is nothing
+    to fall back to either: ``None`` without a warning of its own. Everything
+    else is left to ``fetch_file``, which warns and uses the cached copy if
+    there is one.
     """
+    import time
     import urllib.error
 
     from modules import repository
 
+    missing = None
     try:
         owner, name, path = repository.parse_repo_spec(repo, DEFAULT_MODEL_FILE)
         cached = repository.cache_path(cache or repository.cache_root() / "models", owner, name, path, CACHE_KIND)
         if not cached.is_file():
+            missing = cached.with_name(cached.name + MISSING_SUFFIX)
+            try:
+                if time.time() - missing.stat().st_mtime < MISSING_TTL_S:
+                    return None
+            except OSError:
+                pass
             repository.remote_file(owner, name, path, token or os.environ.get(repository.TOKEN_ENV) or None)
     except urllib.error.HTTPError as e:
         if e.code == 404:
+            _note_missing(missing)
             return None
-    except Exception:  # noqa: BLE001 - no network, a reference that is none: fetch_file tells
+    except (urllib.error.URLError, OSError):
+        if missing is not None:  # no network and no cached copy: nothing fetch_file could fall back to
+            return None
+    except Exception:  # noqa: BLE001 - a reference that is none and the like: fetch_file tells
         pass
     return repository.fetch_file(repo, DEFAULT_MODEL_FILE, "chart confidence model",
                                  check=lambda file: _check_loads(file), token=token, cache=cache,

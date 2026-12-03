@@ -206,12 +206,39 @@ class TestModelOfARepository:
         asked.assert_not_called()
         fetch.assert_called_once()
 
-    def test_other_trouble_is_left_to_the_cache(self, tmp_path):
-        for error in (self._http_error(403), OSError("no network")):
+    def test_a_missing_model_is_remembered_for_a_day(self, tmp_path):
+        import os
+        import time
+
+        with patch("modules.repository.remote_file", side_effect=self._http_error(404)) as asked, \
+                patch("modules.repository.fetch_file") as fetch:
+            assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) is None
+            assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) is None
+        assert asked.call_count == 1
+        fetch.assert_not_called()
+        marker = next(tmp_path.rglob("*" + M.MISSING_SUFFIX))
+        old = time.time() - M.MISSING_TTL_S - 60
+        os.utime(marker, (old, old))
+        with patch("modules.repository.remote_file", side_effect=self._http_error(404)) as asked:
+            assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) is None
+        asked.assert_called_once()
+
+    def test_no_network_and_no_copy_is_no_warning(self, capsys, tmp_path):
+        import urllib.error
+
+        for error in (OSError("no network"), urllib.error.URLError("no network")):
             with patch("modules.repository.remote_file", side_effect=error), \
-                    patch("modules.repository.fetch_file", return_value="cached.npz") as fetch:
-                assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) == "cached.npz"
-            fetch.assert_called_once()
+                    patch("modules.repository.fetch_file") as fetch:
+                assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) is None
+            fetch.assert_not_called()
+        assert capsys.readouterr().out == ""
+        assert not list(tmp_path.rglob("*" + M.MISSING_SUFFIX))
+
+    def test_other_trouble_is_left_to_the_cache(self, tmp_path):
+        with patch("modules.repository.remote_file", side_effect=self._http_error(403)), \
+                patch("modules.repository.fetch_file", return_value="cached.npz") as fetch:
+            assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) == "cached.npz"
+        fetch.assert_called_once()
 
     def test_a_download_is_only_kept_when_it_loads(self, tmp_path):
         (tmp_path / "bad.npz").write_text("x", encoding="utf-8")
