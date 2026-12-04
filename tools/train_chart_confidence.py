@@ -146,7 +146,9 @@ def fit_song(x: np.ndarray, y: np.ndarray, params: dict | None = None):
 
 
 def predict_song(models, x: np.ndarray) -> np.ndarray:
-    return 0.5 * (models[0].predict(x) + models[1].predict(np.asarray(x, np.float64)))
+    """The song estimate, clipped to 0..100 like ``ChartConfidenceModel.song_agreement`` at runtime,
+    so thresholds and their statistics are derived from the values the conversion will see."""
+    return np.clip(0.5 * (models[0].predict(x) + models[1].predict(np.asarray(x, np.float64))), 0.0, 100.0)
 
 
 def cross_validate(data: dict, line_params: dict | None = None, song_params: dict | None = None, log=print) -> dict:

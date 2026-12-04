@@ -181,20 +181,24 @@ segmentation model in use had never seen, and every number below is for
 charts the estimator itself had not seen (five-fold cross validation, the
 folds being those of the segmentation models).
 
-| | Cross validation (896 charts) | 96 charts of other songs |
+| | Cross validation (896 charts) | Benchmark run (96 charts of other songs) |
 |---|---|---|
 | Songs: telling the worst fifth from the rest (AUC) | 0.86 | 0.87 |
-| Songs: mean error of the expected agreement | 4.3 points | 4.2 points |
-| Red songs that really are among the worst fifth | 62 % | 16 of 26 |
-| Worst-fifth songs that are shown as red | 61 % | 16 of 20 |
-| Yellow / green songs among the worst fifth | 22 % / 6 % | 2 of 27 / 2 of 43 |
+| Songs: mean error of the expected agreement | 4.3 points | 4.0 points |
+| Red songs that really are among the worst fifth | 62 % | 12 of 15 |
+| Worst-fifth songs that are shown as red | 61 % | 12 of 20 |
+| Yellow / green songs among the worst fifth | 22 % / 6 % | 5 of 26 / 3 of 55 |
 | Lines: telling bad lines from good ones (AUC) | 0.91 | 0.91 |
-| Lines listed as doubtful | 7.3 % | 7.5 % |
-| Doubtful lines that really are bad | 67 % | 54 % |
-| Bad lines that are listed as doubtful | 43 % | 46 % |
+| Lines listed as doubtful | 7.3 % | 6.3 % |
+| Doubtful lines that really are bad | 67 % | 59 % |
+| Bad lines that are listed as doubtful | 43 % | 45 % |
 
-About one line in nine is bad (11 % in the cross validation, 9 % in the 96
-other charts).
+The second column is a full benchmark run with the estimator on: the
+conversions wrote their own `[Confidence].json` files, which were compared
+with the hand-made charts afterwards.
+
+About one line in nine to twelve is bad (11 % in the cross validation, 8 %
+in the benchmark run).
 
 Read these numbers with their limits:
 
@@ -203,9 +207,10 @@ Read these numbers with their limits:
   colour.
 - With only 20 bad songs among the 96, the numbers of the second column are
   rough.
-- The 96 other charts were rated from features computed after the
-  conversions, from a separately extracted vocal of each song, not by the
-  conversion itself.
+- The training songs are sung in languages written with spaces between
+  words. For languages without them (Chinese, Japanese) some of the
+  conversion's own numbers, such as the share of aligned lyrics words, are
+  counted on another scale, and the estimate is less reliable.
 - The estimator knows the charts of one segmentation model family, one
   library and the default settings. Other models, other kinds of music or
   other settings can shift its numbers. It says nothing about the lyrics.

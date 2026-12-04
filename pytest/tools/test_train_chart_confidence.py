@@ -195,3 +195,15 @@ class TestMain:
         with pytest.raises(SystemExit, match="table not found"):
             tcc.main(["--songs", str(tmp_path / "none.npz"), "--lines", str(lines), "--out", str(tmp_path / "m.npz")])
         assert not (tmp_path / "m.npz").exists()
+
+
+def test_song_estimates_are_clipped_like_at_runtime():
+    class Fixed:
+        def __init__(self, values):
+            self.values = np.asarray(values, float)
+
+        def predict(self, x):
+            return self.values
+
+    got = tcc.predict_song((Fixed([-10.0, 50.0, 130.0]), Fixed([-6.0, 60.0, 110.0])), np.zeros((3, 1)))
+    np.testing.assert_allclose(got, [0.0, 55.0, 100.0])
