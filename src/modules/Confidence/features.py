@@ -434,7 +434,9 @@ def pipeline_features(numbers: dict[str, tuple]) -> dict[str, float]:
                                 if has(pn.SYNCED_LYRICS_CHECK) else nan),
         "lg_lines_at_lrc_time": (share(num(pn.LYRICS_ALIGNMENT, 0), num(pn.LYRICS_ALIGNMENT, 1))
                                  if has(pn.LYRICS_ALIGNMENT) else nan),
-        "lg_words_aligned": share(num(pn.REFERENCE_ALIGNMENT, 0), words) if aligned else nan,
+        # at most 1: for languages without spaces the aligned units are characters, the total whitespace words
+        # (all training values are <= 1, so the cap changes none of them)
+        "lg_words_aligned": min(share(num(pn.REFERENCE_ALIGNMENT, 0), words), 1.0) if aligned else nan,
         "lg_words_trimmed": count(pn.WORDS_TRIMMED) / words if per_word else nan,
         "lg_well_tracked": share(num(pn.MODEL_SEGMENTATION, 2), notes) if segmented else nan,
         "lg_notes_per_syllable": share(notes, num(pn.MODEL_SEGMENTATION, 3)) if segmented else nan,

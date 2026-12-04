@@ -210,7 +210,9 @@ Read these numbers with their limits:
 - The training songs are sung in languages written with spaces between
   words. For languages without them (Chinese, Japanese) some of the
   conversion's own numbers, such as the share of aligned lyrics words, are
-  counted on another scale, and the estimate is less reliable.
+  counted on another scale (the share of aligned words is capped at 1 for
+  that reason), and the estimate is less reliable: do not trust its colour
+  for such songs.
 - The estimator knows the charts of one segmentation model family, one
   library and the default settings. Other models, other kinds of music or
   other settings can shift its numbers. It says nothing about the lyrics.

@@ -319,7 +319,8 @@ def _missing_remembered(marker: Path, token: str | None) -> bool:
 
     try:
         age = time.time() - marker.stat().st_mtime
-        return 0 <= age < MISSING_TTL_S and marker.read_text(encoding="utf-8").strip() == _token_tag(token)
+        # a few seconds ahead is the file system's clock or its time stamp resolution, not a marker from the future
+        return -60 <= age < MISSING_TTL_S and marker.read_text(encoding="utf-8").strip() == _token_tag(token)
     except (OSError, ValueError):
         return False
 

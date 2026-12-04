@@ -205,7 +205,12 @@ class TestPipelineFeatures:
     def test_numbers_that_are_none_do_not_stop_it(self):
         f = F.pipeline_features({pn.GAME_SCORE: ("x",), pn.REFERENCE_ALIGNMENT: (3, 0), pn.LANGUAGE_DETECTED: ()})
         assert math.isnan(f["lg_score_easy"]) and math.isnan(f["lg_score_hard"])
-        assert f["lg_words_aligned"] == 3 and math.isnan(f["lg_words_trimmed"])
+        assert f["lg_words_aligned"] == 1 and math.isnan(f["lg_words_trimmed"])   # capped at 1
+
+    def test_aligned_share_is_capped_for_character_units(self):
+        # e.g. lyrics without spaces: characters aligned, whitespace words counted
+        f = F.pipeline_features({pn.REFERENCE_ALIGNMENT: (40, 6)})
+        assert f["lg_words_aligned"] == 1.0
 
 
 class TestPipelineNumbers:
