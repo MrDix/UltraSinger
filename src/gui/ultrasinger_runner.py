@@ -376,13 +376,23 @@ class UltraSingerRunner(QObject):
     def _repository_used(cls, config: dict) -> bool:
         """Whether the conversion takes something from the model repository:
         the segmentation model (no local file is set), the pitch context
-        model (the step is on and no local file is set) or the plugins."""
+        model or the chart confidence model (the step is on and no local
+        file is set) or the plugins."""
         if not config.get("segmentation_model_repo"):
             return False
         local_pitch_model = config.get("pitch_context_model")
         pitch_model = (cls._pitch_context_strength(config) in ("balanced", "strong")
                        and not (isinstance(local_pitch_model, str) and local_pitch_model.strip()))
-        return bool(not config.get("segmentation_model") or pitch_model or config.get("repository_plugins"))
+        confidence_model = (not config.get("disable_chart_confidence")
+                            and not cls._chart_confidence_model(config))
+        return bool(not config.get("segmentation_model") or pitch_model or confidence_model
+                    or config.get("repository_plugins"))
+
+    @staticmethod
+    def _chart_confidence_model(config: dict) -> str:
+        """The local chart confidence model file of the configuration ("" for none)."""
+        model_file = config.get("chart_confidence_model")
+        return model_file.strip() if isinstance(model_file, str) else ""
 
     def build_env(self, config: dict) -> dict[str, str]:
         """Environment variables for the CLI subprocess, built from the configuration.
@@ -620,6 +630,12 @@ class UltraSingerRunner(QObject):
         elif pitch_context != "off":
             # e.g. from a hand-edited queue file: the CLI would stop instead of converting
             logger.warning("Pitch context %r is not off, balanced or strong; using off", pitch_context)
+        # Chart confidence (on by default): without a model file the conversion takes
+        # the model of the repository, or says in one line that there is none
+        if config.get("disable_chart_confidence"):
+            args.append("--disable_chart_confidence")
+        elif self._chart_confidence_model(config):
+            args.extend(["--chart_confidence_model", self._chart_confidence_model(config)])
         if config.get("golden_notes"):
             args.append("--golden_notes")
         if config.get("vocal_runs_as_notes"):

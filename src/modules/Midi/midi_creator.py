@@ -10,6 +10,7 @@ import numpy as np
 import pretty_midi
 import unidecode
 
+from modules.Confidence import pipeline_numbers
 from modules.Midi.MidiSegment import MidiSegment
 from modules.Speech_Recognition.TranscribedData import TranscribedData
 from modules.console_colors import (
@@ -608,6 +609,7 @@ def enforce_octave_consistency(
     if moved:
         print(f"{ULTRASINGER_HEAD} Octave consistency: moved {moved} "
               f"note{'s' if moved != 1 else ''} onto the melody line")
+        pipeline_numbers.note(pipeline_numbers.OCTAVE_CONSISTENCY, moved)
     return midi_segments
 
 
@@ -859,6 +861,7 @@ def correct_octave_outliers(
         print(f"{ULTRASINGER_HEAD} Global consensus: moved "
               f"{blue_highlighted(str(moved))} note{'s' if moved != 1 else ''} "
               f"of phrases an octave off")
+        pipeline_numbers.note(pipeline_numbers.GLOBAL_CONSENSUS, moved)
     return midi_segments
 
 

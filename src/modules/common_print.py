@@ -188,6 +188,16 @@ def print_help() -> None:
                             the model is not the file pitch_context.npz in the root of the repository of
                             --segmentation_model_repo. Cached and checked like the segmentation model, with
                             the same access token. A local --pitch_context_model file is used in its place.
+    --disable_chart_confidence  Do not rate the finished chart. Enabled by default: with a segmentation model and a
+                            chart confidence model, the conversion tells how much agreement with a hand-made
+                            chart it expects (in percent, with a traffic light: red for the charts it expects
+                            among the worst fifth) and which chart lines are doubtful, by line number and first
+                            words. The same is written next to the chart as "<song> [Confidence].json". The
+                            chart itself is never changed. Without a model the conversion says so in one line.
+    --chart_confidence_model  Path to a trained chart confidence model (.npz), made with
+                            tools/train_chart_confidence.py (see docs/chart-confidence.md). No model is shipped.
+                            Without it, the file chart_confidence.npz of the repository is used when one is
+                            set (--segmentation_model_repo).
     --disable_lyrics_lookup Disable LRCLIB lyrics lookup and correction. Lyrics lookup is enabled by default
                             and fetches verified reference lyrics to correct Whisper transcription errors.
                             When LRCLIB has no lyrics of the song, far too few, only plain ones, or ones

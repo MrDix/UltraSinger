@@ -107,11 +107,13 @@ passed to the conversion through its environment, not its command line.
 ### What else the repository can hold
 
 The same repository serves the pitch context model
-([pitch-context-model.md](pitch-context-model.md)) and plugins. Its layout:
+([pitch-context-model.md](pitch-context-model.md)), the chart confidence model
+([chart-confidence.md](chart-confidence.md)) and plugins. Its layout:
 
 ```
 segmentation.pt                  the segmentation model
 pitch_context.npz                the pitch context model
+chart_confidence.npz             the chart confidence model
 plugins/my_source.lyrics.py      a plugin: a lyrics source
 plugins/my_source/words.json     a file a plugin ships for itself
 ```
@@ -121,6 +123,12 @@ plugins/my_source/words.json     a file a plugin ships for itself
   same token, cached and checked like the segmentation model, and only kept
   when it loads as a pitch context model.
   `--pitch_context_model_repo owner/repo/path/to/model.npz` picks another file.
+* `chart_confidence.npz` in the repository root is used to rate the finished
+  chart when no local `--chart_confidence_model` file is set (the rating is on
+  by default, `--disable_chart_confidence` switches it off). It is downloaded,
+  cached and checked the same way and only kept when it loads as a chart
+  confidence model. A repository without the file is no error: the conversion
+  says in one line that there is no model.
 * The folder `plugins` holds the plugins of all kinds side by side. The kind of
   a plugin is the ending of its file name:
 

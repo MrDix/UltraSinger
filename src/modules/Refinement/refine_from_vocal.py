@@ -28,6 +28,7 @@ import tempfile
 import librosa
 import numpy as np
 
+from modules.Confidence import pipeline_numbers
 from modules.Midi.MidiSegment import MidiSegment
 from modules.Pitcher.pitched_data import PitchedData
 from modules.Midi.midi_creator import find_nearest_index
@@ -279,6 +280,7 @@ def refine_pitch_with_uscore(
     if kept:
         print(f"{ULTRASINGER_HEAD} Pitch refinement kept {kept} well-tracked note pitches "
               f"(no second pitch track confirmed the correction)")
+        pipeline_numbers.note(pipeline_numbers.PITCH_KEPT, kept)
     return midi_segments, len(staged)
 
 
@@ -635,5 +637,6 @@ def refine_notes(
         f"{blue_highlighted(str(timing_corrections))} timing corrections "
         f"({blue_highlighted(str(total))} total{gap_info})"
     )
+    pipeline_numbers.note(pipeline_numbers.PITCH_REFINED, pitch_corrections)
 
     return midi_segments

@@ -148,8 +148,9 @@ class TestPitchContextModelOfTheRepository(unittest.TestCase):
         runner = UltraSingerRunner()
         for more in ({"pitch_context": "balanced", "pitch_context_model": "D:/Models/pc.npz"},
                      {"pitch_context": "off", "pitch_context_model": ""}):
+            # (the chart confidence is off: its model would come from the repository as well)
             config = {"segmentation_model": "m.pt", "segmentation_model_repo": "owner/repo",
-                      "segmentation_model_token": "tok", **more}
+                      "segmentation_model_token": "tok", "disable_chart_confidence": True, **more}
             with self.subTest(more=more):
                 self.assertNotIn("--segmentation_model_repo", runner.build_args(config, "test.mp3"))
                 self.assertEqual(runner.build_env(config), {})

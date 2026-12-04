@@ -369,6 +369,16 @@ _Not all options working now!_
     --pitch_context_model_repo  Repository of the pitch context model, as owner/repo[/path/model.npz] (default file
                             pitch_context.npz). Only needed when the model is not pitch_context.npz in the root
                             of the repository of --segmentation_model_repo.
+    --disable_chart_confidence  Do not rate the finished chart. Enabled by default: with a segmentation model and a
+                            chart confidence model, the conversion tells how much agreement with a hand-made
+                            chart it expects (in percent, with a traffic light: red for the charts it expects
+                            among the worst fifth) and which chart lines are doubtful, by line number and first
+                            words. The same is written next to the chart as "<song> [Confidence].json". The
+                            chart itself is never changed. Without a model the conversion says so in one line.
+    --chart_confidence_model  Path to a trained chart confidence model (.npz), made with
+                            tools/train_chart_confidence.py (see docs/chart-confidence.md). No model is shipped.
+                            Without it, the file chart_confidence.npz of the repository is used when one is
+                            set (--segmentation_model_repo).
     --repository_plugins    Download the folder plugins of the repository (--segmentation_model_repo) and load
                             the plugins in it (plugins/name.lyrics.py: a lyrics source). Plugins are programs
                             that run with your rights: only use this with a repository that you control.
@@ -1098,11 +1108,12 @@ To share one model between computers, keep it in a (private) GitHub repository a
 -i XYZ --segmentation_model_repo owner/models-repo
 ```
 
-**One repository for the models and the plugins:** the same repository also serves the [pitch context model](#note-pitches-from-their-musical-context---pitch_context) and, when you switch that on, plugins. Its layout:
+**One repository for the models and the plugins:** the same repository also serves the [pitch context model](#note-pitches-from-their-musical-context---pitch_context), the [chart confidence model](#chart-confidence---chart_confidence_model) and, when you switch that on, plugins. Its layout:
 
 ```
 segmentation.pt                  the segmentation model
 pitch_context.npz                the pitch context model
+chart_confidence.npz             the chart confidence model
 plugins/my_source.lyrics.py      a plugin: a lyrics source
 plugins/my_source/words.json     a file a plugin ships for itself
 ```
@@ -1161,6 +1172,31 @@ With a [model repository](#model-based-note-segmentation---segmentation_model) (
 ```
 
 GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and is the last one that changes pitches; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. Without a usable model file, or when anything goes wrong, the conversion says so and keeps the note pitches as they are.
+
+#### Chart Confidence (`--chart_confidence_model`)
+
+A conversion always produces a chart, but not always a good one: a live recording, a duet or dense backing vocals can throw the notes off. With a [segmentation model](#model-based-note-segmentation---segmentation_model) and a **chart confidence model**, UltraSinger rates the chart it just wrote, without any reference chart:
+
+```
+[UltraSinger] Chart confidence: about 84% agreement with a hand-made chart expected - yellow
+[UltraSinger] Chart confidence: 3 of 52 lines are doubtful (line number and first words): 7 "first words of", 12 "another line", 40 "and one more"
+```
+
+- **The song:** the agreement with a hand-made chart to expect, in percent (the main number of the [chart benchmark](#chart-benchmark-tool)), with a traffic light. **Red** marks the charts the estimator expects among the worst fifth, **yellow** the fifth after that, **green** the rest.
+- **The lines:** for each chart line the probability that it is a bad one (less than half of it agrees with a hand-made chart). Lines from 50 % on are listed as doubtful: the places worth a look in an editor.
+- The same goes into a small file next to the chart, `<song> [Confidence].json` (per line: number, start beat and time, probability, doubtful or not, first words), and into the settings info file. **The chart itself is never changed**, and the step can never stop a conversion.
+
+The estimator looks at the notes, at the pitch track of the vocal, at what the segmentation model saw (how sure it was of its notes and their starts) and at numbers the conversion knows about its own work (the game score, the share of notes with a well-tracked pitch, how many lyrics lines the transcription confirmed, ...). Measured on charts of songs that no model had seen: of the songs shown as red, about six in ten really are among the worst fifth; of the green ones, about one in twenty. Of the lines listed as doubtful, a bit more than half really are bad, and they are a bit less than half of all bad lines. It is a pointer where to look first, not a verdict.
+
+No model is shipped. A model is a file of plain numbers (`.npz`, read without running any code). Set it with `--chart_confidence_model`, or put it into the root of the [model repository](#model-based-note-segmentation---segmentation_model) as `chart_confidence.npz`: with a repository set and no local file, it is downloaded with the same access token, cached and only kept when it loads as a chart confidence model. The step is on by default and simply says in one line when there is no model; `--disable_chart_confidence` switches it off. It only runs for the notes of a segmentation model made with the default chart style, and needs the SwiftF0 pitch detection.
+
+* 📄 **[Chart confidence documentation](docs/chart-confidence.md)**
+
+```commandline
+-i XYZ --segmentation_model D:\Models\segmentation.pt --chart_confidence_model D:\Models\chart_confidence.npz
+```
+
+GUI: Settings → Experimental Features → "Chart Confidence" and "Chart Confidence Model" (also in the settings of a single song).
 
 #### ptAKF Chart Refit (`--ptakf_refit`)
 

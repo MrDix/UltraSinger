@@ -70,6 +70,11 @@ _DEFAULTS = {
     # needs a trained pitch context model (tools/train_pitch_context.py)
     "pitch_context": "off",
     "pitch_context_model": "",
+    # Chart confidence: rate the finished chart of a segmentation model (on when a
+    # chart confidence model is there: a local file, or chart_confidence.npz of the
+    # model repository)
+    "disable_chart_confidence": False,
+    "chart_confidence_model": "",
     # Training window (Train... next to the Segmentation Model setting)
     "training_library": "",
     "training_workdir": "",
