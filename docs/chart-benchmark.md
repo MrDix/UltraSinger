@@ -106,6 +106,7 @@ Octaves are folded everywhere, as the games ignore the octave when scoring.
 | `note_count_ratio` | Generated / reference pitched notes (1.0 = same number). |
 | `median_note_ms`, `short_notes_pct` | Generated note lengths (short = under 150 ms). |
 | `pitch_agree_pct` | Where both charts have a note: pitch within ±1 semitone. |
+| `pitch_exact_pct` | The same without tolerance: the same pitch class (octave folded). This is what a singer on the hardest game level needs. |
 | `octave_agree_pct` | Where the pitch agrees: share in the same octave as the reference, once the generated chart is moved by the whole number of octaves that fits best (a frame that agrees with several voices fits the octave of each of them). The score ignores octaves, but the games draw them — a low value means notes that jump between octaves on screen. |
 | `ref_coverage_pct` | Reference note time covered by any generated note. |
 | `extra_time_pct` | Generated note time where the reference has no pitched note (backing vocals, ad-libs, echoes). |
@@ -125,6 +126,36 @@ apostrophes and punctuation are ignored.
 | `lyrics_agree_pct` | The same, counted only where both charts have a note. The difference to `lyrics_agreement_pct` is the time the generated chart leaves out. |
 | `lyrics_words_found_pct` | Reference words that occur in the generated lyrics, in order (low = transcription errors, a different song version or missing lines). |
 | `word_start_100_pct` / `word_start_250_pct` | Found words whose generated start lies within 100 / 250 ms of the reference start. |
+
+### Lines and style
+
+A line is the run of notes between two `-` line breaks of the chart. Repeats and
+the style numbers use the reference's first voice only (an appended second voice
+is left out), as the generated chart has a single voice.
+
+| Metric | Meaning |
+|---|---|
+| `repeat_consistency_gen_pct` / `repeat_consistency_ref_pct` | Hand-made charts chart a repeated line (e.g. a chorus) the same way each time. Lines with at least 3 words are grouped by their text (normalized like the lyrics; each chart by its own text); a text that occurs at least twice forms a group. Every pair of occurrences gets a similarity score (see below); a group scores the mean over its pairs and the song the mean over its groups. Empty (`None`) when the chart has no repeated line. |
+| `repeat_groups_ref` | Number of such groups in the reference (`repeat_groups_gen` in the per-song rows for the generated chart). |
+| `notes_per_word_gen` / `notes_per_word_ref` | Notes (pitched and freestyle) per lyric word. |
+| `line_count_ratio` | Generated / reference lines (1.0 = same number). |
+| `median_line_ms_gen` / `median_line_ms_ref` | Median line length, from the first note's start to the last note's end. |
+| `line_start_250_pct` / `line_start_500_pct` | Reference line starts (start of the line's first note, after the offset fit) with a generated line start within 250 / 500 ms. A line start of an appended second voice counts too. |
+| `line_start_precision_500_pct` | Generated line starts with a reference line start within 500 ms. |
+
+Together with `note_count_ratio` and `median_note_ms`, the style numbers tell a
+chart that is done *differently* (longer lines, more notes per word) from one
+that is done *wrong*.
+
+**Similarity of two occurrences** (0–100): the notes of both lines are paired in
+order by their start relative to the line's first note; two starts pair when they
+differ by at most one beat of the chart (at least 50 ms). Each pair scores one
+third for pairing, one third when the note lengths differ by no more than the
+same tolerance, and one third when the pitch agrees: both notes pitched and the
+same pitch class once the whole line is transposed by the interval most pairs
+share (a repeat sung a key higher still counts as the same pattern), or both
+unpitched (freestyle). The sum is divided by the note count of the longer line,
+so missing, extra or split notes lower the score. Identical patterns score 100.
 
 Reports are written to `<workdir>/reports/<label>.json` and `<label>.md`
 (`evaluate --reports-dir` writes them elsewhere, `compare --reports-dir` reads

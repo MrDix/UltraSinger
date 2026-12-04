@@ -318,6 +318,7 @@ class TestAppendedVoice:
         row = self._run(tmp_path, text=" word")  # leading space: every note is a word of its own
         assert row["appended_voice"] == "folded"
         assert row["ref_words"] == 24  # the first voice only, not the 24 words appended after the song
+        assert row["ref_lines"] == 1 and row["line_count_ratio"] == 1.0  # the first voice's line only
         assert row["lyrics_agreement_pct"] >= 95.0
 
     def test_a_word_running_into_the_appended_voice_is_cut_at_its_start(self, tmp_path):
@@ -898,6 +899,229 @@ class TestSummaries:
         rows = [{"id": "song_001", "status": "ok", "chart_agreement_pct": 70.0}]
         md = cb.format_summary_md("base", cb.summarize(rows), rows)
         assert "song_001" in md and "chart_agreement_pct" in md
+
+
+# ── exact pitch, lines, repeats and style ────────────────────────────────────
+
+class TestExactPitch:
+    def test_identical_chart_is_exact(self):
+        ref = _melody()
+        m = cb.chart_metrics(ref, list(ref))
+        assert m["pitch_exact_pct"] == 100.0
+
+    def test_one_semitone_off_agrees_but_is_not_exact(self):
+        ref = _melody()
+        gen = [_note(n.start_ms, n.end_ms, n.midi + 1) for n in ref]
+        m = cb.chart_metrics(ref, gen)
+        assert m["pitch_agree_pct"] == 100.0
+        assert m["pitch_exact_pct"] == 0.0
+
+    def test_octave_folded(self):
+        ref = _melody()
+        gen = [_note(n.start_ms, n.end_ms, n.midi - 12) for n in ref]
+        assert cb.chart_metrics(ref, gen)["pitch_exact_pct"] == 100.0
+
+    def test_half_exact(self):
+        ref = _melody(n=4)
+        gen = [_note(n.start_ms, n.end_ms, n.midi + (k % 2)) for k, n in enumerate(ref)]
+        assert cb.chart_metrics(ref, gen)["pitch_exact_pct"] == 50.0
+
+    def test_any_voice_counts(self):
+        v1 = _melody(n=4)
+        v2 = [ChartNote(n.start_ms, n.end_ms, n.midi + 2, ":", "la", voice=1) for n in v1]
+        gen = [_note(n.start_ms, n.end_ms, n.midi + 2) for n in v1]
+        assert cb.chart_metrics(v1, gen)["pitch_exact_pct"] == 0.0
+        assert cb.chart_metrics(v1 + v2, gen)["pitch_exact_pct"] == 100.0
+
+    def test_no_overlap_is_none(self):
+        assert cb.chart_metrics(_melody(n=4), [])["pitch_exact_pct"] is None
+        assert "pitch_exact_pct" in cb.SUMMARY_METRICS
+
+
+def _line(starts_beats, pitches, words="one two three", length=2, beat_ms=50.0, offset_ms=0.0, kinds=None):
+    """A ChartLine with notes at the given beats (beat_ms per beat) after offset_ms."""
+    kinds = kinds or [":"] * len(starts_beats)
+    notes = [ChartNote(offset_ms + b * beat_ms, offset_ms + (b + length) * beat_ms, p, k, "la")
+             for b, p, k in zip(starts_beats, pitches, kinds)]
+    return cb.ChartLine(notes, tuple(words.split()), beat_ms)
+
+
+class TestLoadLines:
+    def test_lines_words_and_times(self, tmp_path):
+        p = _write_chart(tmp_path / "c.txt", [
+            ": 0 2 60 Hel", ": 2 2 62 lo ", ": 4 2 64 my ", ": 6 2 65 dear", ": 8 2 64 ~", "- 12",
+            "- 14",  # a second break without notes in between makes no empty line
+            ": 20 2 60 Don't ", "F 22 2 0 stop! ", ": 24 2 60 now",
+        ], bpm="300", gap="1000")
+        lines = cb.load_lines(p)
+        assert len(lines) == 2
+        assert lines[0].words == ("hello", "my", "dear")
+        assert lines[1].words == ("dont", "stop", "now")
+        assert lines[0].beat_ms == pytest.approx(50.0)
+        assert lines[0].start_ms == pytest.approx(1000.0)
+        assert lines[0].end_ms == pytest.approx(1500.0)
+        assert [n.kind for n in lines[1].notes] == [":", "F", ":"]
+
+    def test_notes_match_load_chart(self, tmp_path):
+        p = _write_chart(tmp_path / "c.txt", _note_lines(6)[:3] + ["- 10"] + _note_lines(6)[3:],
+                         extra_headers=["#VERSION:1.2.0"])
+        flat = [n for line in cb.load_lines(p, 100.0) for n in line.notes]
+        assert [(n.start_ms, n.end_ms, n.midi) for n in flat] == \
+            [(n.start_ms, n.end_ms, n.midi) for n in cb.load_chart(p, 100.0)]
+
+    def test_shift_lines_sets_voice(self):
+        moved = cb.shift_lines([_line([0, 4], [60, 62])], 500.0, voice=1)
+        assert moved[0].start_ms == 500.0 and moved[0].voice == 1
+        assert all(n.voice == 1 for n in moved[0].notes)
+
+
+class TestLinePatternSimilarity:
+    def test_identical_pattern(self):
+        a = _line([0, 4, 8], [60, 62, 64])
+        b = _line([0, 4, 8], [60, 62, 64], offset_ms=20_000)
+        assert cb.line_pattern_similarity(a, b) == 100.0
+
+    def test_transposed_repeat_is_the_same_pattern(self):
+        a = _line([0, 4, 8], [60, 62, 64])
+        b = _line([0, 4, 8], [61, 63, 65], offset_ms=20_000)
+        assert cb.line_pattern_similarity(a, b) == 100.0
+
+    def test_one_wrong_pitch(self):
+        a = _line([0, 4, 8], [60, 62, 64])
+        b = _line([0, 4, 8], [60, 62, 67], offset_ms=20_000)
+        assert cb.line_pattern_similarity(a, b) == pytest.approx(100 * (3 - 1 / 3) / 3)
+
+    def test_extra_note_lowers_the_score(self):
+        a = _line([0, 4, 8], [60, 62, 64])
+        b = _line([0, 4, 6, 8], [60, 62, 63, 64], offset_ms=20_000)
+        assert cb.line_pattern_similarity(a, b) == pytest.approx(75.0)
+
+    def test_timing_within_one_beat_pairs(self):
+        a = _line([0, 4, 8], [60, 62, 64])
+        b = _line([0, 5, 9], [60, 62, 64], offset_ms=20_000)  # one beat (50 ms) later
+        assert cb.line_pattern_similarity(a, b) == 100.0
+        c = _line([0, 6, 10], [60, 62, 64], offset_ms=20_000)  # two beats later: no pair
+        assert cb.line_pattern_similarity(a, c) == pytest.approx(100 / 3)
+
+    def test_other_length(self):
+        a = _line([0, 4], [60, 62], length=2)
+        b = _line([0, 4], [60, 62], length=4, offset_ms=20_000)
+        assert cb.line_pattern_similarity(a, b) == pytest.approx(100 * 2 / 3)
+
+    def test_freestyle_against_pitched(self):
+        a = _line([0, 4], [60, 62], kinds=[":", "F"])
+        b = _line([0, 4], [60, 62], kinds=[":", ":"], offset_ms=20_000)
+        assert cb.line_pattern_similarity(a, b) == pytest.approx(100 * (1 + 2 / 3) / 2)
+        assert cb.line_pattern_similarity(a, a) == 100.0
+
+
+class TestRepeatConsistency:
+    def test_identical_repeats(self):
+        lines = [_line([0, 4, 8], [60, 62, 64], offset_ms=t) for t in (0, 10_000, 20_000)]
+        assert cb.repeat_consistency(lines) == (100.0, 1)
+
+    def test_different_repeats(self):
+        lines = [_line([0, 4, 8], [60, 62, 64]), _line([0, 6, 12], [60, 62, 64], offset_ms=10_000)]
+        score, groups = cb.repeat_consistency(lines)
+        assert groups == 1 and score == pytest.approx(100 / 3)
+
+    def test_groups_average_equally(self):
+        lines = [_line([0, 4, 8], [60, 62, 64]), _line([0, 4, 8], [60, 62, 64], offset_ms=10_000),
+                 _line([0, 4], [60, 62], words="a b c d"), _line([0, 4], [60, 62], words="a b c d",
+                                                                 length=4, offset_ms=30_000)]
+        score, groups = cb.repeat_consistency(lines)
+        assert groups == 2 and score == pytest.approx((100 + 100 * 2 / 3) / 2)
+
+    def test_no_repeated_line_is_none(self):
+        lines = [_line([0, 4], [60, 62]), _line([0, 4], [60, 62], words="four five six")]
+        assert cb.repeat_consistency(lines) == (None, 0)
+
+    def test_short_lines_are_not_grouped(self):
+        lines = [_line([0, 4], [60, 62], words="oh yeah"), _line([0, 8], [60, 62], words="oh yeah")]
+        assert cb.repeat_consistency(lines) == (None, 0)
+        assert cb.repeat_consistency([]) == (None, 0)
+
+
+class TestLineMetrics:
+    def test_line_starts(self):
+        ref = [_line([0], [60], offset_ms=t) for t in (0, 5000, 10_000, 15_000)]
+        gen = [_line([0], [60], offset_ms=t) for t in (100, 5400, 11_000)]
+        m = cb.line_metrics(ref, gen)
+        assert m["line_start_250_pct"] == 25.0
+        assert m["line_start_500_pct"] == 50.0
+        assert m["line_start_precision_500_pct"] == pytest.approx(66.7)
+
+    def test_style_numbers(self):
+        ref = [_line([0, 4, 8], [60, 62, 64], offset_ms=t) for t in (0, 5000)]  # lines of 500 ms
+        gen = [_line([0, 4], [60, 62], offset_ms=t) for t in (0, 3000, 6000, 9000)]  # 300 ms
+        m = cb.line_metrics(ref, gen, ref_words=3, gen_words=4)
+        assert m["line_count_ratio"] == 2.0
+        assert m["median_line_ms_ref"] == 500 and m["median_line_ms_gen"] == 300
+        assert m["notes_per_word_ref"] == 2.0 and m["notes_per_word_gen"] == 2.0
+        assert m["ref_lines"] == 2 and m["gen_lines"] == 4
+
+    def test_repeats_per_chart(self):
+        ref = [_line([0, 4, 8], [60, 62, 64], offset_ms=t) for t in (0, 10_000)]
+        gen = [_line([0, 4, 8], [60, 62, 64]), _line([0, 4, 6, 8], [60, 62, 63, 64], offset_ms=10_000)]
+        m = cb.line_metrics(ref, gen)
+        assert m["repeat_consistency_ref_pct"] == 100.0 and m["repeat_groups_ref"] == 1
+        assert m["repeat_consistency_gen_pct"] == 75.0 and m["repeat_groups_gen"] == 1
+
+    def test_empty_charts(self):
+        m = cb.line_metrics([], [])
+        assert m["line_count_ratio"] is None and m["median_line_ms_ref"] is None
+        assert m["line_start_250_pct"] is None and m["line_start_precision_500_pct"] is None
+        assert m["repeat_consistency_ref_pct"] is None and m["repeat_groups_ref"] == 0
+        assert m["notes_per_word_gen"] is None
+        m = cb.line_metrics([_line([0], [60])], [])
+        assert m["line_start_500_pct"] == 0.0 and m["line_count_ratio"] == 0.0
+
+    def test_second_voice_counts_for_line_starts_only(self):
+        v1 = [_line([0, 4, 8], [60, 62, 64], offset_ms=t) for t in (0, 10_000)]
+        v2 = cb.shift_lines([_line([0, 4, 8], [65, 62, 60], offset_ms=5000)], 0.0, voice=1)
+        gen = [_line([0, 4, 8], [60, 62, 64], offset_ms=t) for t in (0, 5000, 10_000)]
+        m = cb.line_metrics(v1 + v2, gen)
+        assert m["ref_lines"] == 2 and m["line_count_ratio"] == 1.5
+        assert m["repeat_consistency_ref_pct"] == 100.0  # the second voice is not a repeat
+        assert m["line_start_500_pct"] == 100.0 and m["line_start_precision_500_pct"] == 100.0
+
+    def test_in_summary(self):
+        for key in ("repeat_consistency_gen_pct", "repeat_consistency_ref_pct", "repeat_groups_ref",
+                    "notes_per_word_gen", "notes_per_word_ref", "line_count_ratio", "median_line_ms_gen",
+                    "median_line_ms_ref", "line_start_250_pct", "line_start_500_pct",
+                    "line_start_precision_500_pct"):
+            assert key in cb.SUMMARY_METRICS
+        rows = [{"id": "a", "status": "ok", "repeat_consistency_gen_pct": None},
+                {"id": "b", "status": "ok", "repeat_consistency_gen_pct": 80.0}]
+        assert cb.summarize(rows)["median"]["repeat_consistency_gen_pct"] == 80.0
+
+
+class TestEvaluateSongLines:
+    def test_lines_of_a_perfect_chart(self, tmp_path):
+        lines = []
+        for k in range(12):  # a 3-word line repeated, 10 notes per line
+            lines += [f": {k * 48 + 4 * i} 2 {60 + i % 3} {w}" for i, w in
+                      enumerate(["one ", "two ", "three"] + ["~"] * 7)]
+            lines.append(f"- {k * 48 + 44}")
+        ref_txt = _write_chart(tmp_path / "ref.txt", lines)
+        run = tmp_path / "run"
+        song_out = run / "out" / "Artist - Title"
+        (song_out / "cache").mkdir(parents=True)
+        gen_txt = _write_chart(song_out / "Artist - Title.txt", lines)
+        sung = _sung_from(cb.load_chart(ref_txt))
+        (song_out / "cache" / "swiftf0_False.json").write_text(json.dumps(
+            {"times": sung.times.tolist(), "frequencies": (440 * 2 ** ((sung.midi - 69) / 12)).tolist(),
+             "confidence": [0.95] * len(sung.times)}), encoding="utf-8")
+        (run / "result.json").write_text(json.dumps({"returncode": 0, "seconds": 1, "txt": str(gen_txt)}),
+                                         encoding="utf-8")
+        row = cb.evaluate_song({"id": "song_001", "txt": str(ref_txt)}, run, min_ref_fit=50, plots=False)
+        assert row["status"] == "ok"
+        assert row["ref_lines"] == 12 and row["line_count_ratio"] == 1.0
+        assert row["repeat_groups_ref"] == 1 and row["repeat_consistency_ref_pct"] == 100.0
+        assert row["repeat_consistency_gen_pct"] == 100.0
+        assert row["line_start_250_pct"] == 100.0 and row["line_start_precision_500_pct"] == 100.0
+        assert row["notes_per_word_ref"] == row["notes_per_word_gen"] == pytest.approx(10 / 3, abs=0.01)
+        assert row["pitch_exact_pct"] == 100.0
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
