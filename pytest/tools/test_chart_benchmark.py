@@ -285,7 +285,8 @@ class TestAppendedVoice:
         assert cb.chart_metrics(v1 + v2, gen)["octave_agree_pct"] == 100.0
         assert cb.chart_metrics(v1, gen)["octave_agree_pct"] == 50.0  # voice 1 alone
 
-    def _run(self, tmp_path, appended_pitch=None, sing_voice2=True, text="la", gen_break=False):
+    def _run(self, tmp_path, appended_pitch=None, sing_voice2=True, text="la", gen_break=False,
+             confidence=0.95):
         """Reference with voice 2 appended after a 22 s song; generated chart = what is sung."""
         v1 = [f": {20 + 8 * k} 6 {60 + k % 5} {text}" for k in range(24)]
         v2_pitch = [appended_pitch if appended_pitch is not None else 64 + k % 3 for k in range(24)]
@@ -301,10 +302,19 @@ class TestAppendedVoice:
         times = sung.times.tolist() + [self.DURATION_MS / 1000]  # the pitch track spans the song
         (song_out / "cache" / "swiftf0_False.json").write_text(json.dumps(
             {"times": times, "frequencies": (440 * 2 ** ((sung.midi - 69) / 12)).tolist() + [0.0],
-             "confidence": [0.95] * len(sung.times) + [0.0]}), encoding="utf-8")
+             "confidence": [confidence] * len(sung.times) + [0.0]}), encoding="utf-8")
         (run / "result.json").write_text(json.dumps({"returncode": 0, "seconds": 1, "txt": str(gen_txt)}),
                                          encoding="utf-8")
         return cb.evaluate_song({"id": "song_001", "txt": str(ref_txt)}, run, min_ref_fit=50, plots=False)
+
+    def test_appended_voice_leaves_the_style_numbers_without_sung_frames(self, tmp_path):
+        # the pitch track knows the song length but has no confident frame: no voice can be
+        # fitted, yet the first voice's line still ends where the appended voice starts
+        row = self._run(tmp_path, text=" word", confidence=0.1)
+        assert row["status"] == "unreliable_reference" and "appended_voice" not in row
+        assert row["ref_lines"] == 1
+        assert row["median_line_ms_ref"] == 9500  # beats 20..210 at 50 ms, not the appended part
+        assert row["notes_per_word_ref"] == 1.0
 
     def test_evaluate_folds_the_appended_voice_back(self, tmp_path):
         row = self._run(tmp_path)
@@ -986,6 +996,20 @@ class TestLoadLines:
         assert [line.start_ms for line in lines] == [pytest.approx(0.0), pytest.approx(500.0)]
         assert [line.words for line in lines] == [("one", "two"), ("three",)]
 
+    def test_words_follow_the_load_words_rules(self, tmp_path):
+        # " ~" continues the word and the following syllable joins it, as the games show it
+        p = _write_chart(tmp_path / "c.txt", [": 0 2 60 one", ": 2 2 60  ~", ": 4 2 60 two ",
+                                              ": 6 2 60 three ", ": 8 2 60 four"], bpm="300", gap="0")
+        assert cb.load_lines(p)[0].words == ("onetwo", "three", "four")
+        assert cb.load_lines(p)[0].words == tuple(w.text for w in cb.load_words(p))
+
+    def test_syllables_do_not_join_across_lines(self, tmp_path):
+        p = _write_chart(tmp_path / "c.txt", [": 0 2 60 one ", ": 2 2 60 hel", "- 6", ": 8 2 60 lo",
+                                              ": 10 2 60 ~ ", ": 12 2 60 there"], bpm="300", gap="0")
+        lines = cb.load_lines(p)
+        assert [line.words for line in lines] == [("one", "hel"), ("lo", "there")]
+        assert [w for line in lines for w in line.words] == [w.text for w in cb.load_words(p)]
+
     def test_break_with_two_numbers_and_end_marker(self, tmp_path):
         p = _write_chart(tmp_path / "c.txt", [": 0 2 60 one ", "- 4 6", ": 8 2 60 two", "E",
                                               ": 20 2 60 after"], bpm="300", gap="0")
@@ -1090,6 +1114,12 @@ class TestLinePatternSimilarity:
         p = _write_chart(tmp_path / "d.txt", first + ["- 20"] + too_late, bpm="450", gap=gap)
         assert cb.line_pattern_similarity(*cb.load_lines(p)) == pytest.approx(80.0)
 
+    def test_pair_notes_prefers_more_pairs_over_closer_ones(self):
+        # 1002 pairs at the tolerance beat 1001 exact pairs, however many there are
+        a = [100.0 * k for k in range(1002)]
+        b = [100.0 * k + 100 for k in range(1002)]
+        assert cb._pair_notes(a, b, 100.0) == [(k, k) for k in range(1002)]
+
     def test_pair_notes_prefers_exact_partners(self):
         assert cb._pair_notes([0.0, 100.0, 200.0], [0.0, 200.0], 100.0) == [(0, 0), (2, 1)]
         assert cb._pair_notes([0.0, 50.0], [40.0], 100.0) == [(1, 0)]
@@ -1133,12 +1163,12 @@ class TestLineMetrics:
         assert m["line_start_precision_500_pct"] == pytest.approx(66.7)
 
     def test_style_numbers(self):
-        ref = [_line([0, 4, 8], [60, 62, 64], offset_ms=t) for t in (0, 5000)]  # lines of 500 ms
-        gen = [_line([0, 4], [60, 62], offset_ms=t) for t in (0, 3000, 6000, 9000)]  # 300 ms
-        m = cb.line_metrics(ref, gen, ref_words=3, gen_words=4)
+        ref = [_line([0, 4, 8], [60, 62, 64], words="oh yeah", offset_ms=t) for t in (0, 5000)]  # 500 ms
+        gen = [_line([0, 4], [60, 62], words="la la", offset_ms=t) for t in (0, 3000, 6000, 9000)]  # 300 ms
+        m = cb.line_metrics(ref, gen)
         assert m["line_count_ratio"] == 2.0
         assert m["median_line_ms_ref"] == 500 and m["median_line_ms_gen"] == 300
-        assert m["notes_per_word_ref"] == 2.0 and m["notes_per_word_gen"] == 2.0
+        assert m["notes_per_word_ref"] == 1.5 and m["notes_per_word_gen"] == 1.0
         assert m["ref_lines"] == 2 and m["gen_lines"] == 4
 
     def test_repeats_per_chart(self):

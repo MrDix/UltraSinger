@@ -136,9 +136,9 @@ has a single voice. A duet marker (`P1`, `P2`) also ends a line.
 
 | Metric | Meaning |
 |---|---|
-| `repeat_consistency_gen_pct` / `repeat_consistency_ref_pct` | Hand-made charts chart a repeated line (e.g. a chorus) the same way each time. Lines with at least 3 words are grouped by their text (normalized like the lyrics; each chart by its own text); a text that occurs at least twice forms a group. Every pair of occurrences gets a similarity score (see below); a group scores the mean over its pairs and the song the mean over its groups. Empty (`None`) when the chart has no repeated line. |
+| `repeat_consistency_gen_pct` / `repeat_consistency_ref_pct` | Hand-made charts chart a repeated line (e.g. a chorus) the same way each time. Lines with at least 3 words are grouped by their text (syllables joined into words and normalized like the lyrics, within each line; each chart by its own text); a text that occurs at least twice forms a group. Every pair of occurrences gets a similarity score (see below); a group scores the mean over its pairs and the song the mean over its groups. Empty (`None`) when the chart has no repeated line. |
 | `repeat_groups_ref` | Number of such groups in the reference (`repeat_groups_gen` in the per-song rows for the generated chart). |
-| `notes_per_word_gen` / `notes_per_word_ref` | Notes (pitched and freestyle) per lyric word. |
+| `notes_per_word_gen` / `notes_per_word_ref` | Notes (pitched and freestyle) per lyric word, both counted on the same lines (for the reference: its first voice). |
 | `line_count_ratio` | Generated / reference lines (1.0 = same number). |
 | `median_line_ms_gen` / `median_line_ms_ref` | Median line length, from the first note's start to the last note's end. |
 | `line_start_250_pct` / `line_start_500_pct` | Reference line starts (start of the line's first note, after the offset fit) with a generated line start within 250 / 500 ms. A line start of an appended second voice counts too. |
