@@ -740,7 +740,9 @@ def load_lines(path: str | Path, shift_ms: float = 0.0) -> list[ChartLine]:
 
     A duet voice marker also ends a line, and the lines after it get its voice
     (``P1`` -> 0, ``P2`` -> 1, ``Pn`` -> n - 1); a chart without markers is
-    voice 0. Line breaks without notes in between do not make empty lines.
+    voice 0. ``Pn`` is read as a plain voice number: a ``P3`` block, which some
+    tools use for parts both singers sing, counts as a voice of its own and so
+    only for line starts. Line breaks without notes in between do not make empty lines.
     ``ChartNote.word`` keeps each note's raw text (with its spaces), see
     ``ChartLine.words``.
     """
