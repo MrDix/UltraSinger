@@ -68,6 +68,9 @@ Metrics (per song; the summary reports the median over reliable songs):
     reference; short = under 150 ms).
 ``pitch_agree_pct``
     Where both charts have a note: pitch within +-1 semitone, folded.
+``pitch_exact_pct``
+    The same without tolerance: the same pitch class (what the hardest game
+    level asks of a singer).
 ``octave_agree_pct``
     Where the pitch agrees (folded): share in the same octave as the
     reference once the generated chart is moved by the whole number of
@@ -113,6 +116,35 @@ note with a text of its own, not a "~" continuation:
 ``syllable_extra_pct``
     Found words that the reference writes on one syllable note and the
     generated chart on several: a word cut where it is sung as one.
+
+Lines are the notes between two ``-`` line breaks. Repeats and the style
+numbers use the reference's first voice only: not a duet's second voice
+(``P2``) nor a voice appended after the song (a line that runs into it is
+cut where it starts). Line starts of every voice count:
+
+``repeat_consistency_gen_pct`` / ``repeat_consistency_ref_pct`` / ``repeat_groups_ref``
+    Hand-made charts chart a repeated line (a chorus) the same way each time.
+    Lines with at least three words are grouped by their text (joined and
+    normalized like the lyrics, within the line; by each chart's own text); a text that occurs at least
+    twice is a group. Each pair of occurrences gets a similarity of 0..100
+    (``line_pattern_similarity``: the lines laid onto each other at one of
+    their first three notes, notes paired by their start within 100 ms, then
+    same length and same pitch up to one transposition); a group scores the
+    mean over its pairs, the song the mean over its groups (None without a
+    group). ``repeat_groups_ref`` counts the reference's groups.
+``notes_per_word_gen`` / ``notes_per_word_ref``
+    Notes (pitched and freestyle) per lyric word, both counted on the same
+    lines.
+``line_count_ratio`` / ``median_line_ms_gen`` / ``median_line_ms_ref``
+    Generated / reference lines, and the median line length (first note
+    start to last note end). With ``note_count_ratio`` and
+    ``median_note_ms`` these tell a chart done differently (other line or
+    note lengths) from one done wrong.
+``line_start_250_pct`` / ``line_start_500_pct``
+    Reference line starts (first note) with a generated line start within
+    250 / 500 ms (any reference voice).
+``line_start_precision_500_pct``
+    Generated line starts with a reference line start within 500 ms.
 """
 
 from __future__ import annotations
@@ -135,7 +167,9 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compare_ultrastar import _beat_to_ms, absolute_chart_text, parse_ultrastar, read_chart_text  # noqa: E402
+from compare_ultrastar import (  # noqa: E402
+    _beat_to_ms, _pitch_to_midi, absolute_chart_text, parse_ultrastar, read_chart_text,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -152,6 +186,14 @@ APPENDED_MIN_SHARE = 0.1
 APPENDED_MIN_NOTES = 20
 APPENDED_SEARCH_MARGIN_MS = 10000
 DEFAULT_TIMEOUT_S = 3600
+# Repeated lines (see repeat_consistency): lines with at least this many words whose
+# text occurs more than once. Notes of two occurrences pair when their starts (and
+# lengths) differ by at most this many ms - one fixed tolerance for every chart, as
+# the beat length differs widely between charts - with the occurrences laid onto
+# each other at one of their first few notes.
+REPEAT_MIN_WORDS = 3
+REPEAT_TOLERANCE_MS = 100.0
+REPEAT_ANCHOR_NOTES = 3
 MAX_INPUT_STEM = 100
 
 AUDIO_EXTENSIONS = {".mp3", ".ogg", ".m4a", ".wav", ".flac", ".opus", ".aac"}
@@ -164,11 +206,15 @@ PRIMARY_METRIC = "chart_agreement_pct"
 SUMMARY_METRICS = [
     "chart_agreement_pct", "chart_precision_pct", "chart_f1_pct",
     "onset_hit_50_pct", "onset_hit_100_pct", "onset_precision_100_pct",
-    "note_count_ratio", "median_note_ms", "short_notes_pct", "pitch_agree_pct", "octave_agree_pct",
+    "note_count_ratio", "median_note_ms", "short_notes_pct", "pitch_agree_pct", "pitch_exact_pct",
+    "octave_agree_pct",
     "ref_coverage_pct", "extra_time_pct", "freestyle_charted_pct", "oracle_pitch_pct",
     "vocal_hits_ref_pct", "vocal_hits_gen_pct",
     "lyrics_agreement_pct", "lyrics_agree_pct", "lyrics_words_found_pct",
     "word_start_100_pct", "word_start_250_pct", "syllable_notes_pct", "syllable_extra_pct",
+    "repeat_consistency_gen_pct", "repeat_consistency_ref_pct", "repeat_groups_ref",
+    "notes_per_word_gen", "notes_per_word_ref", "line_count_ratio", "median_line_ms_gen", "median_line_ms_ref",
+    "line_start_250_pct", "line_start_500_pct", "line_start_precision_500_pct",
 ]
 
 
@@ -407,12 +453,14 @@ def chart_metrics(ref: list[ChartNote], gen: list[ChartNote], sung: SungPitch | 
     g_on = ~np.isnan(g)
     r_on = np.zeros(n_frames, bool)
     agree_at = np.zeros(n_frames, bool)
+    exact_at = np.zeros(n_frames, bool)  # same pitch class as a voice (no tolerance)
     voice_octaves = []  # per voice: whole octaves from it where it agrees (NaN elsewhere)
     for r in r_grids:
         on = ~np.isnan(r) & g_on
         r_on |= ~np.isnan(r)
         hit = np.zeros(n_frames, bool)
         hit[on] = np.abs(fold(g[on] - r[on])) <= 1
+        exact_at[on] |= fold(g[on] - r[on]) == 0
         octaves = np.full(n_frames, np.nan)
         octaves[hit] = np.round((g[hit] - r[hit]) / 12.0)
         voice_octaves.append(octaves)
@@ -444,6 +492,7 @@ def chart_metrics(ref: list[ChartNote], gen: list[ChartNote], sung: SungPitch | 
         "median_note_ms": round(float(np.median(gen_dur))) if gen_dur else None,
         "short_notes_pct": _pct(float(np.mean(np.array(gen_dur) < SHORT_NOTE_MS))) if gen_dur else None,
         "pitch_agree_pct": _pct(float(agree.mean())) if both.any() else None,
+        "pitch_exact_pct": _pct(float(exact_at[both].mean())) if both.any() else None,
         "octave_agree_pct": _pct(_octave_agreement(agree_at, voice_octaves)),
         "ref_coverage_pct": _pct(both.sum() / r_on.sum()) if r_on.any() else None,
         "extra_time_pct": _pct((g_on & ~r_on).sum() / g_on.sum()) if g_on.any() else None,
@@ -519,31 +568,44 @@ def load_words(path: str | Path, shift_ms: float = 0.0) -> list[ChartWord]:
         text = (match.group(1) or "") if match else ""
         start = _beat_to_ms(beat, parsed.bpm, parsed.gap) + shift_ms
         end = _beat_to_ms(beat + length, parsed.bpm, parsed.gap) + shift_ms
-        tokens = text.split()
-        if words and (not tokens or tokens[0].startswith("~")):
-            words[-1][0] += "".join(tokens)
-            words[-1][1].append((start, end))
-            new_word = new_word or text[-1:].isspace()
-            continue
-        total, done = sum(len(t) for t in tokens), 0
-        for k, token in enumerate(tokens):
-            a = start + (end - start) * done / total
-            done += len(token)
-            span = (a, start + (end - start) * done / total)
-            if k == 0 and words and not new_word and not text[:1].isspace():
-                words[-1][0] += token
-                words[-1][1].append(span)
-                words[-1][2] += 1
-                words[-1][3] = words[-1][3] or len(tokens) > 1
-            else:
-                words.append([token, [span], 1, len(tokens) > 1])
-        new_word = text[-1:].isspace()
+        new_word = _add_syllable(words, text, start, end, new_word)
     out = []
     for raw_text, spans, syllables, shared in words:
         key = normalize_word(raw_text)
         if key:
             out.append(ChartWord(key, spans, 0 if shared else syllables))
     return out
+
+
+def _add_syllable(words: list[list], text: str, start: float, end: float, new_word: bool) -> bool:
+    """Add one note's text to ``words`` the way the games join syllables into words.
+
+    ``words`` holds ``[raw text, spans, syllable notes, shares a note]`` per word
+    and is extended in place; ``new_word`` says whether the next syllable starts
+    a new word (at a line break or after a space). Returns that flag for the
+    note after this one. A syllable starts a new word when it begins with a
+    space or ``new_word`` is set; "~" notes and notes without text extend the
+    current word; a note with several words shares its time among them by
+    their length.
+    """
+    tokens = text.split()
+    if words and (not tokens or tokens[0].startswith("~")):
+        words[-1][0] += "".join(tokens)
+        words[-1][1].append((start, end))
+        return new_word or text[-1:].isspace()
+    total, done = sum(len(t) for t in tokens), 0
+    for k, token in enumerate(tokens):
+        a = start + (end - start) * done / total
+        done += len(token)
+        span = (a, start + (end - start) * done / total)
+        if k == 0 and words and not new_word and not text[:1].isspace():
+            words[-1][0] += token
+            words[-1][1].append(span)
+            words[-1][2] += 1
+            words[-1][3] = words[-1][3] or len(tokens) > 1
+        else:
+            words.append([token, [span], 1, len(tokens) > 1])
+    return text[-1:].isspace()
 
 
 def _word_grid(words: list[ChartWord], n_frames: int, vocab: dict[str, int]) -> np.ndarray:
@@ -635,6 +697,243 @@ def lyrics_metrics(ref: list[ChartWord], gen: list[ChartWord]) -> dict:
         "word_start_250_pct": _pct(float(np.mean(dt <= 250))) if len(dt) else None,
         "syllable_notes_pct": _pct(float(np.mean(several))) if several else None,
         "syllable_extra_pct": _pct(float(np.mean(one))) if one else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Lines
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ChartLine:
+    """A line of a chart as the games show it: the notes between two line breaks."""
+    notes: list[ChartNote]  # all notes of the line (pitched and freestyle), in chart order
+    # > 0: an extra voice of the reference - a duet's second voice (P2, see load_lines)
+    # or a voice appended after the song (see split_appended_voice)
+    voice: int = 0
+
+    @property
+    def words(self) -> tuple[str, ...]:
+        """Normalized words of the line's text (``ChartNote.word`` holds each note's raw text
+        here), joined from the syllables by the same rules as ``load_words``; a line starts
+        a new word, so syllables never join across lines."""
+        words: list[list] = []
+        new_word = True
+        for n in self.notes:
+            new_word = _add_syllable(words, n.word, n.start_ms, n.end_ms, new_word)
+        return tuple(key for key in (normalize_word(w[0]) for w in words) if key)
+
+    @property
+    def start_ms(self) -> float:
+        return min(n.start_ms for n in self.notes)
+
+    @property
+    def end_ms(self) -> float:
+        return max(n.end_ms for n in self.notes)
+
+
+_VOICE_MARKER_RE = re.compile(r"^P\s*(\d+)", re.IGNORECASE)
+
+
+def load_lines(path: str | Path, shift_ms: float = 0.0) -> list[ChartLine]:
+    """Lines of an UltraStar TXT (split at its ``-`` line breaks), with absolute times.
+
+    A duet voice marker also ends a line, and the lines after it get its voice
+    (``P1`` -> 0, ``P2`` -> 1, ``Pn`` -> n - 1); a chart without markers is
+    voice 0. ``Pn`` is read as a plain voice number: a ``P3`` block, which some
+    tools use for parts both singers sing, counts as a voice of its own and so
+    only for line starts. Line breaks without notes in between do not make empty lines.
+    ``ChartNote.word`` keeps each note's raw text (with its spaces), see
+    ``ChartLine.words``.
+    """
+    parsed = parse_ultrastar(path)
+    lines: list[ChartLine] = []
+    notes: list[ChartNote] = []
+    voice = 0
+
+    def close() -> None:
+        if notes:
+            lines.append(ChartLine(list(notes), voice))
+        notes.clear()
+
+    for raw in absolute_chart_text(read_chart_text(path)).splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.upper() == "E":
+            break
+        marker = _VOICE_MARKER_RE.match(line)
+        if line.startswith("-") or marker:
+            close()
+            if marker:
+                voice = max(int(marker.group(1)) - 1, 0)
+            continue
+        parts = line.split(None, 4)
+        if len(parts) < 4 or parts[0] not in PITCHED_TYPES | FREESTYLE_TYPES:
+            continue
+        try:
+            beat, length, pitch = int(parts[1]), int(parts[2]), int(parts[3])
+        except ValueError:
+            continue
+        match = _NOTE_TEXT_RE.match(raw)
+        notes.append(ChartNote(_beat_to_ms(beat, parsed.bpm, parsed.gap) + shift_ms,
+                               _beat_to_ms(beat + length, parsed.bpm, parsed.gap) + shift_ms,
+                               _pitch_to_midi(pitch, parsed.version), parts[0],
+                               (match.group(1) or "") if match else "", voice))
+    close()
+    return lines
+
+
+def shift_lines(lines: list[ChartLine], shift_ms: float, voice: int | None = None) -> list[ChartLine]:
+    """The lines moved in time (and given another voice, if ``voice`` is set)."""
+    out = []
+    for line in lines:
+        v = line.voice if voice is None else voice
+        out.append(ChartLine([replace(n, voice=v) for n in shift_notes(line.notes, shift_ms)], v))
+    return out
+
+
+def split_lines_at(lines: list[ChartLine], time_ms: float) -> tuple[list[ChartLine], list[ChartLine]]:
+    """Split lines by note like ``split_appended_voice``: ``(notes starting before
+    time_ms, the rest)``; a line that runs across ``time_ms`` is cut in two."""
+    before, after = [], []
+    for line in lines:
+        early = [n for n in line.notes if n.start_ms < time_ms]
+        late = [n for n in line.notes if n.start_ms >= time_ms]
+        if early:
+            before.append(ChartLine(early, line.voice))
+        if late:
+            after.append(ChartLine(late, line.voice))
+    return before, after
+
+
+def _pair_notes(a: list[float], b: list[float], tol: float) -> list[tuple[int, int]]:
+    """Order-preserving pairs of indices of ``a`` and ``b`` (sorted times) that lie within
+    ``tol`` of each other: the most pairs, and among those the smallest total distance
+    (dynamic programming over ``(pairs, -distance)``, compared lexicographically)."""
+    n, m = len(a), len(b)
+    best = [[(0, 0.0)] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        row, prev = best[i], best[i - 1]
+        for j in range(1, m + 1):
+            cell = max(prev[j], row[j - 1])
+            d = abs(a[i - 1] - b[j - 1])
+            if d <= tol:
+                cell = max(cell, (prev[j - 1][0] + 1, prev[j - 1][1] - d))
+            row[j] = cell
+    pairs, i, j = [], n, m
+    while i > 0 and j > 0:
+        if best[i][j] == best[i - 1][j]:
+            i -= 1
+        elif best[i][j] == best[i][j - 1]:
+            j -= 1
+        else:
+            pairs.append((i - 1, j - 1))
+            i, j = i - 1, j - 1
+    return pairs[::-1]
+
+
+def line_pattern_similarity(a: ChartLine, b: ChartLine, tol_ms: float = REPEAT_TOLERANCE_MS) -> float:
+    """How alike two lines are charted, 0..100 (100 = the same note pattern).
+
+    One line is laid onto the other at the time shift that pairs the start of
+    one of its first ``REPEAT_ANCHOR_NOTES`` notes with one of the other's, and
+    the best of these shifts counts (so one moved first note does not
+    misplace the rest). The notes are then paired in order: two starts pair
+    when they lie within ``tol_ms`` (the most pairs, the closest among equal
+    counts). A pair scores a third for pairing at all, a third when its
+    lengths differ by no more than ``tol_ms``, and a third when its pitch
+    agrees: both pitched and the same pitch class once the line is
+    transposed by the interval most pairs share (a repeat sung a key higher
+    still counts as the same pattern), or both unpitched. The sum is divided
+    by the note count of the longer line, so missing, extra or split notes
+    lower it. The same ``tol_ms`` serves every chart, whatever its beat length.
+    """
+    tol = tol_ms + 1e-6  # times are computed from beats in floating point
+    a_notes = sorted(a.notes, key=lambda n: n.start_ms)
+    b_notes = sorted(b.notes, key=lambda n: n.start_ms)
+    if not a_notes or not b_notes:
+        return 0.0
+    a_on = [n.start_ms for n in a_notes]
+    shifts = {x.start_ms - y.start_ms for x in a_notes[:REPEAT_ANCHOR_NOTES] for y in b_notes[:REPEAT_ANCHOR_NOTES]}
+    best = 0.0
+    for shift in shifts:
+        pairs = [(a_notes[i], b_notes[j]) for i, j in _pair_notes(a_on, [y.start_ms + shift for y in b_notes], tol)]
+        steps = [int(fold(x.midi - y.midi)) for x, y in pairs if x.pitched and y.pitched]
+        transpose = max(set(steps), key=lambda k: (steps.count(k), -abs(k))) if steps else 0
+        score = 0.0
+        for x, y in pairs:
+            same_length = abs((x.end_ms - x.start_ms) - (y.end_ms - y.start_ms)) <= tol
+            if x.pitched and y.pitched:
+                same_pitch = int(fold(x.midi - y.midi)) == transpose
+            else:
+                same_pitch = x.pitched == y.pitched
+            score += (1 + same_length + same_pitch) / 3
+        best = max(best, score)
+    return 100.0 * best / max(len(a_notes), len(b_notes))
+
+
+def repeat_consistency(lines: list[ChartLine],
+                       min_words: int = REPEAT_MIN_WORDS) -> tuple[float | None, int]:
+    """How alike a chart charts its repeated lines (e.g. a chorus).
+
+    Lines with at least ``min_words`` words are grouped by their text; a text
+    that occurs at least twice is a group. Returns ``(score, groups)``: the
+    mean over the groups of the mean ``line_pattern_similarity`` of all pairs
+    of its occurrences (None without a group), and the number of groups.
+    """
+    groups: dict[tuple[str, ...], list[ChartLine]] = {}
+    for line in lines:
+        words = line.words
+        if len(words) >= min_words:
+            groups.setdefault(words, []).append(line)
+    scores = []
+    for occurrences in groups.values():
+        if len(occurrences) < 2:
+            continue
+        pair_scores = [line_pattern_similarity(x, y)
+                       for k, x in enumerate(occurrences) for y in occurrences[k + 1:]]
+        scores.append(float(np.mean(pair_scores)))
+    return (float(np.mean(scores)) if scores else None), len(scores)
+
+
+def line_metrics(ref: list[ChartLine], gen: list[ChartLine]) -> dict:
+    """Compare the lines of a generated chart with those of a (time-aligned) reference.
+
+    Repeats and the style numbers use the reference's first voice only (the
+    generated chart has one voice): lines of voice 0, not a duet's second
+    voice nor a voice appended after the song. A line start of any reference
+    voice can match a generated line start. The notes per word count the notes and the
+    words (``ChartLine.words``) of the same lines.
+    """
+    ref0 = [line for line in ref if line.voice == 0]
+    gen_repeat, gen_groups = repeat_consistency(gen)
+    ref_repeat, ref_groups = repeat_consistency(ref0)
+    ref_starts = np.array([line.start_ms for line in ref])
+    gen_starts = np.array([line.start_ms for line in gen])
+
+    def notes_per_word(lines: list[ChartLine]) -> float | None:
+        words = sum(len(line.words) for line in lines)
+        return round(sum(len(line.notes) for line in lines) / words, 2) if words else None
+
+    def median_line_ms(lines: list[ChartLine]) -> float | None:
+        return round(float(np.median([line.end_ms - line.start_ms for line in lines]))) if lines else None
+
+    return {
+        "ref_lines": len(ref0),
+        "gen_lines": len(gen),
+        "repeat_consistency_gen_pct": None if gen_repeat is None else round(gen_repeat, 1),
+        "repeat_consistency_ref_pct": None if ref_repeat is None else round(ref_repeat, 1),
+        "repeat_groups_ref": ref_groups,
+        "repeat_groups_gen": gen_groups,
+        "notes_per_word_gen": notes_per_word(gen),
+        "notes_per_word_ref": notes_per_word(ref0),
+        "line_count_ratio": round(len(gen) / len(ref0), 2) if ref0 else None,
+        "median_line_ms_gen": median_line_ms(gen),
+        "median_line_ms_ref": median_line_ms(ref0),
+        "line_start_250_pct": _pct(_onset_hits(ref_starts, gen_starts, 250)),
+        "line_start_500_pct": _pct(_onset_hits(ref_starts, gen_starts, 500)),
+        "line_start_precision_500_pct": _pct(_onset_hits(gen_starts, ref_starts, 500)),
     }
 
 
@@ -907,23 +1206,31 @@ def evaluate_song(song: dict, run_dir: Path, min_ref_fit: float, plots: bool) ->
     gen_txt = Path(result["txt"])
     gen = load_chart(gen_txt)
     ref = load_chart(song["txt"])
+    ref_lines = load_lines(song["txt"])
     pitch_json = find_pitch_cache(gen_txt.parent)
     sung = SungPitch.from_pitch_json(pitch_json) if pitch_json else None
 
     offset, fit = (0.0, None)
     appended_info = {}
     appended_start_ms = None
+    duration_ms = sung.duration_s * 1000 if sung is not None and sung.duration_s else None
+    appended_lines = []
+    if split_appended_voice(ref, duration_ms)[1]:
+        # The first voice's lines end where an appended voice starts, split by note
+        # like the notes, also when there are no sung frames to fit the voices with.
+        ref_lines, appended_lines = split_lines_at(ref_lines, duration_ms)
     if sung is not None and len(sung.times):
-        duration_ms = sung.duration_s * 1000 if sung.duration_s else None
         ref, appended = split_appended_voice(ref, duration_ms)
         offset, fit = fit_reference_offset(ref, sung)
         ref = shift_notes(ref, offset)
+        ref_lines = shift_lines(ref_lines, offset)
         if appended:
             appended_start_ms = min(n.start_ms for n in appended) + offset
             a_offset, a_fit = fit_appended_offset(appended, sung, duration_ms)
             folded = a_fit * 100 >= min_ref_fit
             if folded:
                 ref += [replace(n, voice=1) for n in shift_notes(appended, a_offset)]
+                ref_lines += shift_lines(appended_lines, a_offset, voice=1)
             appended_info = {"appended_voice": "folded" if folded else "dropped",
                              "appended_offset_ms": a_offset, "appended_fit_pct": _pct(a_fit)}
     metrics = chart_metrics(ref, gen, sung)
@@ -931,7 +1238,9 @@ def evaluate_song(song: dict, run_dir: Path, min_ref_fit: float, plots: bool) ->
     if appended_start_ms is not None:
         # the lyrics are compared for the first voice only (the chart has one text track)
         ref_words = words_before(ref_words, appended_start_ms)
-    metrics.update(lyrics_metrics(ref_words, load_words(gen_txt)))
+    gen_words = load_words(gen_txt)
+    metrics.update(lyrics_metrics(ref_words, gen_words))
+    metrics.update(line_metrics(ref_lines, load_lines(gen_txt)))
     reliable = fit is not None and fit * 100 >= min_ref_fit
     row = {"id": song["id"], "status": "ok" if reliable else "unreliable_reference",
            "ref_offset_ms": offset, "ref_fit_pct": _pct(fit), **appended_info,
@@ -1206,9 +1515,9 @@ def cmd_compare(args) -> int:
         raise SystemExit(f"unknown metric {args.metric!r} (choose from: {', '.join(SUMMARY_METRICS)})")
     a = json.loads((reports / f"{_check_label(args.label_a)}.json").read_text(encoding="utf-8"))
     b = json.loads((reports / f"{_check_label(args.label_b)}.json").read_text(encoding="utf-8"))
-    print(f"{'metric':<26}{args.label_a:>14}{args.label_b:>14}{'delta':>10}")
+    print(f"{'metric':<30}{args.label_a:>14}{args.label_b:>14}{'delta':>10}")
     for k, va, vb, d in compare_summaries(a["summary"], b["summary"]):
-        print(f"{k:<26}{str(va):>14}{str(vb):>14}{(f'{d:+.2f}' if d is not None else '-'):>10}")
+        print(f"{k:<30}{str(va):>14}{str(vb):>14}{(f'{d:+.2f}' if d is not None else '-'):>10}")
     pa = {r["id"]: r.get(args.metric) for r in a["songs"] if r.get("status") == "ok"}
     pb = {r["id"]: r.get(args.metric) for r in b["songs"] if r.get("status") == "ok"}
     common = sorted(set(pa) & set(pb))
