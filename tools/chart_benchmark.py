@@ -118,16 +118,17 @@ note with a text of its own, not a "~" continuation:
     generated chart on several: a word cut where it is sung as one.
 
 Lines are the notes between two ``-`` line breaks. Repeats and the style
-numbers use the reference's first voice only:
+numbers use the reference's first voice only (a line that runs into an
+appended voice is cut where that voice starts):
 
 ``repeat_consistency_gen_pct`` / ``repeat_consistency_ref_pct`` / ``repeat_groups_ref``
     Hand-made charts chart a repeated line (a chorus) the same way each time.
     Lines with at least three words are grouped by their text (normalized
     like the lyrics, by each chart's own text); a text that occurs at least
     twice is a group. Each pair of occurrences gets a similarity of 0..100
-    (``line_pattern_similarity``: notes paired by their start relative to the
-    line's first note within one beat, then same length and same pitch up to
-    one transposition); a group scores the mean over its pairs, the song the
+    (``line_pattern_similarity``: the lines laid onto each other at one of
+    their first three notes, notes paired by their start within 100 ms, then
+    same length and same pitch up to one transposition); a group scores the mean over its pairs, the song the
     mean over its groups (None without a group). ``repeat_groups_ref``
     counts the reference's groups.
 ``notes_per_word_gen`` / ``notes_per_word_ref``
@@ -184,11 +185,13 @@ APPENDED_MIN_NOTES = 20
 APPENDED_SEARCH_MARGIN_MS = 10000
 DEFAULT_TIMEOUT_S = 3600
 # Repeated lines (see repeat_consistency): lines with at least this many words whose
-# text occurs more than once; notes of two occurrences match when their start (and
-# length) relative to the line's first note differ by at most one beat of the chart,
-# but never less than this many ms.
+# text occurs more than once. Notes of two occurrences pair when their starts (and
+# lengths) differ by at most this many ms - one fixed tolerance for every chart, as
+# the beat length differs widely between charts - with the occurrences laid onto
+# each other at one of their first few notes.
 REPEAT_MIN_WORDS = 3
-REPEAT_TOLERANCE_MS = 50.0
+REPEAT_TOLERANCE_MS = 100.0
+REPEAT_ANCHOR_NOTES = 3
 MAX_INPUT_STEM = 100
 
 AUDIO_EXTENSIONS = {".mp3", ".ogg", ".m4a", ".wav", ".flac", ".opus", ".aac"}
@@ -690,38 +693,42 @@ def lyrics_metrics(ref: list[ChartWord], gen: list[ChartWord]) -> dict:
 class ChartLine:
     """A line of a chart as the games show it: the notes between two line breaks."""
     notes: list[ChartNote]  # all notes of the line (pitched and freestyle), in chart order
-    words: tuple[str, ...]  # normalized words of the line's text, see normalize_word()
-    beat_ms: float  # length of one beat of the chart
     voice: int = 0  # > 0: an extra voice of the reference (see split_appended_voice)
 
     @property
+    def words(self) -> tuple[str, ...]:
+        """Normalized words of the line's text (``ChartNote.word`` holds each note's raw text
+        here); "~" adds nothing, so the words do not depend on the hyphenation."""
+        text = "".join(n.word.replace("~", "") for n in self.notes)
+        return tuple(w for w in (normalize_word(t) for t in text.split()) if w)
+
+    @property
     def start_ms(self) -> float:
-        return self.notes[0].start_ms
+        return min(n.start_ms for n in self.notes)
 
     @property
     def end_ms(self) -> float:
         return max(n.end_ms for n in self.notes)
 
 
+_VOICE_MARKER_RE = re.compile(r"^P\s*\d", re.IGNORECASE)
+
+
 def load_lines(path: str | Path, shift_ms: float = 0.0) -> list[ChartLine]:
     """Lines of an UltraStar TXT (split at its ``-`` line breaks), with absolute times.
 
-    The line text joins the note texts the way the games show them ("~" adds
-    nothing), so the words do not depend on the hyphenation. Line breaks
-    without notes in between do not make empty lines.
+    A duet voice marker (``P1``, ``P2``) also ends a line. Line breaks without
+    notes in between do not make empty lines. ``ChartNote.word`` keeps each
+    note's raw text (with its spaces), see ``ChartLine.words``.
     """
     parsed = parse_ultrastar(path)
-    beat_ms = 15_000.0 / parsed.bpm if parsed.bpm else 0.0
     lines: list[ChartLine] = []
     notes: list[ChartNote] = []
-    text: list[str] = []
 
     def close() -> None:
         if notes:
-            words = tuple(w for w in (normalize_word(t) for t in "".join(text).split()) if w)
-            lines.append(ChartLine(list(notes), words, beat_ms))
+            lines.append(ChartLine(list(notes)))
         notes.clear()
-        text.clear()
 
     for raw in absolute_chart_text(read_chart_text(path)).splitlines():
         line = raw.strip()
@@ -729,7 +736,7 @@ def load_lines(path: str | Path, shift_ms: float = 0.0) -> list[ChartLine]:
             continue
         if line.upper() == "E":
             break
-        if line.startswith("-"):
+        if line.startswith("-") or _VOICE_MARKER_RE.match(line):
             close()
             continue
         parts = line.split(None, 4)
@@ -740,11 +747,10 @@ def load_lines(path: str | Path, shift_ms: float = 0.0) -> list[ChartLine]:
         except ValueError:
             continue
         match = _NOTE_TEXT_RE.match(raw)
-        note_text = (match.group(1) or "") if match else ""
         notes.append(ChartNote(_beat_to_ms(beat, parsed.bpm, parsed.gap) + shift_ms,
                                _beat_to_ms(beat + length, parsed.bpm, parsed.gap) + shift_ms,
-                               _pitch_to_midi(pitch, parsed.version), parts[0], note_text.strip()))
-        text.append(note_text.replace("~", ""))
+                               _pitch_to_midi(pitch, parsed.version), parts[0],
+                               (match.group(1) or "") if match else ""))
     close()
     return lines
 
@@ -754,48 +760,84 @@ def shift_lines(lines: list[ChartLine], shift_ms: float, voice: int | None = Non
     out = []
     for line in lines:
         v = line.voice if voice is None else voice
-        out.append(replace(line, notes=[replace(n, voice=v) for n in shift_notes(line.notes, shift_ms)],
-                           voice=v))
+        out.append(ChartLine([replace(n, voice=v) for n in shift_notes(line.notes, shift_ms)], v))
     return out
 
 
-def line_pattern_similarity(a: ChartLine, b: ChartLine) -> float:
+def split_lines_at(lines: list[ChartLine], time_ms: float) -> tuple[list[ChartLine], list[ChartLine]]:
+    """Split lines by note like ``split_appended_voice``: ``(notes starting before
+    time_ms, the rest)``; a line that runs across ``time_ms`` is cut in two."""
+    before, after = [], []
+    for line in lines:
+        early = [n for n in line.notes if n.start_ms < time_ms]
+        late = [n for n in line.notes if n.start_ms >= time_ms]
+        if early:
+            before.append(ChartLine(early, line.voice))
+        if late:
+            after.append(ChartLine(late, line.voice))
+    return before, after
+
+
+def _pair_notes(a: list[float], b: list[float], tol: float) -> list[tuple[int, int]]:
+    """Order-preserving pairs of indices of ``a`` and ``b`` (sorted times) that lie within
+    ``tol`` of each other: the most pairs, and among those the closest (dynamic programming)."""
+    n, m = len(a), len(b)
+    best = np.zeros((n + 1, m + 1))
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            d = abs(a[i - 1] - b[j - 1])
+            take = best[i - 1, j - 1] + 1 + 1e-3 * (1 - d / tol) if d <= tol else -1.0
+            best[i, j] = max(best[i - 1, j], best[i, j - 1], take)
+    pairs, i, j = [], n, m
+    while i > 0 and j > 0:
+        if best[i, j] == best[i - 1, j]:
+            i -= 1
+        elif best[i, j] == best[i, j - 1]:
+            j -= 1
+        else:
+            pairs.append((i - 1, j - 1))
+            i, j = i - 1, j - 1
+    return pairs[::-1]
+
+
+def line_pattern_similarity(a: ChartLine, b: ChartLine, tol_ms: float = REPEAT_TOLERANCE_MS) -> float:
     """How alike two lines are charted, 0..100 (100 = the same note pattern).
 
-    Notes are paired in order by their start relative to the line's first
-    note; two starts pair when they differ by at most one beat (at least
-    ``REPEAT_TOLERANCE_MS``). A pair scores a third for pairing at all, a
-    third when its lengths differ by no more than that, and a third when
-    its pitch agrees: both pitched and the same pitch class once the whole
-    line is transposed by the interval most pairs share (a repeat sung a
-    key higher still counts as the same pattern), or both unpitched. The
-    sum is divided by the note count of the longer line, so missing,
-    extra or split notes lower it.
+    One line is laid onto the other at the time shift that pairs the start of
+    one of its first ``REPEAT_ANCHOR_NOTES`` notes with one of the other's, and
+    the best of these shifts counts (so one moved first note does not
+    misplace the rest). The notes are then paired in order: two starts pair
+    when they lie within ``tol_ms`` (the most pairs, the closest among equal
+    counts). A pair scores a third for pairing at all, a third when its
+    lengths differ by no more than ``tol_ms``, and a third when its pitch
+    agrees: both pitched and the same pitch class once the line is
+    transposed by the interval most pairs share (a repeat sung a key higher
+    still counts as the same pattern), or both unpitched. The sum is divided
+    by the note count of the longer line, so missing, extra or split notes
+    lower it. The same ``tol_ms`` serves every chart, whatever its beat length.
     """
-    tol = max(a.beat_ms, b.beat_ms, REPEAT_TOLERANCE_MS)
-    rel_a = [n.start_ms - a.start_ms for n in a.notes]
-    rel_b = [n.start_ms - b.start_ms for n in b.notes]
-    pairs, i, j = [], 0, 0
-    while i < len(rel_a) and j < len(rel_b):
-        d = rel_a[i] - rel_b[j]
-        if abs(d) <= tol:
-            pairs.append((a.notes[i], b.notes[j]))
-            i, j = i + 1, j + 1
-        elif d < 0:
-            i += 1
-        else:
-            j += 1
-    shifts = [int(fold(x.midi - y.midi)) for x, y in pairs if x.pitched and y.pitched]
-    transpose = max(set(shifts), key=lambda k: (shifts.count(k), -abs(k))) if shifts else 0
-    score = 0.0
-    for x, y in pairs:
-        same_length = abs((x.end_ms - x.start_ms) - (y.end_ms - y.start_ms)) <= tol
-        if x.pitched and y.pitched:
-            same_pitch = int(fold(x.midi - y.midi)) == transpose
-        else:
-            same_pitch = x.pitched == y.pitched
-        score += (1 + same_length + same_pitch) / 3
-    return 100.0 * score / max(len(a.notes), len(b.notes))
+    tol = tol_ms + 1e-6  # times are computed from beats in floating point
+    a_notes = sorted(a.notes, key=lambda n: n.start_ms)
+    b_notes = sorted(b.notes, key=lambda n: n.start_ms)
+    if not a_notes or not b_notes:
+        return 0.0
+    a_on = [n.start_ms for n in a_notes]
+    shifts = {x.start_ms - y.start_ms for x in a_notes[:REPEAT_ANCHOR_NOTES] for y in b_notes[:REPEAT_ANCHOR_NOTES]}
+    best = 0.0
+    for shift in shifts:
+        pairs = [(a_notes[i], b_notes[j]) for i, j in _pair_notes(a_on, [y.start_ms + shift for y in b_notes], tol)]
+        steps = [int(fold(x.midi - y.midi)) for x, y in pairs if x.pitched and y.pitched]
+        transpose = max(set(steps), key=lambda k: (steps.count(k), -abs(k))) if steps else 0
+        score = 0.0
+        for x, y in pairs:
+            same_length = abs((x.end_ms - x.start_ms) - (y.end_ms - y.start_ms)) <= tol
+            if x.pitched and y.pitched:
+                same_pitch = int(fold(x.midi - y.midi)) == transpose
+            else:
+                same_pitch = x.pitched == y.pitched
+            score += (1 + same_length + same_pitch) / 3
+        best = max(best, score)
+    return 100.0 * best / max(len(a_notes), len(b_notes))
 
 
 def repeat_consistency(lines: list[ChartLine],
@@ -809,8 +851,9 @@ def repeat_consistency(lines: list[ChartLine],
     """
     groups: dict[tuple[str, ...], list[ChartLine]] = {}
     for line in lines:
-        if len(line.words) >= min_words:
-            groups.setdefault(line.words, []).append(line)
+        words = line.words
+        if len(words) >= min_words:
+            groups.setdefault(words, []).append(line)
     scores = []
     for occurrences in groups.values():
         if len(occurrences) < 2:
@@ -819,12 +862,6 @@ def repeat_consistency(lines: list[ChartLine],
                        for k, x in enumerate(occurrences) for y in occurrences[k + 1:]]
         scores.append(float(np.mean(pair_scores)))
     return (float(np.mean(scores)) if scores else None), len(scores)
-
-
-LINE_METRICS = ("repeat_consistency_gen_pct", "repeat_consistency_ref_pct", "repeat_groups_ref",
-                "repeat_groups_gen", "notes_per_word_gen", "notes_per_word_ref", "line_count_ratio",
-                "median_line_ms_gen", "median_line_ms_ref", "line_start_250_pct", "line_start_500_pct",
-                "line_start_precision_500_pct")
 
 
 def line_metrics(ref: list[ChartLine], gen: list[ChartLine],
@@ -1147,9 +1184,10 @@ def evaluate_song(song: dict, run_dir: Path, min_ref_fit: float, plots: bool) ->
         ref, appended = split_appended_voice(ref, duration_ms)
         offset, fit = fit_reference_offset(ref, sung)
         ref = shift_notes(ref, offset)
-        appended_lines = [line for line in ref_lines if appended and line.start_ms >= duration_ms]
-        ref_lines = shift_lines([line for line in ref_lines if not appended or line.start_ms < duration_ms],
-                                offset)
+        appended_lines = []
+        if appended:  # split the lines by note, exactly like the notes
+            ref_lines, appended_lines = split_lines_at(ref_lines, duration_ms)
+        ref_lines = shift_lines(ref_lines, offset)
         if appended:
             appended_start_ms = min(n.start_ms for n in appended) + offset
             a_offset, a_fit = fit_appended_offset(appended, sung, duration_ms)

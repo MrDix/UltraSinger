@@ -131,7 +131,8 @@ apostrophes and punctuation are ignored.
 
 A line is the run of notes between two `-` line breaks of the chart. Repeats and
 the style numbers use the reference's first voice only (an appended second voice
-is left out), as the generated chart has a single voice.
+is left out; a line that runs into it is cut where it starts), as the generated chart
+has a single voice. A duet marker (`P1`, `P2`) also ends a line.
 
 | Metric | Meaning |
 |---|---|
@@ -147,15 +148,19 @@ Together with `note_count_ratio` and `median_note_ms`, the style numbers tell a
 chart that is done *differently* (longer lines, more notes per word) from one
 that is done *wrong*.
 
-**Similarity of two occurrences** (0–100): the notes of both lines are paired in
-order by their start relative to the line's first note; two starts pair when they
-differ by at most one beat of the chart (at least 50 ms). Each pair scores one
-third for pairing, one third when the note lengths differ by no more than the
-same tolerance, and one third when the pitch agrees: both notes pitched and the
-same pitch class once the whole line is transposed by the interval most pairs
-share (a repeat sung a key higher still counts as the same pattern), or both
-unpitched (freestyle). The sum is divided by the note count of the longer line,
-so missing, extra or split notes lower the score. Identical patterns score 100.
+**Similarity of two occurrences** (0–100): one line is laid onto the other at the
+time shift that pairs the start of one of its first three notes with one of the
+other's, and the best of these shifts counts, so a single moved first note does not
+misplace the rest of the line. The notes are then paired in order: two starts pair
+when they lie within 100 ms (the most pairs, and among those the closest). The
+tolerance is the same fixed 100 ms for both charts, as the beat length differs
+widely between charts. Each pair scores one third for pairing, one third when the
+note lengths differ by no more than 100 ms, and one third when the pitch agrees:
+both notes pitched and the same pitch class once the whole line is transposed by
+the interval most pairs share (a repeat sung a key higher still counts as the same
+pattern), or both unpitched (freestyle). The sum is divided by the note count of
+the longer line, so missing, extra or split notes lower the score. Identical
+patterns score 100.
 
 Reports are written to `<workdir>/reports/<label>.json` and `<label>.md`
 (`evaluate --reports-dir` writes them elsewhere, `compare --reports-dir` reads
