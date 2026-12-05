@@ -118,8 +118,9 @@ note with a text of its own, not a "~" continuation:
     generated chart on several: a word cut where it is sung as one.
 
 Lines are the notes between two ``-`` line breaks. Repeats and the style
-numbers use the reference's first voice only (a line that runs into an
-appended voice is cut where that voice starts):
+numbers use the reference's first voice only: not a duet's second voice
+(``P2``) nor a voice appended after the song (a line that runs into it is
+cut where it starts). Line starts of every voice count:
 
 ``repeat_consistency_gen_pct`` / ``repeat_consistency_ref_pct`` / ``repeat_groups_ref``
     Hand-made charts chart a repeated line (a chorus) the same way each time.
@@ -707,7 +708,9 @@ def lyrics_metrics(ref: list[ChartWord], gen: list[ChartWord]) -> dict:
 class ChartLine:
     """A line of a chart as the games show it: the notes between two line breaks."""
     notes: list[ChartNote]  # all notes of the line (pitched and freestyle), in chart order
-    voice: int = 0  # > 0: an extra voice of the reference (see split_appended_voice)
+    # > 0: an extra voice of the reference - a duet's second voice (P2, see load_lines)
+    # or a voice appended after the song (see split_appended_voice)
+    voice: int = 0
 
     @property
     def words(self) -> tuple[str, ...]:
@@ -729,23 +732,26 @@ class ChartLine:
         return max(n.end_ms for n in self.notes)
 
 
-_VOICE_MARKER_RE = re.compile(r"^P\s*\d", re.IGNORECASE)
+_VOICE_MARKER_RE = re.compile(r"^P\s*(\d+)", re.IGNORECASE)
 
 
 def load_lines(path: str | Path, shift_ms: float = 0.0) -> list[ChartLine]:
     """Lines of an UltraStar TXT (split at its ``-`` line breaks), with absolute times.
 
-    A duet voice marker (``P1``, ``P2``) also ends a line. Line breaks without
-    notes in between do not make empty lines. ``ChartNote.word`` keeps each
-    note's raw text (with its spaces), see ``ChartLine.words``.
+    A duet voice marker also ends a line, and the lines after it get its voice
+    (``P1`` -> 0, ``P2`` -> 1, ``Pn`` -> n - 1); a chart without markers is
+    voice 0. Line breaks without notes in between do not make empty lines.
+    ``ChartNote.word`` keeps each note's raw text (with its spaces), see
+    ``ChartLine.words``.
     """
     parsed = parse_ultrastar(path)
     lines: list[ChartLine] = []
     notes: list[ChartNote] = []
+    voice = 0
 
     def close() -> None:
         if notes:
-            lines.append(ChartLine(list(notes)))
+            lines.append(ChartLine(list(notes), voice))
         notes.clear()
 
     for raw in absolute_chart_text(read_chart_text(path)).splitlines():
@@ -754,8 +760,11 @@ def load_lines(path: str | Path, shift_ms: float = 0.0) -> list[ChartLine]:
             continue
         if line.upper() == "E":
             break
-        if line.startswith("-") or _VOICE_MARKER_RE.match(line):
+        marker = _VOICE_MARKER_RE.match(line)
+        if line.startswith("-") or marker:
             close()
+            if marker:
+                voice = max(int(marker.group(1)) - 1, 0)
             continue
         parts = line.split(None, 4)
         if len(parts) < 4 or parts[0] not in PITCHED_TYPES | FREESTYLE_TYPES:
@@ -768,7 +777,7 @@ def load_lines(path: str | Path, shift_ms: float = 0.0) -> list[ChartLine]:
         notes.append(ChartNote(_beat_to_ms(beat, parsed.bpm, parsed.gap) + shift_ms,
                                _beat_to_ms(beat + length, parsed.bpm, parsed.gap) + shift_ms,
                                _pitch_to_midi(pitch, parsed.version), parts[0],
-                               (match.group(1) or "") if match else ""))
+                               (match.group(1) or "") if match else "", voice))
     close()
     return lines
 
@@ -890,8 +899,9 @@ def line_metrics(ref: list[ChartLine], gen: list[ChartLine]) -> dict:
     """Compare the lines of a generated chart with those of a (time-aligned) reference.
 
     Repeats and the style numbers use the reference's first voice only (the
-    generated chart has one voice); a line start of any reference voice can
-    match a generated line start. The notes per word count the notes and the
+    generated chart has one voice): lines of voice 0, not a duet's second
+    voice nor a voice appended after the song. A line start of any reference
+    voice can match a generated line start. The notes per word count the notes and the
     words (``ChartLine.words``) of the same lines.
     """
     ref0 = [line for line in ref if line.voice == 0]

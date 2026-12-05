@@ -1022,6 +1022,21 @@ class TestLoadLines:
                                               ": 0 2 62 three ", ": 4 2 62 four"], bpm="300", gap="0")
         assert [line.words for line in cb.load_lines(p)] == [("one", "two"), ("three", "four")]
 
+    def test_duet_voices(self, tmp_path):
+        p = _write_chart(tmp_path / "c.txt", ["P1", ": 0 2 60 one ", "- 4", ": 6 2 60 two", "P2",
+                                              ": 0 2 62 three ", "- 4", ": 6 2 62 four", "P1",
+                                              ": 20 2 60 five"], bpm="300", gap="0")
+        lines = cb.load_lines(p)
+        assert [line.voice for line in lines] == [0, 0, 1, 1, 0]
+        assert all(n.voice == line.voice for line in lines for n in line.notes)
+        # the voice survives the offset shift and the split at the end of the song
+        before, after = cb.split_lines_at(cb.shift_lines(lines, 100.0), 300.0)
+        assert [line.voice for line in before] == [0, 1] and [line.voice for line in after] == [0, 1, 0]
+
+    def test_chart_without_markers_is_voice_0(self, tmp_path):
+        p = _write_chart(tmp_path / "c.txt", _note_lines(3) + ["- 20"] + _note_lines(3))
+        assert {line.voice for line in cb.load_lines(p)} == {0}
+
     def test_start_is_the_earliest_note(self):
         line = cb.ChartLine([_note(500, 600, 60), _note(300, 400, 60)])
         assert line.start_ms == 300 and line.end_ms == 600
@@ -1186,6 +1201,16 @@ class TestLineMetrics:
         assert m["notes_per_word_gen"] is None
         m = cb.line_metrics([_line([0], [60])], [])
         assert m["line_start_500_pct"] == 0.0 and m["line_count_ratio"] == 0.0
+
+    def test_duet_second_voice_counts_for_line_starts_only(self, tmp_path):
+        ref = _write_chart(tmp_path / "ref.txt", ["P1", ": 0 2 60 one two three", "P2",
+                                                  ": 40 2 60 one two three"], bpm="300", gap="0")
+        gen = _write_chart(tmp_path / "gen.txt", [": 0 2 60 one two three"], bpm="300", gap="0")
+        m = cb.line_metrics(cb.load_lines(ref), cb.load_lines(gen))
+        assert m["ref_lines"] == 1 and m["line_count_ratio"] == 1.0
+        assert m["repeat_groups_ref"] == 0  # the second voice singing the line is no repeat
+        assert m["notes_per_word_ref"] == pytest.approx(0.33)
+        assert m["line_start_500_pct"] == 50.0 and m["line_start_precision_500_pct"] == 100.0
 
     def test_second_voice_counts_for_line_starts_only(self):
         v1 = [_line([0, 4, 8], [60, 62, 64], offset_ms=t) for t in (0, 10_000)]

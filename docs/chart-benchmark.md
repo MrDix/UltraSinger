@@ -130,9 +130,11 @@ apostrophes and punctuation are ignored.
 ### Lines and style
 
 A line is the run of notes between two `-` line breaks of the chart. Repeats and
-the style numbers use the reference's first voice only (an appended second voice
-is left out; a line that runs into it is cut where it starts), as the generated chart
-has a single voice. A duet marker (`P1`, `P2`) also ends a line.
+the style numbers use the reference's first voice only, as the generated chart has a
+single voice: a duet's second voice (the lines after a `P2` marker; a duet marker also
+ends a line) and a second voice appended after the end of the song (a line that runs
+into it is cut where it starts) are left out. Both count as an extra voice, so their
+line starts can still match generated line starts.
 
 | Metric | Meaning |
 |---|---|
