@@ -362,6 +362,9 @@ def print_help() -> None:
                             the line in pauses of more than 16 beats);
                             usdx: 2 beats after the line (1 beat in a pause of 2 beats, at the next line's
                             start in shorter pauses); after_last_note: right after the line's last note
+    --disable_line_splitting  Keep the lines as the lyrics (or the pauses found) give them. Enabled by
+                            default: lines are split at pauses of the singing (0.25 s or more) and lines
+                            longer than 3 s at their best pause, and repeated lines are split alike
     --create_audio_chunks   Enable creation of audio chunks. Audio chunks are disabled by default.
     --disable_midi          Disable MIDI file creation. MIDI is created by default.
     --no_metadata_tags      Skip writing ID3/Vorbis tags (title/artist/year/genre/cover) to output

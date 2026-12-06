@@ -12,7 +12,7 @@ from src.modules.Ultrastar.ultrastar_writer import (
     format_separated_string, add_score_to_ultrastar_txt,
     add_game_score_to_ultrastar_txt,
     _compute_linebreak_indices, _enforce_max_line_length, _merge_short_lines, note_beats,
-    linebreak_beat,
+    linebreak_beat, _split_lines_at_pauses,
 )
 from src.modules.Midi.MidiSegment import MidiSegment
 from src.modules.Ultrastar.ultrastar_txt import UltrastarTxtValue, UltrastarTxtTag
@@ -615,6 +615,134 @@ class TestComputeLinebreakIndices(unittest.TestCase):
         segments = _make_line(["one", "two", "three"])
         breaks = _compute_linebreak_indices(segments, silence_split_duration=None)
         self.assertEqual(breaks, set())
+
+
+def _shift(segments, from_index, seconds):
+    """Move the notes from ``from_index`` on by ``seconds`` (a pause before them)."""
+    for s in segments[from_index:]:
+        s.start += seconds
+        s.end += seconds
+
+
+class TestSplitLinesAtPauses(unittest.TestCase):
+    def test_pause_splits_a_line(self):
+        segments = _make_line(["one", "two", "three", "four"])
+        _shift(segments, 2, 0.3)
+        breaks = set()
+        _split_lines_at_pauses(segments, breaks)
+        self.assertEqual(breaks, {1})
+
+    def test_short_pause_in_a_short_line_keeps_it(self):
+        segments = _make_line(["one", "two", "three", "four"])
+        _shift(segments, 2, 0.1)
+        breaks = set()
+        _split_lines_at_pauses(segments, breaks)
+        self.assertEqual(breaks, set())
+
+    def test_long_line_without_pause_splits_near_the_middle(self):
+        # 8 words of 0.45 s: 3.55 s, longer than 3 s, no pause stands out
+        segments = _make_line(["a1", "b2", "c3", "d4", "e5", "f6", "g7", "h8"])
+        breaks = set()
+        _split_lines_at_pauses(segments, breaks)
+        self.assertEqual(breaks, {3})
+
+    def test_no_piece_shorter_than_the_minimum(self):
+        # a pause after a first word of 0.2 s would leave a piece that short
+        segments = [_seg("oh ", 0.0, 0.2)] + _make_line(["two", "three", "four"], start=0.6)
+        breaks = set()
+        _split_lines_at_pauses(segments, breaks)
+        self.assertEqual(breaks, set())
+
+    def test_never_within_a_word(self):
+        segments = [_seg("hel", 0.0, 0.4), _seg("lo ", 0.8, 1.2)] + _make_line(["you", "there"], start=1.25)
+        breaks = set()
+        _split_lines_at_pauses(segments, breaks)
+        self.assertNotIn(0, breaks)
+
+    def test_existing_breaks_stay_and_lines_split_separately(self):
+        segments = _make_line(["one", "two", "three", "four", "five", "six"], note_s=0.5)
+        _shift(segments, 5, 0.3)
+        breaks = {2}
+        _split_lines_at_pauses(segments, breaks)
+        self.assertEqual(breaks, {2, 4})
+
+    def test_repeated_lines_split_alike(self):
+        def line(start, pause_after):
+            segs = _make_line(["we", "sing", "it", "loud"], start=start)
+            _shift(segs, pause_after + 1, 0.3)
+            segs[-1].line_break_after = True
+            return segs
+        # twice with the pause after "sing", once after "it"
+        segments = line(0.0, 1) + line(5.0, 1) + line(10.0, 2)
+        segments[-1].line_break_after = False
+        breaks = {3, 7}
+        _split_lines_at_pauses(segments, breaks)
+        self.assertEqual(breaks, {1, 3, 5, 7, 9})
+
+    def test_a_pause_splits_even_when_a_shorter_one_lies_nearer_the_middle(self):
+        segments = [_seg("aa ", 0.0, 0.4), _seg("bb ", 0.66, 1.0), _seg("cc ", 1.0, 1.4),
+                    _seg("dd ", 1.62, 2.1), _seg("ee ", 2.1, 2.5), _seg("ff ", 2.5, 2.95)]
+        breaks = set()
+        _split_lines_at_pauses(segments, breaks)
+        self.assertIn(0, breaks)
+
+    def test_a_split_piece_never_joins_the_line_before_it(self):
+        first = _make_line(["some", "thing", "else", "here"], note_s=0.3, gap_s=0.02)
+        first[-1].line_break_after = True
+        second = _make_line(["hold", "me"], start=first[-1].end + 0.14, note_s=0.3, gap_s=0.02)
+        rest = _make_line(["now", "and", "never", "let", "go"], start=second[-1].end + 0.32, note_s=0.3, gap_s=0.02)
+        segments = first + second + rest
+        ultrastar = UltrastarTxtValue()
+        ultrastar.version = "1.2.0"
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "song.txt")
+            create_ultrastar_txt(segments, path, ultrastar, 120.0, split_lines=True)
+            with open(path, encoding="utf-8") as f:
+                lines, words = [], []
+                for line in f:
+                    if line.startswith("- ") or line.startswith("E"):
+                        lines.append("".join(words).strip())
+                        words = []
+                    elif line[:1] in ":*FRG":
+                        words.append(line.rstrip("\r\n").split(" ", 4)[4])
+        self.assertEqual(lines[0], "some thing else here")
+
+    def test_a_short_line_never_joins_a_piece_of_a_split_line(self):
+        first = _make_line(["some", "thing", "else", "here"], note_s=0.3, gap_s=0.02)
+        first[-1].line_break_after = True
+        short = _make_line(["oh", "yeah"], start=first[-1].end + 0.3, note_s=0.3, gap_s=0.02)
+        short[-1].line_break_after = True
+        second = _make_line(["hold", "me"], start=short[-1].end + 0.05, note_s=0.3, gap_s=0.02)
+        rest = _make_line(["now", "and", "never", "let", "go"], start=second[-1].end + 0.32, note_s=0.3, gap_s=0.02)
+        segments = first + short + second + rest
+        split_breaks = set()
+        breaks = _compute_linebreak_indices(segments, None, True, split_breaks)
+        self.assertEqual(split_breaks, {7})
+        _merge_short_lines(segments, breaks, lambda i: segments[i].end, split_breaks=split_breaks)
+        self.assertIn(5, breaks)  # "oh yeah" does not join "hold me"
+
+    def test_compute_linebreak_indices_splits_only_when_asked(self):
+        segments = _make_line(["one", "two", "three", "four"])
+        _shift(segments, 2, 0.3)
+        segments[-1].line_break_after = True
+        self.assertEqual(_compute_linebreak_indices(segments, None), set())
+        self.assertEqual(_compute_linebreak_indices(segments, None, split_lines=True), {1})
+
+    def test_written_chart_has_the_split(self):
+        segments = _make_line(["one", "two", "three", "four"], start=1.0)
+        _shift(segments, 2, 0.5)
+        segments[-1].line_break_after = True
+        ultrastar = UltrastarTxtValue()
+        ultrastar.version = "1.2.0"
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "song.txt")
+            create_ultrastar_txt(segments, path, ultrastar, 120.0)
+            with open(path, encoding="utf-8") as f:
+                unsplit = sum(1 for line in f if line.startswith("- "))
+            create_ultrastar_txt(segments, path, ultrastar, 120.0, split_lines=True)
+            with open(path, encoding="utf-8") as f:
+                split = sum(1 for line in f if line.startswith("- "))
+        self.assertEqual((unsplit, split), (0, 1))
 
 
 class TestMergeShortLines(unittest.TestCase):
