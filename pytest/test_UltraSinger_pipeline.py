@@ -475,6 +475,21 @@ class TestRemoteSpeechToTextWithoutWordTimes(unittest.TestCase):
         self.assertIn("Model:                    gemini-flash-latest", info)
         self.assertIn("Used this run:            yes (its text made the notes)", info)
 
+    def test_each_provider_gets_its_own_key(self):
+        with patch.dict(os.environ, {"ULTRASINGER_REMOTE_STT_API_KEY": "env-openai-key",
+                                     "ULTRASINGER_REMOTE_STT_GEMINI_API_KEY": "env-gemini-key"}):
+            _, _, _, mocks = self._gemini_run(_MULTIMODAL, remote_stt_api_key="openai-key",
+                                              remote_stt_gemini_api_key=None)
+            self.assertEqual(mocks["remote"].call_args.kwargs["api_key"], "env-gemini-key")
+            _, _, _, mocks = self._gemini_run(_MULTIMODAL, remote_stt_gemini_api_key="gemini-key")
+            self.assertEqual(mocks["remote"].call_args.kwargs["api_key"], "gemini-key")
+        with patch.dict(os.environ, {"ULTRASINGER_REMOTE_STT_API_KEY": "env-openai-key"}, clear=False):
+            os.environ.pop("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", None)
+            # the key of the other provider is never sent to this one's host
+            _, _, _, mocks = self._gemini_run(_MULTIMODAL, remote_stt_api_key="openai-key",
+                                              remote_stt_gemini_api_key=None)
+            self.assertEqual(mocks["remote"].call_args.kwargs["api_key"], "")
+
     def test_failure_keeps_the_local_transcription(self):
         notes, out, info, mocks = self._gemini_run(None)
         mocks["remote"].assert_called_once()

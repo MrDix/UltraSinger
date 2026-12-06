@@ -30,7 +30,8 @@ def _find_project_root() -> Path:
     return Path.cwd()
 
 
-SECRET_OPTIONS = ("--llm_api_key", "--remote_stt_api_key", "--segmentation_model_token",
+SECRET_OPTIONS = ("--llm_api_key", "--remote_stt_api_key", "--remote_stt_gemini_api_key",
+                  "--segmentation_model_token",
                   "--yt_po_token")
 
 # The CLI reads a model repository token from this environment variable
@@ -43,6 +44,7 @@ MODEL_TOKEN_ENV = "ULTRASINGER_MODEL_TOKEN"
 # --yt_po_token are not given (UltraSinger.py).
 LLM_KEY_ENV = "LLM_API_KEY"
 REMOTE_STT_KEY_ENV = "ULTRASINGER_REMOTE_STT_API_KEY"
+REMOTE_STT_GEMINI_KEY_ENV = "ULTRASINGER_REMOTE_STT_GEMINI_API_KEY"
 PO_TOKEN_ENV = "ULTRASINGER_YT_PO_TOKEN"
 
 
@@ -407,8 +409,13 @@ class UltraSingerRunner(QObject):
             _url, api_key, _model = self._llm_settings(config)
             if api_key:
                 env[LLM_KEY_ENV] = api_key
-        if config.get("remote_stt") and config.get("remote_stt_api_key"):
-            env[REMOTE_STT_KEY_ENV] = config["remote_stt_api_key"]
+        # Only the key of the chosen provider: it goes to that provider's host
+        if config.get("remote_stt"):
+            if config.get("remote_stt_provider") == "gemini":
+                if config.get("remote_stt_gemini_api_key"):
+                    env[REMOTE_STT_GEMINI_KEY_ENV] = config["remote_stt_gemini_api_key"]
+            elif config.get("remote_stt_api_key"):
+                env[REMOTE_STT_KEY_ENV] = config["remote_stt_api_key"]
         # Browser-captured GVS PO token (full yt-dlp format list)
         if config.get("yt_po_token"):
             env[PO_TOKEN_ENV] = config["yt_po_token"]

@@ -335,9 +335,11 @@ def print_help() -> None:
                                   times, so the local transcription runs as without --remote_stt
                                   (its words place the lines, also those of plain lyrics); the
                                   remote text only replaces its text when no found lyrics could be
-                                  aligned (no audio is sent when they could). Uses the same API key.
+                                  aligned (no audio is sent when they could). Has its own API key.
                                   Privacy note: the song's audio (vocals) is uploaded to the provider.
     --remote_stt_gemini_model    Model id for --remote_stt_provider gemini >> ((default) is gemini-flash-latest)
+    --remote_stt_gemini_api_key  API key for --remote_stt_provider gemini, its own key (or set the
+                                  ULTRASINGER_REMOTE_STT_GEMINI_API_KEY env var)
     --remote_stt_api_base_url    OpenAI-compatible API base URL >> ((default) is
                                   https://api.groq.com/openai/v1)
     --remote_stt_api_key         API key for the remote STT service (or set the
@@ -345,7 +347,8 @@ def print_help() -> None:
     --remote_stt_model           Remote STT model name >> ((default) is whisper-large-v3)
     --remote_stt_timeout         Seconds to wait for the remote STT response before falling back to
                                   local Whisper >> ((default) is 120)
-    --remote_stt_no_retry        Disable automatic retry on rate limit (HTTP 429). Retry is enabled by default.
+    --remote_stt_no_retry        Disable automatic retry on rate limit (HTTP 429; with --remote_stt_provider
+                                  gemini also on 503 "overloaded"). Retry is enabled by default.
     --remote_stt_retry_wait      Seconds to wait between retries >> ((default) is 60)
     --remote_stt_retry_max       Maximum retries >> ((default) is 3)
 

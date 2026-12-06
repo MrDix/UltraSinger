@@ -490,15 +490,18 @@ _Not all options working now!_
     --remote_stt_provider        openai-compatible|gemini >> ((default) is openai-compatible)
                                   gemini: a hosted multimodal model transcribes the sung lyrics
                                   (text only, its lines placed by the words of the local
-                                  transcription, which then still runs; same API key)
+                                  transcription, which then still runs; its own API key)
     --remote_stt_gemini_model    Model id for --remote_stt_provider gemini >> ((default) is gemini-flash-latest)
+    --remote_stt_gemini_api_key  API key for --remote_stt_provider gemini, its own key (or set the
+                                  ULTRASINGER_REMOTE_STT_GEMINI_API_KEY env var)
     --remote_stt_api_base_url    OpenAI-compatible API base URL >> ((default) is
                                   https://api.groq.com/openai/v1)
     --remote_stt_api_key         API key (or set ULTRASINGER_REMOTE_STT_API_KEY env var)
     --remote_stt_model           Remote STT model name >> ((default) is whisper-large-v3)
     --remote_stt_timeout         Seconds to wait for the remote STT response before falling back to
                                   local Whisper >> ((default) is 120)
-    --remote_stt_no_retry        Disable automatic retry on rate limit (HTTP 429). Retry is enabled by default.
+    --remote_stt_no_retry        Disable automatic retry on rate limit (HTTP 429; with --remote_stt_provider
+                                  gemini also on 503 "overloaded"). Retry is enabled by default.
     --remote_stt_retry_wait      Seconds to wait between retries >> ((default) is 60)
     --remote_stt_retry_max       Maximum retries >> ((default) is 3)
 
@@ -1041,7 +1044,7 @@ Related flags:
 * `--remote_stt_api_base_url` -- Base URL of the API (default: `https://api.groq.com/openai/v1`)
 * `--remote_stt_api_key` -- API key (can also be set via `ULTRASINGER_REMOTE_STT_API_KEY` environment variable)
 * `--remote_stt_model` -- Model name (default: `whisper-large-v3`)
-* `--remote_stt_no_retry` -- Disable automatic retry on rate limit errors (retry is enabled by default)
+* `--remote_stt_no_retry` -- Disable automatic retry on rate limit errors (HTTP 429; with the hosted multimodal model also 503) (retry is enabled by default)
 * `--remote_stt_retry_wait` -- Seconds to wait between retries (default: `60`)
 * `--remote_stt_retry_max` -- Maximum retries (default: `3`)
 
@@ -1063,13 +1066,13 @@ export ULTRASINGER_REMOTE_STT_API_KEY=gsk_xxx
 UltraSinger.py -i song.mp3 --remote_stt
 ```
 
-**A hosted multimodal model as the provider (`--remote_stt_provider gemini`).** Instead of an OpenAI-compatible endpoint, the vocals can go to a hosted multimodal model (Generative Language API, model `--remote_stt_gemini_model`, default `gemini-flash-latest`), which is asked for the sung lyrics verbatim, one sung line per line. On 100 benchmark songs (vocal stems, word error rate against the lyrics of hand-made charts) it heard the lyrics clearly better than the local transcriber: 21.3 % against 26.9 % pooled, 12.6 % against 31.3 % for German songs. It returns no times at all, so with this provider remote speech-to-text works differently:
+**A hosted multimodal model as the provider (`--remote_stt_provider gemini`).** Instead of an OpenAI-compatible endpoint, the vocals can go to a hosted multimodal model (Generative Language API, model `--remote_stt_gemini_model`, default `gemini-flash-latest`), which is asked for the sung lyrics verbatim, one sung line per line (lines that are only a marker in brackets, such as a section label, are dropped). On 100 benchmark songs (vocal stems, word error rate against the lyrics of hand-made charts) it heard the lyrics clearly better than the local transcriber: 21.3 % against 26.9 % pooled, 12.6 % against 31.3 % for German songs. It returns no times at all, so with this provider remote speech-to-text works differently:
 
 * The local transcription runs as without `--remote_stt`: synced lyrics are checked by it, the lines of plain lyrics are placed by its words, and nothing is sent when found lyrics make the notes.
 * Only when no found lyrics could be aligned is the model asked; its text then replaces the text of the local transcription, each line it wrote is a line of the chart, and the words of the local transcription place these lines (the words themselves are placed by the local alignment, as always).
-* An answer the provider stops (its filter for reproduced lyrics, `RECITATION`, or its safety filter), an empty answer, an exhausted quota (HTTP 429) or used-up prepaid credit (HTTP 402), and any other HTTP error print one line and keep the local transcription. HTTP 429 and 503 ("overloaded") are tried again with the retry settings above.
+* An answer the provider stops (its filter for reproduced lyrics, `RECITATION`, or its safety filter), an empty answer, an exhausted quota (HTTP 429) or used-up prepaid credit (HTTP 402), and any other HTTP error print one line and keep the local transcription. HTTP 429 and 503 ("overloaded") are tried again with the retry settings above, waiting as long as the provider asks; not when its answer names a daily quota or a quota of zero, or asks for a wait of more than 300 s (another try could not help then).
 * The audio goes inline as 16 kHz mono FLAC. A request takes about 20 MB; a longer recording (more than roughly a quarter of an hour) is sent in pieces of at most six minutes, each cut at the quietest moment of the 20 s before that length, and the transcription fails when one piece fails.
-* The key is the same as for the other provider (`--remote_stt_api_key`, `ULTRASINGER_REMOTE_STT_API_KEY`, or the GUI's key field, kept in the system keyring); `--remote_stt_api_base_url` and `--remote_stt_model` are not used.
+* This provider has its own key (`--remote_stt_gemini_api_key`, `ULTRASINGER_REMOTE_STT_GEMINI_API_KEY`, or the GUI's key field while this provider is chosen; kept in the system keyring), so that switching the provider never sends one provider's key to the other's host; `--remote_stt_api_base_url`, `--remote_stt_model` and `--remote_stt_api_key` are not used.
 
 **Privacy note:** with this provider too, the song's vocals leave your machine (when the model is asked); review the provider's terms on how it uses uploaded data.
 

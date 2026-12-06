@@ -25,6 +25,7 @@ from src.modules.Speech_Recognition.remote_stt import (
     PROVIDERS,
     UPLOAD_SAMPLE_RATE,
     _cut_points,
+    gemini_model_id,
     gives_word_times,
     transcribe_remote,
 )
@@ -90,6 +91,14 @@ class TestProviders(unittest.TestCase):
         self.assertEqual(PROVIDERS, ("openai-compatible", "gemini"))
         self.assertTrue(gives_word_times(PROVIDER_OPENAI_COMPATIBLE))
         self.assertFalse(gives_word_times(PROVIDER_GEMINI))
+
+    def test_model_ids(self):
+        self.assertEqual(gemini_model_id(""), GEMINI_DEFAULT_MODEL)
+        self.assertEqual(gemini_model_id(None), GEMINI_DEFAULT_MODEL)
+        self.assertEqual(gemini_model_id(" models/gemini-2.5-flash "), "gemini-2.5-flash")
+        for model in ("../files", "a/b", "x?key=1", "m:streamGenerateContent", "-x", "a b"):
+            with self.subTest(model=model):
+                self.assertIsNone(gemini_model_id(model))
 
     def test_unknown_provider_fails_open(self):
         path = _audio_file()
@@ -175,6 +184,28 @@ class TestAnswer(_GeminiTestCase):
         self.assertEqual(self._transcribe().segments, ["sung line one", "sung line two"])
 
     @patch(_POST)
+    def test_parts_are_joined_as_they_come(self, post):
+        # a part may end within a word or a line
+        post.return_value = _response(body=_answer(None, parts=[{"text": "hello wor"}, {"text": "ld\nagain"},
+                                                                {"text": " and again\n"}]))
+        self.assertEqual(self._transcribe().segments, ["hello world", "again and again"])
+
+    @patch(_POST)
+    def test_lines_that_are_only_a_marker_are_dropped(self, post):
+        post.return_value = _response(body=_answer(
+            "[Verse 1]\nfirst sung line\n(instrumental)\n  (Chorus)  \n[Chorus] (x2)\n{Bridge}\n"
+            "we sing (oh yeah) along\n(here we go) again\n[Outro]"))
+        self.assertEqual(self._transcribe().segments,
+                         ["first sung line", "we sing (oh yeah) along", "(here we go) again"])
+        self.assertIn("section labels", GEMINI_PROMPT)
+
+    @patch(_POST)
+    def test_an_answer_of_markers_only_is_empty(self, post):
+        post.return_value = _response(body=_answer("[Instrumental]\n(music)"))
+        self.assertIsNone(self._transcribe())
+        self.assertIn("empty transcript", self.output)
+
+    @patch(_POST)
     def test_stopped_answers_are_failures(self, post):
         for finish, why in (("RECITATION", "reproduced lyrics"), ("SAFETY", "safety filter"),
                             ("MAX_TOKENS", "cut off"), ("OTHER", "no complete transcription")):
@@ -219,6 +250,44 @@ class TestHttpErrors(_GeminiTestCase):
                             _response(body=_answer("hello"))]
         self.assertEqual(self._transcribe().segments, ["hello"])
         sleep.assert_called_once_with(7.0)
+
+    @patch(_SLEEP)
+    @patch(_POST)
+    def test_the_providers_retry_delay_is_honoured(self, post, sleep):
+        error = _error(429, "RESOURCE_EXHAUSTED", "Quota exceeded for metric requests per minute")
+        error["error"]["details"] = [
+            {"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+             "violations": [{"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "quotaValue": "10"}]},
+            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "38s"}]
+        post.side_effect = [_response(429, error), _response(body=_answer("hello"))]
+        self.assertEqual(self._transcribe(retry_wait=60).segments, ["hello"])
+        sleep.assert_called_once_with(38.0)
+
+    @patch(_SLEEP)
+    @patch(_POST)
+    def test_no_retry_when_another_try_cannot_help(self, post, sleep):
+        def error(details):
+            body = _error(429, "RESOURCE_EXHAUSTED", "Quota exceeded")
+            body["error"]["details"] = details
+            return body
+
+        quota = "type.googleapis.com/google.rpc.QuotaFailure"
+        retry = "type.googleapis.com/google.rpc.RetryInfo"
+        for case, details in (
+                ("per day", [{"@type": quota, "violations": [
+                    {"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier", "quotaValue": "50"}]},
+                    {"@type": retry, "retryDelay": "20s"}]),
+                ("zero limit", [{"@type": quota, "violations": [
+                    {"quotaId": "GenerateContentInputTokensPerModelPerMinute", "quotaValue": "0"}]}]),
+                ("long delay", [{"@type": retry, "retryDelay": "3600s"}])):
+            with self.subTest(case=case):
+                post.reset_mock()
+                post.return_value = _response(429, error(details))
+                self.assertIsNone(self._transcribe(retry_max=3))
+                post.assert_called_once()
+                self.assertIn("another try cannot help", self.output)
+                self.assertIn("HTTP 429 RESOURCE_EXHAUSTED", self.output)
+        sleep.assert_not_called()
 
     @patch(_SLEEP)
     @patch(_POST)

@@ -356,10 +356,14 @@ check. With `gemini`, the request goes to the fixed host
 (`GEMINI_API_BASE_URL`) with the model `remote_stt_gemini_model`
 (default `gemini-flash-latest`); `remote_stt_api_base_url` and
 `remote_stt_model` keep the values of the other provider, so switching back
-needs no re-entry. The API key is the same secret (`--remote_stt_api_key`,
-`ULTRASINGER_REMOTE_STT_API_KEY`, the GUI key field in the system keyring):
-only one provider is used at a time. A queue file cannot switch the provider
-or its model (they decide where the key and the audio go).
+needs no re-entry. The provider has its own key (`--remote_stt_gemini_api_key`,
+`ULTRASINGER_REMOTE_STT_GEMINI_API_KEY`, the keyring entry
+`remote_stt_gemini_api_key`): with one shared key, a key stored for one
+provider would be sent to the other's host after the dropdown was switched.
+The GUI's key field shows and edits the key of the chosen provider; the key
+of the OpenAI-compatible provider stays where it was. A queue file never holds
+a key, and cannot switch the provider or its model (they decide where the key
+and the audio go). An invalid model id stops the conversion at the start.
 
 ### 8.3 Request
 
@@ -367,10 +371,12 @@ or its model (they decide where the key and the audio go).
 with the audio as `inline_data` (the mono 16 kHz FLAC copy of §4.4, base64)
 and a prompt asking for the sung lyrics verbatim, in the sung language, one
 sung line per line, repeated parts every time, no timestamps, comments or
-title; `generationConfig.temperature = 0`. No language hint is sent (the
-measurement sent none). The answer's text parts (thought parts left out)
-are split into lines; each non-empty line is one segment of the
-`RemoteTranscription` (`words` stay empty).
+title, section labels or descriptions of sounds; `generationConfig.temperature = 0`.
+No language hint is sent (the measurement sent none). The answer's text
+parts (thought parts left out) are joined as they come (a part can end within
+a word) and split into lines; each non-empty line is one segment of the
+`RemoteTranscription` (`words` stay empty), except lines that are only a
+marker in brackets (`[Verse 1]`, `(instrumental)`), which are not sung.
 
 ### 8.4 Size limit
 
@@ -391,7 +397,10 @@ An HTTP error prints one line with the status, the provider's status name
 and message (429: quota or rate limit exhausted, 402: prepaid credit used
 up, 401/403: key rejected), and the local transcription is kept. HTTP 429
 and 503 (overloaded) are tried again with the retry settings
-(`remote_stt_retry_*`, `Retry-After` honoured). An answer without a
+(`remote_stt_retry_*`), waiting `RetryInfo.retryDelay` of the error body,
+else `Retry-After`, else the retry wait. There is no further try when the
+error body names a per-day quota or a quota of zero (`QuotaFailure`), or a
+`retryDelay` above `MAX_RETRY_WAIT_S`: waiting could not help then. An answer without a
 candidate (blocked prompt), with a `finishReason` other than `STOP`
 (`RECITATION`: the provider's filter for reproduced lyrics; `SAFETY`;
 `MAX_TOKENS`: cut off) or without any line is a failed transcription.

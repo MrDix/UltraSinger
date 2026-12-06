@@ -108,6 +108,7 @@ from modules.Speech_Recognition.remote_stt import (
     GEMINI_API_BASE_URL,
     PROVIDER_GEMINI,
     PROVIDERS as REMOTE_STT_PROVIDERS,
+    gemini_model_id,
     gives_word_times,
 )
 from modules.Ultrastar import (
@@ -2810,9 +2811,15 @@ def _transcribe_remote(process_data, lang_source: str) -> tuple["RemoteTranscrip
     where the song's language came from: it is detected first when only the
     video platform metadata, or nothing, set it."""
     try:
-        remote_api_key = settings.remote_stt_api_key or os.environ.get(
-            "ULTRASINGER_REMOTE_STT_API_KEY", ""
-        )
+        # Each provider has its own key: one is never sent to the other's host
+        if settings.remote_stt_provider == PROVIDER_GEMINI:
+            remote_api_key = settings.remote_stt_gemini_api_key or os.environ.get(
+                "ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", ""
+            )
+        else:
+            remote_api_key = settings.remote_stt_api_key or os.environ.get(
+                "ULTRASINGER_REMOTE_STT_API_KEY", ""
+            )
 
         # Local CTC alignment needs a language code; remote STT
         # responses aren't guaranteed to include a reliable one,
@@ -3756,7 +3763,15 @@ def init_settings(argv: list[str]) -> Settings:
                 sys.exit(1)
             settings.remote_stt_provider = arg.strip().lower()
         elif opt == "--remote_stt_gemini_model":
-            settings.remote_stt_gemini_model = arg.strip()
+            model_id = gemini_model_id(arg)
+            if model_id is None:
+                print(f"{ULTRASINGER_HEAD} {red_highlighted('Error:')} '{arg}' is no model id for "
+                      f"--remote_stt_gemini_model (letters, digits, '.', '_' and '-', e.g. "
+                      f"{blue_highlighted('gemini-flash-latest')})")
+                sys.exit(1)
+            settings.remote_stt_gemini_model = model_id
+        elif opt == "--remote_stt_gemini_api_key":
+            settings.remote_stt_gemini_api_key = arg
         elif opt in ("--remote_stt_api_base_url"):
             settings.remote_stt_api_base_url = arg
         elif opt in ("--remote_stt_api_key"):
@@ -3950,6 +3965,7 @@ def arg_options():
         "remote_stt",
         "remote_stt_provider=",
         "remote_stt_gemini_model=",
+        "remote_stt_gemini_api_key=",
         "remote_stt_api_base_url=",
         "remote_stt_api_key=",
         "remote_stt_model=",

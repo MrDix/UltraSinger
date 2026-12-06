@@ -27,7 +27,7 @@ from modules.Speech_Recognition.remote_stt import PROVIDERS
 from src.gui import queue_file
 from src.gui.config import _DEFAULTS, _is_secret_key
 from src.gui.settings_tab import ConversionSettingsForm
-from src.gui.ultrasinger_runner import UltraSingerRunner
+from src.gui.ultrasinger_runner import UltraSingerRunner, redact_secrets
 from src.Settings import Settings
 from src.UltraSinger import arg_options, init_settings
 
@@ -77,13 +77,56 @@ class TestRemoteSttProviderSetting(unittest.TestCase):
         self.assertNotIn("--remote_stt_provider", args)
         self.assertEqual(settings[:2], (False, "openai-compatible"))
 
-    def test_the_key_stays_in_the_environment(self):
-        config = {"remote_stt": True, "remote_stt_provider": "gemini", "remote_stt_api_key": "secret-key"}
+    def test_only_the_key_of_the_chosen_provider_goes_into_the_environment(self):
+        keys = {"remote_stt_api_key": "openai-key", "remote_stt_gemini_api_key": "gemini-key"}
         runner = UltraSingerRunner()
-        self.assertNotIn("secret-key", runner.build_args(config, "test.mp3"))
-        self.assertEqual(runner.build_env(config)["ULTRASINGER_REMOTE_STT_API_KEY"], "secret-key")
-        self.assertTrue(_is_secret_key("remote_stt_api_key"))
+        config = {"remote_stt": True, "remote_stt_provider": "gemini", **keys}
+        self.assertFalse({"openai-key", "gemini-key"} & set(runner.build_args(config, "test.mp3")))
+        self.assertEqual(runner.build_env(config).get("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY"), "gemini-key")
+        self.assertNotIn("ULTRASINGER_REMOTE_STT_API_KEY", runner.build_env(config))
+        config = {"remote_stt": True, "remote_stt_provider": "openai-compatible", **keys}
+        self.assertEqual(runner.build_env(config).get("ULTRASINGER_REMOTE_STT_API_KEY"), "openai-key")
+        self.assertNotIn("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", runner.build_env(config))
+        # a stored key of the other provider is never used for this one
+        config = {"remote_stt": True, "remote_stt_provider": "gemini", "remote_stt_api_key": "openai-key"}
+        self.assertEqual(runner.build_env(config), {})
+        # an existing config without the provider keeps its key
+        self.assertEqual(runner.build_env({"remote_stt": True, "remote_stt_api_key": "openai-key"}),
+                         {"ULTRASINGER_REMOTE_STT_API_KEY": "openai-key"})
+        self.assertEqual(redact_secrets(["--remote_stt_gemini_api_key", "gemini-key"]),
+                         ["--remote_stt_gemini_api_key", "***"])
+
+    def test_the_keys_are_secrets(self):
+        for key in ("remote_stt_api_key", "remote_stt_gemini_api_key"):
+            with self.subTest(key=key):
+                self.assertTrue(_is_secret_key(key))
+                self.assertIn(key, _DEFAULTS)
+                self.assertNotIn(key, queue_file.PER_SONG_SETTINGS)
+                kept, why = queue_file._checked_setting(key, "a-key", imported=True)
+                self.assertIsNone(kept)
+                self.assertIn("never kept in a queue file", why)
         self.assertFalse(_is_secret_key("remote_stt_provider"))
+
+    def test_the_key_field_shows_the_key_of_the_chosen_provider(self):
+        form = ConversionSettingsForm({"remote_stt": True, "remote_stt_api_key": "openai-key",
+                                       "remote_stt_gemini_api_key": "gemini-key"})
+        self.assertEqual(form._remote_stt_api_key.text(), "openai-key")
+        form._set_remote_stt_provider("gemini")
+        self.assertEqual(form._remote_stt_api_key.text(), "gemini-key")
+        form._remote_stt_api_key.setText("new-gemini-key")
+        form._set_remote_stt_provider("openai-compatible")
+        self.assertEqual(form._remote_stt_api_key.text(), "openai-key")
+        form._remote_stt_api_key.setText("new-openai-key")
+        config = form.collect_config()
+        self.assertEqual((config["remote_stt_api_key"], config["remote_stt_gemini_api_key"]),
+                         ("new-openai-key", "new-gemini-key"))
+        # a form opened on the multimodal provider
+        form = ConversionSettingsForm({"remote_stt_provider": "gemini", "remote_stt_api_key": "openai-key"})
+        self.assertEqual(form._remote_stt_api_key.text(), "")
+        form._remote_stt_api_key.setText("gemini-key")
+        config = form.collect_config()
+        self.assertEqual((config["remote_stt_api_key"], config["remote_stt_gemini_api_key"]),
+                         ("openai-key", "gemini-key"))
 
     def test_the_choices_are_those_of_the_conversion(self):
         combo = ConversionSettingsForm({})._remote_stt_provider
@@ -151,6 +194,24 @@ class TestRemoteSttProviderCommandLine(unittest.TestCase):
         settings = init_settings(["-i", "test.mp3"])
         self.assertEqual(settings.remote_stt_provider, "openai-compatible")
 
+    def test_its_own_key_option(self):
+        self.assertIn("remote_stt_gemini_api_key=", arg_options()[0])
+        settings = init_settings(["-i", "test.mp3", "--remote_stt_gemini_api_key", "gemini-key"])
+        self.assertEqual((settings.remote_stt_gemini_api_key, settings.remote_stt_api_key), ("gemini-key", None))
+
+    def test_an_invalid_model_id_is_an_error(self):
+        for model in ("../files", "a/b", "x?key=1"):
+            with self.subTest(model=model):
+                out = io.StringIO()
+                with self.assertRaises(SystemExit) as stop, contextlib.redirect_stdout(out):
+                    init_settings(["-i", "test.mp3", "--remote_stt_gemini_model", model])
+                self.assertEqual(stop.exception.code, 1)
+                self.assertIn("is no model id for --remote_stt_gemini_model", out.getvalue())
+        settings = init_settings(["-i", "test.mp3", "--remote_stt_gemini_model", "models/gemini-2.5-flash"])
+        self.assertEqual(settings.remote_stt_gemini_model, "gemini-2.5-flash")
+        settings = init_settings(["-i", "test.mp3", "--remote_stt_gemini_model", ""])
+        self.assertEqual(settings.remote_stt_gemini_model, "gemini-flash-latest")
+
     def test_an_unknown_provider_is_an_error(self):
         out = io.StringIO()
         with self.assertRaises(SystemExit) as stop, contextlib.redirect_stdout(out):
@@ -170,6 +231,9 @@ class TestRemoteSttProviderCommandLine(unittest.TestCase):
             self.assertIn("--remote_stt_gemini_model    Model id for --remote_stt_provider gemini >> ((default) is "
                           "gemini-flash-latest)", text)
         self.assertIn("Privacy note: the song's audio (vocals) is uploaded to the provider.", out.getvalue())
+        for text in (out.getvalue(), readme):
+            self.assertIn("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", text)
+            self.assertIn("gemini also on 503", text)
         self.assertIn("A hosted multimodal model as the provider (`--remote_stt_provider gemini`)", readme)
         doc = (REPO / "docs" / "remote-stt-design.md").read_text(encoding="utf-8")
         self.assertIn("## 8. A Hosted Multimodal Model as the Provider", doc)

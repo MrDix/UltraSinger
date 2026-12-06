@@ -92,7 +92,12 @@ GEMINI_CUT_SEARCH_S = 20.0
 # hand-made chart lyrics)
 GEMINI_PROMPT = ("Transcribe the sung lyrics of this isolated vocal track verbatim, in the language that is sung. "
                  "Output only the lyrics as plain text, one sung line per line, no timestamps, no comments, "
-                 "no song title. Write repeated parts every time they are sung. If nothing is sung, output nothing.")
+                 "no song title. Write repeated parts every time they are sung. Do not write section labels "
+                 "(such as verse or chorus) or descriptions of sounds or music. If nothing is sung, output nothing.")
+
+# A line that is only a marker, entirely in brackets: a section label
+# ("[Verse 1]", "(Chorus)") or a description ("(instrumental)")
+_MARKER_LINE = re.compile(r"(?:[\[({][^\[\](){}]*[\])}]\s*)+")
 
 # HTTP statuses that are worth another try with the retry settings: rate
 # limited, and (for the hosted model) "overloaded, try again later"
@@ -100,6 +105,15 @@ _GEMINI_RETRY = (429, 503)
 
 _MIME_TYPES = {".flac": "audio/flac", ".wav": "audio/wav", ".mp3": "audio/mp3", ".ogg": "audio/ogg",
                ".m4a": "audio/aac", ".aac": "audio/aac", ".aiff": "audio/aiff"}
+
+
+def gemini_model_id(model: str | None) -> str | None:
+    """The model id of the hosted multimodal model as it goes into the request
+    URL (an empty one is the default, a leading ``models/`` is dropped), or
+    None when it is no model id (it would change the path of the request)."""
+    model = (model or "").strip() or GEMINI_DEFAULT_MODEL
+    model = model[len("models/"):] if model.startswith("models/") else model
+    return model if _MODEL_ID.fullmatch(model) else None
 
 
 def gives_word_times(provider: str | None) -> bool:
@@ -458,8 +472,53 @@ def _gemini_error(response: requests.Response) -> str:
 
 def _lyric_lines(text: str) -> list[str]:
     """The sung lines of an answer: its non-empty lines, without the fences of
-    a code block the model may have put around them."""
-    return [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("```")]
+    a code block the model may have put around them and without lines that are
+    only a marker in brackets (a section label or a description: they are not
+    sung). Brackets within a sung line stay."""
+    lines = [line.strip() for line in text.splitlines()]
+    return [line for line in lines
+            if line and not line.startswith("```") and not _MARKER_LINE.fullmatch(line)]
+
+
+def _seconds(duration) -> float | None:
+    """The seconds of a protobuf duration such as ``"38s"`` or ``"1.5s"``."""
+    if isinstance(duration, str) and duration.endswith("s"):
+        try:
+            value = float(duration[:-1])
+        except ValueError:
+            return None
+        return value if math.isfinite(value) and value >= 0 else None
+    return None
+
+
+def _gemini_retry_wait(response: requests.Response, fallback_wait: float) -> float | None:
+    """How long to wait before the request is tried again, or None when another
+    try cannot help: the error body names a per-day quota or a quota of zero
+    (``QuotaFailure``), or asks for a wait (``RetryInfo.retryDelay``) longer
+    than ``MAX_RETRY_WAIT_S``. Otherwise its wait, else the ``Retry-After``
+    header, else ``fallback_wait`` (see ``_resolve_retry_wait``)."""
+    try:
+        details = response.json().get("error", {}).get("details", [])
+    except (ValueError, AttributeError):
+        details = []
+    delay = None
+    for detail in details if isinstance(details, list) else []:
+        if not isinstance(detail, dict):
+            continue
+        kind = str(detail.get("@type", ""))
+        if kind.endswith("QuotaFailure"):
+            violations = detail.get("violations")
+            for violation in violations if isinstance(violations, list) else []:
+                if not isinstance(violation, dict):
+                    continue
+                quota = f"{violation.get('quotaId', '')} {violation.get('quotaMetric', '')}".lower()
+                if "perday" in quota or "per_day" in quota or str(violation.get("quotaValue", "")).strip() == "0":
+                    return None
+        elif kind.endswith("RetryInfo"):
+            delay = _seconds(detail.get("retryDelay"))
+    if delay is not None:
+        return None if delay > MAX_RETRY_WAIT_S else delay
+    return _resolve_retry_wait(response, fallback_wait)
 
 
 def _ask_gemini(url: str, api_key: str, data: bytes, mime_type: str, timeout: int, max_attempts: int,
@@ -487,7 +546,11 @@ def _ask_gemini(url: str, api_key: str, data: bytes, mime_type: str, timeout: in
             print(f"{_gemini_head()} {red_highlighted(f'network error: {e}')}")
             return None
         if response.status_code in _GEMINI_RETRY and attempt < max_attempts - 1:
-            wait_s = _resolve_retry_wait(response, retry_wait)
+            wait_s = _gemini_retry_wait(response, retry_wait)
+            if wait_s is None:
+                print(f"{_gemini_head()}: another try cannot help (a daily or zero quota, or a wait of more "
+                      f"than {MAX_RETRY_WAIT_S}s)")
+                break
             print(f"{_gemini_head()} {gold_highlighted(_gemini_error(response))}, "
                   f"waiting {wait_s:.0f}s, attempt {attempt + 1}/{max_attempts - 1}...")
             time.sleep(wait_s)
@@ -518,7 +581,8 @@ def _ask_gemini(url: str, api_key: str, data: bytes, mime_type: str, timeout: in
         return None
     content = candidate.get("content")
     parts = content.get("parts") if isinstance(content, dict) else None
-    text = "\n".join(part["text"] for part in parts if isinstance(part, dict) and isinstance(part.get("text"), str)
+    # (parts continue each other: one may end within a word or a line)
+    text = "".join(part["text"] for part in parts if isinstance(part, dict) and isinstance(part.get("text"), str)
                      and not part.get("thought")) if isinstance(parts, list) else ""
     return _lyric_lines(text)
 
@@ -531,12 +595,13 @@ def _transcribe_gemini(audio_path: str, api_base_url: str, api_key: str, model: 
     larger than one request takes is sent in pieces (see ``_gemini_pieces``),
     and the transcription fails when one of them fails (a missing piece would
     leave out its lines). HTTP 429 and 503 are tried again with the retry
-    settings; every other failure returns None."""
-    model = (model or GEMINI_DEFAULT_MODEL).strip()
-    model = model[len("models/"):] if model.startswith("models/") else model
-    if not _MODEL_ID.fullmatch(model):
+    settings (not when that cannot help, see ``_gemini_retry_wait``); every
+    other failure returns None."""
+    model_id = gemini_model_id(model)
+    if model_id is None:
         print(f"{_gemini_head()} {red_highlighted(f'skipped: {model!r} is no model id')}")
         return None
+    model = model_id
     url = f"{api_base_url.rstrip('/')}/models/{model}:generateContent"
     try:
         validate_url_scheme(url)

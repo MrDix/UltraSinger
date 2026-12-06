@@ -113,6 +113,9 @@ _DEFAULTS = {
     "remote_stt_gemini_model": "gemini-flash-latest",
     "remote_stt_api_base_url": "https://api.groq.com/openai/v1",
     "remote_stt_api_key": "",  # stored in system keyring, never written to config.json
+    # the key of the "gemini" provider: its own secret, so that switching the
+    # provider never sends one provider's key to the other's host
+    "remote_stt_gemini_api_key": "",  # stored in system keyring, never written to config.json
     "remote_stt_model": "whisper-large-v3",
     "remote_stt_timeout": 120,  # seconds
     "remote_stt_retry_on_rate_limit": True,
@@ -198,6 +201,7 @@ def _is_secret_key(key: str) -> bool:
         key == "llm_api_key"
         or key.startswith("llm_api_key_")
         or key == "remote_stt_api_key"
+        or key == "remote_stt_gemini_api_key"
         or key == "segmentation_model_token"
     )
 
