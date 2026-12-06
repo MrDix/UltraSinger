@@ -187,15 +187,6 @@ def create_ultrastar_txt(
                 file.write(f"#{UltrastarTxtTag.TAGS.value}:{ultrastar_class.tags}\n")
         file.write(f"#{UltrastarTxtTag.CREATOR.value}:{ultrastar_class.creator}\n")
 
-        # Decide after which notes a linebreak is written (LRCLIB flags or
-        # silence-based fallback, split at pauses and by length, plus a
-        # maximum-line-length safety net).
-        split_breaks: set[int] = set()
-        break_indices = _compute_linebreak_indices(
-            midi_segments, silence_split_duration, split_lines, split_breaks
-        )
-
-        # Write the singing part
         beats = note_beats(midi_segments, gap, real_bpm, multiplication)
         seconds_per_beat = 60 / (real_bpm * multiplication)
 
@@ -206,8 +197,21 @@ def create_ultrastar_txt(
             next_beat = beats[i + 1][0] if i + 1 < len(beats) else end_beat
             return linebreak_beat(end_beat, next_beat, linebreak_timing, seconds_per_beat)
 
-        _merge_short_lines(midi_segments, break_indices, lambda i: break_beat(i) * seconds_per_beat,
-                           split_breaks=split_breaks)
+        def break_time(i: int) -> float:
+            return break_beat(i) * seconds_per_beat
+
+        # Decide after which notes a linebreak is written (LRCLIB flags or
+        # silence-based fallback, split at pauses and by length, plus a
+        # maximum-line-length safety net).
+        split_breaks: set[int] = set()
+        pause_breaks: set[int] = set()
+        break_indices = _compute_linebreak_indices(
+            midi_segments, silence_split_duration, split_lines, split_breaks, break_time, pause_breaks
+        )
+        _merge_short_lines(midi_segments, break_indices, break_time, split_breaks=split_breaks,
+                           kept_breaks=pause_breaks)
+
+        # Write the singing part
 
         for i, midi_segment in enumerate(midi_segments):
             start_beat, duration = beats[i]
@@ -261,6 +265,8 @@ def _compute_linebreak_indices(
     silence_split_duration: float | None,
     split_lines: bool = False,
     split_breaks: set[int] | None = None,
+    break_time=None,
+    pause_breaks: set[int] | None = None,
 ) -> set[int]:
     """Return the indices after which a linebreak is written.
 
@@ -272,7 +278,9 @@ def _compute_linebreak_indices(
     the lyrics off-screen. With ``split_lines`` the lines are split at
     the pauses of the singing and long lines into shorter ones first (see
     ``_split_lines_at_pauses``); the breaks this adds go into
-    ``split_breaks`` when it is given.
+    ``split_breaks`` when it is given (also those of the safety net, then),
+    those of the split alone into ``pause_breaks``. ``break_time(i)`` is the
+    time of a line break after note ``i`` (see ``_merge_short_lines``).
     """
     n = len(midi_segments)
     breaks: set[int] = set()
@@ -300,12 +308,15 @@ def _compute_linebreak_indices(
                 breaks.add(i)
             separated_word_silence = []
 
+    before = set(breaks)
     if split_lines:
-        before = set(breaks)
-        _split_lines_at_pauses(midi_segments, breaks)
-        if split_breaks is not None:
-            split_breaks.update(breaks - before)
+        _split_lines_at_pauses(midi_segments, breaks, break_time)
+        if pause_breaks is not None:
+            pause_breaks.update(breaks - before)
     _enforce_max_line_length(midi_segments, breaks)
+    if split_lines and split_breaks is not None:
+        # also the breaks of the safety net: its pieces are made as well
+        split_breaks.update(breaks - before)
     return breaks
 
 
@@ -320,6 +331,7 @@ def _line_words(midi_segments: list[MidiSegment], a: int, b: int) -> tuple[str, 
 def _split_lines_at_pauses(
     midi_segments: list[MidiSegment],
     breaks: set[int],
+    break_time=None,
 ) -> None:
     """Split lines at the pauses of the singing, and long lines into shorter ones.
 
@@ -327,7 +339,13 @@ def _split_lines_at_pauses(
     sheet: hand-made charts split them further, mostly where the singer
     pauses (a line of a reference chart is about 1.6 s long, one of a lyrics
     sheet about 2.5 s). A line is split after a word (a note whose text ends
-    with a space) when both pieces are at least ``_SPLIT_MIN_PIECE_S`` long.
+    with a space) when both pieces are at least ``_SPLIT_MIN_PIECE_S`` long;
+    a piece of at most ``_SHORT_LINE_WORDS`` words must be on screen for at
+    least ``_MIN_LINE_SHOWN_S`` (by ``break_time``, see
+    ``_merge_short_lines``; without it, sung that long), so that
+    ``_merge_short_lines`` does not join it to a neighbour again (and
+    repeated lines stay split alike); the first and the last line of the
+    song are exempt there as well.
     Of these places, the one with the longest pause to the next note wins,
     a pause shortened by ``_SPLIT_MIDDLE_WEIGHT_S`` for each line length it
     is off the middle of the line: of the places with a pause of at least
@@ -338,7 +356,7 @@ def _split_lines_at_pauses(
     Lines with the same words (a repeated chorus line, at least
     ``_REPEAT_MIN_WORDS`` words) are then split alike, so that they look the
     same each time: as most of them were split, as long as every piece keeps
-    at least half of ``_SPLIT_MIN_PIECE_S``.
+    at least half of ``_SPLIT_MIN_PIECE_S`` (and the rule for short pieces).
 
     On 100 songs with hand-made reference charts, the share of the reference
     line starts with a line start within 0.25 s rose from 59 % to 74 % with
@@ -352,6 +370,22 @@ def _split_lines_at_pauses(
     def word_end(k: int) -> bool:
         return midi_segments[k].word.endswith(" ")
 
+    def piece_fits(first: int, last: int, minimum: float = _SPLIT_MIN_PIECE_S) -> bool:
+        """Whether the notes ``first`` to ``last`` make a piece of a line: at
+        least ``minimum`` long, and not a line that ``_merge_short_lines``
+        would join to a neighbour again (at most ``_SHORT_LINE_WORDS``
+        words on screen for less than ``_MIN_LINE_SHOWN_S``, by
+        ``break_time``; without it, sung for less: a line is on screen at
+        least while it is sung)."""
+        sung = midi_segments[last].end - midi_segments[first].start
+        if sung < minimum:
+            return False
+        text = "".join(midi_segments[k].word for k in range(first, last + 1))
+        if len(text.replace("~", " ").split()) > _SHORT_LINE_WORDS or first == 0 or last == n - 1:
+            return True
+        shown = break_time(last) - break_time(first - 1) if break_time is not None else sung
+        return shown >= _MIN_LINE_SHOWN_S
+
     def best_split(a: int, b: int) -> int | None:
         """Where the line of the notes ``a`` to ``b`` is split (None: not at all)."""
         start, end = midi_segments[a].start, midi_segments[b].end
@@ -360,8 +394,7 @@ def _split_lines_at_pauses(
         for k in range(a, b):
             if not word_end(k):
                 continue
-            if (midi_segments[k].end - start < _SPLIT_MIN_PIECE_S
-                    or end - midi_segments[k + 1].start < _SPLIT_MIN_PIECE_S):
+            if not (piece_fits(a, k) and piece_fits(k + 1, b)):
                 continue
             pause = midi_segments[k + 1].start - midi_segments[k].end
             off_middle = abs((midi_segments[k + 1].start - start) / length - 0.5) if length > 0 else 0.0
@@ -425,8 +458,7 @@ def _split_lines_at_pauses(
                 cuts.append(ends[count - 1])
             starts = [line[0]] + [k + 1 for k in cuts]
             stops = cuts + [line[1]]
-            if all(midi_segments[e].end - midi_segments[s].start >= _SPLIT_MIN_PIECE_S / 2
-                   for s, e in zip(starts, stops)):
+            if all(piece_fits(s, e, _SPLIT_MIN_PIECE_S / 2) for s, e in zip(starts, stops)):
                 inner[line] = cuts
 
     for cuts in inner.values():
@@ -441,6 +473,7 @@ def _merge_short_lines(
     max_words: int = _SHORT_LINE_WORDS,
     max_chars: int = _MAX_LINE_CHARS,
     split_breaks: set[int] | None = None,
+    kept_breaks: set[int] | None = None,
 ) -> None:
     """Join lines that would flash by to a neighbouring line.
 
@@ -456,7 +489,8 @@ def _merge_short_lines(
     split (a line with a break of ``split_breaks`` at either end) only joins
     a neighbour across such a break, and a line that was not split does not
     join such a piece: the first words of a line of the lyrics never join
-    the line before it, nor its last words the line after it.
+    the line before it, nor its last words the line after it. A break of
+    ``kept_breaks`` (a pause the line was split at) is never taken out.
     """
     n = len(midi_segments)
 
@@ -487,6 +521,8 @@ def _merge_short_lines(
                 options = [option for option in options
                            if not (option[1] == a - 1 and option[2] - 1 in split_breaks)
                            and not (option[1] == b and option[3] in split_breaks)]
+            if kept_breaks:
+                options = [option for option in options if option[1] not in kept_breaks]
             for _, break_index, first, last in sorted(options):
                 if len(text(first, last)) <= max_chars:
                     breaks.discard(break_index)

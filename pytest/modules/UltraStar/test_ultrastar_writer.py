@@ -668,7 +668,7 @@ class TestSplitLinesAtPauses(unittest.TestCase):
 
     def test_repeated_lines_split_alike(self):
         def line(start, pause_after):
-            segs = _make_line(["we", "sing", "it", "loud"], start=start)
+            segs = _make_line(["we", "sing", "it", "loud"], start=start, note_s=0.6)
             _shift(segs, pause_after + 1, 0.3)
             segs[-1].line_break_after = True
             return segs
@@ -708,18 +708,46 @@ class TestSplitLinesAtPauses(unittest.TestCase):
         self.assertEqual(lines[0], "some thing else here")
 
     def test_a_short_line_never_joins_a_piece_of_a_split_line(self):
+        # lines: "some thing else here" | "oh yeah" | "hold me" + "now and never let go",
+        # the last one split after "me"
         first = _make_line(["some", "thing", "else", "here"], note_s=0.3, gap_s=0.02)
-        first[-1].line_break_after = True
         short = _make_line(["oh", "yeah"], start=first[-1].end + 0.3, note_s=0.3, gap_s=0.02)
-        short[-1].line_break_after = True
         second = _make_line(["hold", "me"], start=short[-1].end + 0.05, note_s=0.3, gap_s=0.02)
         rest = _make_line(["now", "and", "never", "let", "go"], start=second[-1].end + 0.32, note_s=0.3, gap_s=0.02)
         segments = first + short + second + rest
-        split_breaks = set()
-        breaks = _compute_linebreak_indices(segments, None, True, split_breaks)
-        self.assertEqual(split_breaks, {7})
-        _merge_short_lines(segments, breaks, lambda i: segments[i].end, split_breaks=split_breaks)
+        breaks = {3, 5, 7}
+        _merge_short_lines(segments, breaks, lambda i: segments[i].end, split_breaks={7})
         self.assertIn(5, breaks)  # "oh yeah" does not join "hold me"
+
+    def test_no_piece_that_would_be_joined_again(self):
+        # a pause after "me" would leave "hold me" on screen for less than a second
+        first = _make_line(["some", "thing", "else", "here"], note_s=0.3, gap_s=0.02)
+        first[-1].line_break_after = True
+        second = _make_line(["hold", "me"], start=first[-1].end + 0.14, note_s=0.3, gap_s=0.02)
+        rest = _make_line(["now", "and", "never", "let", "go"], start=second[-1].end + 0.32, note_s=0.3, gap_s=0.02)
+        segments = first + second + rest
+        breaks = _compute_linebreak_indices(segments, None, True, None, lambda i: segments[i].end)
+        self.assertEqual(breaks, {3})
+        # on screen long enough (the line before ends earlier), it is split
+        breaks = _compute_linebreak_indices(segments, None, True, None,
+                                            lambda i: segments[i].end - (0.5 if i == 3 else 0.0))
+        self.assertEqual(breaks, {3, 5})
+
+    def test_pieces_of_the_safety_net_never_join_the_line_before(self):
+        segments = [_seg("intro ", 0.0, 0.5, line_break_after=True)]
+        segments += [_seg("abcdefghijklmn ", 0.55 + 0.2 * k, 0.75 + 0.2 * k) for k in range(3)]
+        segments += [_seg("yo ", 1.43, 1.63)] + _make_line(["five", "six", "seven"], start=1.93, note_s=0.5, gap_s=0.0)
+        split_breaks = set()
+        breaks = _compute_linebreak_indices(segments, None, True, split_breaks, lambda i: segments[i].end)
+        _merge_short_lines(segments, breaks, lambda i: segments[i].end, split_breaks=split_breaks)
+        self.assertIn(0, breaks)
+
+    def test_a_pause_split_is_never_joined_again(self):
+        segments = _make_line(["aa", "bb", "cc", "dd"], note_s=0.3, gap_s=0.02)
+        breaks = {1, 2}
+        # "cc" alone flashes by; the break before it is a pause split, the one after not
+        _merge_short_lines(segments, breaks, lambda i: segments[i].end, split_breaks={1, 2}, kept_breaks={1})
+        self.assertIn(1, breaks)
 
     def test_compute_linebreak_indices_splits_only_when_asked(self):
         segments = _make_line(["one", "two", "three", "four"])
