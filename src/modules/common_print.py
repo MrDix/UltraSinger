@@ -231,7 +231,8 @@ def print_help() -> None:
                             song is transcribed too (also when synced lyrics were found), and its words
                             check the lines: a line sung far from its time moves there, and a sung part
                             the lyrics lack (incomplete lyrics) gets the transcribed words. Not with
-                            --remote_stt; turning it off saves the time of the transcription.
+                            --remote_stt (it runs with --remote_stt_provider gemini, which keeps the
+                            local transcription); turning it off saves the time of the transcription.
 
     [freestyle detection]
     --disable_freestyle_detection   Chart every note with a pitch. Enabled by default: notes that are sung
