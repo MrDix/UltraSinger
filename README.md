@@ -297,7 +297,8 @@ _Not all options working now!_
                             and the hyphenation. Without it the language is detected: by the
                             transcription when it runs (this replaces any earlier guess), else quickly
                             via Whisper tiny (~2-3s). Only when found synced lyrics let the
-                            transcription be skipped (without --remote_stt), the language metadata of
+                            transcription be skipped (without --remote_stt, or with --remote_stt_provider
+                            gemini, which keeps the local transcription), the language metadata of
                             a video URL is used instead.
                             WARNING: setting this for non-matching songs will degrade
                             alignment quality (e.g. --language en for German songs).
@@ -828,7 +829,7 @@ When LRCLIB provides **synced (timestamped) lyrics** for a song, UltraSinger use
 - **~2 minutes faster** — the expensive Whisper transcription step is skipped entirely
 - **Automatic language detection** — language is resolved in this order:
   1. `--language` CLI flag (highest priority, manual override)
-  2. Video platform metadata (yt-dlp extracts the video's language automatically; not used with `--remote_stt`)
+  2. Video platform metadata (yt-dlp extracts the video's language automatically; not used with `--remote_stt` unless `--remote_stt_provider gemini`, which keeps the local transcription)
   3. Whisper tiny fast-detect (~2-3 seconds)
   4. Full transcription, when the pipeline falls back to it: its detection then replaces 2. and 3.
 

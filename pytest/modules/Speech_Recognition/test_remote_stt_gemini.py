@@ -341,6 +341,24 @@ class TestHttpErrors(_GeminiTestCase):
                             _response(body=_answer("hello"))]
         self.assertEqual(self._transcribe().segments, ["hello"])
         sleep.assert_called_once_with(120.0)
+        # an infinite header is above the cap: no further try
+        for value in ("inf", "1e999", "Infinity"):
+            with self.subTest(value=value):
+                sleep.reset_mock()
+                post.reset_mock()
+                post.side_effect = None
+                post.return_value = _response(429, _error(429, "RESOURCE_EXHAUSTED", "x"), {"Retry-After": value})
+                self.assertIsNone(self._transcribe(retry_max=3))
+                post.assert_called_once()
+                sleep.assert_not_called()
+        # NaN and negative values give the retry wait (capped)
+        for value, retry_wait, expected in (("nan", 9, 9), ("-5", 9, 9), ("nan", 1000, 300)):
+            with self.subTest(value=value, retry_wait=retry_wait):
+                sleep.reset_mock()
+                post.side_effect = [_response(429, _error(429, "RESOURCE_EXHAUSTED", "x"), {"Retry-After": value}),
+                                    _response(body=_answer("hello"))]
+                self.assertEqual(self._transcribe(retry_wait=retry_wait).segments, ["hello"])
+                sleep.assert_called_once_with(expected)
         # a header that is no number of seconds falls back to the retry wait
         sleep.reset_mock()
         post.side_effect = [_response(429, _error(429, "RESOURCE_EXHAUSTED", "x"), {"Retry-After": "soon"}),

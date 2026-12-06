@@ -304,17 +304,21 @@ def run() -> tuple[str, Score, Score]:
     remote_first = (not settings.ignore_audio and settings.remote_stt
                     and not settings.disable_reference_lyrics)
     # A provider without word times (the hosted multimodal model) replaces only
-    # the text: the local transcription runs as without remote speech-to-text,
-    # its words place the lines of plain lyrics and of the remote text, and the
-    # remote text makes the notes only when no found lyrics could be aligned
+    # the text: the local transcription runs as without remote speech-to-text
+    # (also for the language), its words place the lines of plain lyrics and of
+    # the remote text, and the remote text makes the notes only when no found
+    # lyrics could be aligned. From here on, remote_first means a provider that
+    # replaces the local transcription (the OpenAI-compatible one).
     remote_text_only = remote_first and not gives_word_times(settings.remote_stt_provider)
     remote_first = remote_first and not remote_text_only
 
     # Audio transcription
     # Language: --language, else the one the transcription detects (when it
     # runs); until then, and when it is skipped, a fast detection with Whisper
-    # tiny, or the video platform metadata for synced lyrics without remote
-    # speech-to-text
+    # tiny, or the video platform metadata for synced lyrics unless a remote
+    # speech-to-text provider replaces the local transcription (remote_first;
+    # the hosted-model provider does not, it follows the path without remote
+    # speech-to-text)
     if settings.language is not None:
         process_data.media_info.language = settings.language
         print(
@@ -325,7 +329,8 @@ def run() -> tuple[str, Score, Score]:
         print(
             f"{ULTRASINGER_HEAD} Video platform language metadata "
             f"{blue_highlighted(process_data.media_info.language)} is not used with remote "
-            f"speech-to-text: the language is detected from the singing"
+            f"speech-to-text that replaces the local transcription: the language is detected "
+            f"from the singing"
         )
     elif process_data.media_info.language:
         # Video platform metadata language already set by download_from_video_platform()
@@ -372,10 +377,13 @@ def run() -> tuple[str, Score, Score]:
                 # Detect language if not explicitly set and no video platform hint.
                 # Platform metadata is deliberately NOT trusted for rejecting
                 # lyrics: it reflects upload settings and is often a default
-                # (e.g. "en") for songs in other languages. With remote
-                # speech-to-text it is not used at all: no transcription replaces
-                # it later, and plain lyrics or the remote text have no line times
-                # that would show a wrong alignment.
+                # (e.g. "en") for songs in other languages. With a remote
+                # speech-to-text provider that replaces the local transcription
+                # (remote_first: the OpenAI-compatible one) it is not used at all:
+                # no transcription replaces it later, and plain lyrics or the
+                # remote text have no line times that would show a wrong
+                # alignment. The hosted-model provider follows the path without
+                # remote speech-to-text here.
                 language_is_confident = settings.language is not None
                 if (process_data.media_info.language is None
                         or (remote_first and _lang_source == "video_platform")):
@@ -534,8 +542,8 @@ def run() -> tuple[str, Score, Score]:
             _remote_stt_answer = "answered" if remote_transcription is not None else "failed"
 
         # Fallback: Plain lyrics alignment when no synced lyrics available.
-        # The words of the transcription, or of remote speech-to-text, give
-        # their lines times; there are none when the transcription was skipped
+        # The words of the transcription, or of a remote speech-to-text
+        # provider that replaces it, give their lines times; there are none when the transcription was skipped
         # for synced lyrics found before it that failed to align. The text of
         # synced lyrics of another recording waits for these words: they place
         # its lines, and sing what it does not have
@@ -604,8 +612,9 @@ def run() -> tuple[str, Score, Score]:
                 print(f"{ULTRASINGER_HEAD} Falling back to local Whisper")
 
         if not reference_first_used:
-            # If the transcription was skipped (synced lyrics found early, or
-            # remote speech-to-text) but nothing could be aligned, run it now
+            # If the transcription was skipped (synced lyrics found early, or a
+            # remote speech-to-text provider that replaces it) but nothing could
+            # be aligned, run it now
             if whisper_skipped:
                 print(f"{ULTRASINGER_HEAD} Running Whisper as fallback")
                 initial_language = process_data.media_info.language
@@ -1711,8 +1720,9 @@ def _write_settings_info_file(
             f.write("\n")
 
             # Pipeline: what made the notes. The transcription is skipped while
-            # synced lyrics found before it, or remote speech-to-text, can make
-            # them (whisper_skipped); it only runs when they fail. A re-pitch of
+            # synced lyrics found before it, or a remote speech-to-text provider
+            # that replaces it (the OpenAI-compatible one), can make them
+            # (whisper_skipped); it only runs when they fail. A re-pitch of
             # an UltraStar txt never transcribes.
             transcription_ran = not whisper_skipped and not settings.ignore_audio
             f.write("[Pipeline]\n")
@@ -2605,8 +2615,9 @@ def _words_to_check_synced_lyrics(process_data) -> list:
     """The transcribed words that check the times of synced lyrics: those of
     the transcription when it ran, else of one made now (from the cache when
     there is one; the transcription itself stays skipped). None when the
-    check is off, with remote speech-to-text when the transcription did not
-    run (it is not run for the check then), or when the transcription fails:
+    check is off, with a remote speech-to-text provider that replaces the
+    transcription (the OpenAI-compatible one) when it did not run (it is not
+    run for the check then), or when the transcription fails:
     the lyrics keep their times."""
     if not settings.check_synced_lyrics:
         process_data.synced_lyrics_check = "no (--disable_synced_lyrics_check)"

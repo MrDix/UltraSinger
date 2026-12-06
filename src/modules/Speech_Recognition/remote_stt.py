@@ -543,17 +543,16 @@ def _gemini_retry_wait(response: requests.Response, fallback_wait: float) -> flo
         elif kind.endswith("RetryInfo"):
             delay = _seconds(detail.get("retryDelay"))
     if delay is None:
-        # A Retry-After header longer than the cap is not cut down to it: a
-        # try that early would only be turned down again
+        # A Retry-After header longer than the cap (also an infinite one) is
+        # not cut down to it: a try that early would only be turned down again.
+        # One that is no number of seconds (or NaN) gives the retry wait.
         try:
             delay = float(response.headers.get("Retry-After"))
         except (TypeError, ValueError):
             delay = None
-        if delay is not None and not (math.isfinite(delay) and delay >= 0):
-            delay = None
-    if delay is not None:
-        return None if delay > MAX_RETRY_WAIT_S else delay
-    return _resolve_retry_wait(response, fallback_wait)
+        if delay is None or math.isnan(delay) or delay < 0:
+            return min(max(fallback_wait, 0), MAX_RETRY_WAIT_S)
+    return None if delay > MAX_RETRY_WAIT_S else delay
 
 
 def _ask_gemini(url: str, api_key: str, data: bytes, mime_type: str, timeout: int, max_attempts: int,
