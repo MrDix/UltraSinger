@@ -327,6 +327,17 @@ def print_help() -> None:
                                   Whisper. Falls open to local Whisper on any failure.
                                   Privacy note: the song's audio is uploaded to a third-party
                                   service — only enable this if you accept that.
+    --remote_stt_provider        openai-compatible|gemini >> ((default) is openai-compatible)
+                                  openai-compatible: the "/audio/transcriptions" endpoint at
+                                  --remote_stt_api_base_url, as above.
+                                  gemini: a hosted multimodal model (generativelanguage.googleapis.com)
+                                  transcribes the sung lyrics, one sung line per line. It gives no
+                                  times, so the local transcription runs as without --remote_stt
+                                  (its words place the lines, also those of plain lyrics); the
+                                  remote text only replaces its text when no found lyrics could be
+                                  aligned (no audio is sent when they could). Uses the same API key.
+                                  Privacy note: the song's audio (vocals) is uploaded to the provider.
+    --remote_stt_gemini_model    Model id for --remote_stt_provider gemini >> ((default) is gemini-flash-latest)
     --remote_stt_api_base_url    OpenAI-compatible API base URL >> ((default) is
                                   https://api.groq.com/openai/v1)
     --remote_stt_api_key         API key for the remote STT service (or set the

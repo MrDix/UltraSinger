@@ -12,6 +12,11 @@ anchors of plain lyrics, and the remote segments are the lines of the remote
 text. See docs/remote-stt-design.md §2 for why the remote times are not
 precise enough for the notes themselves.
 
+The ``gemini`` provider sends the audio to a hosted multimodal model instead
+(its ``generateContent`` API) and asks it for the sung lyrics, one sung line
+per line. It gives no times at all: its lines are placed by the words of the
+local transcription (see docs/remote-stt-design.md §8).
+
 Fail-open by design: every failure mode (network error, timeout,
 non-200 response, oversized file, empty transcript) returns ``None``
 instead of raising, so a misconfigured or unreachable provider never
@@ -20,8 +25,11 @@ aborts a conversion — callers fall through to local Whisper.
 
 from __future__ import annotations
 
+import base64
+import io
 import math
 import os
+import re
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -56,6 +64,48 @@ MAX_RETRY_WAIT_S = 300
 # How a service turns down a request it does not support (here: the one for
 # word times); 422 is the validation error of many self-hosted servers
 _REJECTED = (400, 422)
+
+# The services remote speech-to-text can ask: an OpenAI-compatible
+# ``/audio/transcriptions`` endpoint (the default), or a hosted multimodal
+# model through its ``generateContent`` API
+PROVIDER_OPENAI_COMPATIBLE = "openai-compatible"
+PROVIDER_GEMINI = "gemini"
+PROVIDERS = (PROVIDER_OPENAI_COMPATIBLE, PROVIDER_GEMINI)
+
+GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_DEFAULT_MODEL = "gemini-flash-latest"
+
+# A model id goes into the path of the request URL
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+# The provider takes at most about 20 MB per request with the audio inline,
+# base64 (4/3 of the bytes) included. A larger copy is sent in pieces of at
+# most GEMINI_PIECE_S seconds, each cut at the quietest moment of the last
+# GEMINI_CUT_SEARCH_S seconds before that length: 16 kHz 16-bit mono is at
+# most 1.92 MB per minute even where FLAC compresses nothing, so a piece of
+# six minutes stays below the limit.
+GEMINI_MAX_INLINE_BYTES = 14 * 1024 * 1024
+GEMINI_PIECE_S = 360.0
+GEMINI_CUT_SEARCH_S = 20.0
+
+# The request that measured best on sung vocals (word error rate against
+# hand-made chart lyrics)
+GEMINI_PROMPT = ("Transcribe the sung lyrics of this isolated vocal track verbatim, in the language that is sung. "
+                 "Output only the lyrics as plain text, one sung line per line, no timestamps, no comments, "
+                 "no song title. Write repeated parts every time they are sung. If nothing is sung, output nothing.")
+
+# HTTP statuses that are worth another try with the retry settings: rate
+# limited, and (for the hosted model) "overloaded, try again later"
+_GEMINI_RETRY = (429, 503)
+
+_MIME_TYPES = {".flac": "audio/flac", ".wav": "audio/wav", ".mp3": "audio/mp3", ".ogg": "audio/ogg",
+               ".m4a": "audio/aac", ".aac": "audio/aac", ".aiff": "audio/aiff"}
+
+
+def gives_word_times(provider: str | None) -> bool:
+    """Whether the provider can return the times of the words it heard (the
+    hosted multimodal model cannot)."""
+    return provider != PROVIDER_GEMINI
 
 
 @dataclass
@@ -205,8 +255,11 @@ def transcribe_remote(
         retry_on_rate_limit: bool = True,
         retry_wait: float = 60.0,
         retry_max: int = 3,
+        provider: str = PROVIDER_OPENAI_COMPATIBLE,
 ) -> RemoteTranscription | None:
-    """Transcribe *audio_path* via a remote OpenAI-compatible STT API.
+    """Transcribe *audio_path* via a remote OpenAI-compatible STT API, or with
+    ``provider="gemini"`` via a hosted multimodal model (see
+    ``_transcribe_gemini``; *language* is not sent to it).
 
     Returns the transcript on success, or ``None`` on any failure (network
     error, timeout, HTTP error, oversized file, empty response) — this
@@ -232,6 +285,13 @@ def transcribe_remote(
 
     if not os.path.isfile(audio_path):
         print(f"{ULTRASINGER_HEAD} {red_highlighted(f'Remote STT skipped: audio file not found: {audio_path}')}")
+        return None
+
+    if provider == PROVIDER_GEMINI:
+        return _transcribe_gemini(audio_path, api_base_url, api_key, model, timeout,
+                                  retry_on_rate_limit, retry_wait, retry_max)
+    if provider != PROVIDER_OPENAI_COMPATIBLE:
+        print(f"{ULTRASINGER_HEAD} {red_highlighted(f'Remote STT skipped: unknown provider {provider!r}')}")
         return None
 
     url = api_base_url.rstrip("/") + "/audio/transcriptions"
@@ -311,3 +371,194 @@ def _transcribe(upload_path: str, url: str, api_key: str, model: str, language: 
         return None
 
     return RemoteTranscription(text.strip(), _timed_words(body.get("words")), _segment_texts(body.get("segments")))
+
+
+def _gemini_head() -> str:
+    return f"{ULTRASINGER_HEAD} Remote STT (hosted model)"
+
+
+def _cut_points(samples, sample_rate: int, max_s: float = GEMINI_PIECE_S,
+                search_s: float = GEMINI_CUT_SEARCH_S) -> list[int]:
+    """Where the audio is cut into pieces of at most ``max_s`` seconds: the
+    sample index at the middle of the quietest 0.1 s of the last ``search_s``
+    seconds before each limit (between words, as far as there is a pause).
+    Empty for audio of at most ``max_s`` seconds."""
+    import numpy as np
+
+    hop = max(1, int(sample_rate * 0.1))
+    cuts, start = [], 0
+    while len(samples) - start > int(max_s * sample_rate):
+        end = start + int(max_s * sample_rate)
+        low = max(start + hop, end - int(search_s * sample_rate))
+        frames = samples[low:end][: (end - low) // hop * hop].reshape(-1, hop)
+        cut = low + int(np.argmin((frames ** 2).mean(axis=1))) * hop + hop // 2 if len(frames) else end
+        cuts.append(cut)
+        start = cut
+    return cuts
+
+
+def _gemini_pieces(path: str, is_copy: bool) -> Optional[list[tuple[bytes, str]]]:
+    """The audio as (bytes, MIME type) pieces that each fit into one request:
+    the whole file when it fits, else (only for the FLAC copy) pieces cut at
+    quiet moments (see ``_cut_points``). None when it cannot be sent."""
+    try:
+        size = os.path.getsize(path)
+        if size <= GEMINI_MAX_INLINE_BYTES:
+            with open(path, "rb") as f:
+                return [(f.read(), _MIME_TYPES.get(os.path.splitext(path)[1].lower(), "audio/wav"))]
+    except OSError as e:
+        print(f"{_gemini_head()} {red_highlighted(f'skipped: could not read the audio file: {e}')}")
+        return None
+    if not is_copy:
+        print(f"{_gemini_head()} {gold_highlighted('skipped:')} the audio file ({size / (1024 * 1024):.1f} MB) "
+              f"is larger than the {GEMINI_MAX_INLINE_BYTES / (1024 * 1024):.0f} MB a request takes")
+        return None
+    try:
+        import soundfile as sf
+
+        samples, sample_rate = sf.read(path, dtype="float32", always_2d=False)
+        bounds = [0, *_cut_points(samples, sample_rate, GEMINI_PIECE_S, GEMINI_CUT_SEARCH_S), len(samples)]
+        pieces = []
+        for start, end in zip(bounds, bounds[1:]):
+            buffer = io.BytesIO()
+            sf.write(buffer, samples[start:end], sample_rate, format="FLAC", subtype="PCM_16")
+            pieces.append((buffer.getvalue(), "audio/flac"))
+    except Exception as e:  # noqa: BLE001 - any audio that cannot be cut is not sent
+        print(f"{_gemini_head()} {red_highlighted(f'skipped: the audio could not be cut into pieces: {e}')}")
+        return None
+    if any(len(data) > GEMINI_MAX_INLINE_BYTES for data, _ in pieces):
+        print(f"{_gemini_head()} {gold_highlighted('skipped:')} a piece of the audio is still larger than "
+              f"{GEMINI_MAX_INLINE_BYTES / (1024 * 1024):.0f} MB")
+        return None
+    print(f"{_gemini_head()}: the audio ({size / (1024 * 1024):.1f} MB) is sent in {len(pieces)} pieces")
+    return pieces
+
+
+def _gemini_error(response: requests.Response) -> str:
+    """One line on a failed request: what the status means, the status name
+    and message of the provider's error body (when it has one)."""
+    status, message = "", ""
+    try:
+        error = response.json().get("error", {})
+        if isinstance(error, dict):
+            status, message = str(error.get("status") or ""), str(error.get("message") or "")
+    except (ValueError, AttributeError):
+        message = response.text or ""
+    meaning = {
+        429: "quota or rate limit exhausted",
+        402: "prepaid credit used up",
+        401: "API key rejected",
+        403: "API key rejected or without access",
+        404: "model not found",
+    }.get(response.status_code, "")
+    message = " ".join(message.split())[:200]
+    return (f"HTTP {response.status_code}" + (f" {status}" if status else "")
+            + (f" ({meaning})" if meaning else "") + (f": {message}" if message else ""))
+
+
+def _lyric_lines(text: str) -> list[str]:
+    """The sung lines of an answer: its non-empty lines, without the fences of
+    a code block the model may have put around them."""
+    return [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("```")]
+
+
+def _ask_gemini(url: str, api_key: str, data: bytes, mime_type: str, timeout: int, max_attempts: int,
+                retry_wait: float) -> Optional[list[str]]:
+    """The sung lines the model heard in one piece of audio (empty when it
+    heard none), or None when the request failed or the answer is no
+    complete transcription (blocked, stopped by a filter, cut off)."""
+    headers = {"x-goog-api-key": api_key, "User-Agent": OPENAI_COMPATIBLE_USER_AGENT}
+    body = {
+        "contents": [{"parts": [
+            {"inline_data": {"mime_type": mime_type, "data": base64.b64encode(data).decode("ascii")}},
+            {"text": GEMINI_PROMPT},
+        ]}],
+        "generationConfig": {"temperature": 0},
+    }
+    response = None
+    for attempt in range(max_attempts):
+        try:
+            response = requests.post(url, headers=headers, json=body, timeout=timeout)
+        except requests.exceptions.Timeout:
+            print(f"{_gemini_head()} {red_highlighted(f'timed out after {timeout}s')}")
+            return None
+        except requests.exceptions.RequestException as e:
+            # (the key is in a header, never in the URL or the message)
+            print(f"{_gemini_head()} {red_highlighted(f'network error: {e}')}")
+            return None
+        if response.status_code in _GEMINI_RETRY and attempt < max_attempts - 1:
+            wait_s = _resolve_retry_wait(response, retry_wait)
+            print(f"{_gemini_head()} {gold_highlighted(_gemini_error(response))}, "
+                  f"waiting {wait_s:.0f}s, attempt {attempt + 1}/{max_attempts - 1}...")
+            time.sleep(wait_s)
+            continue
+        break
+
+    if response.status_code != 200:
+        print(f"{_gemini_head()} {red_highlighted(_gemini_error(response))}")
+        return None
+    try:
+        answer = response.json()
+    except ValueError as e:
+        print(f"{_gemini_head()} {red_highlighted(f'response parse error: {e}')}")
+        return None
+    candidates = answer.get("candidates") if isinstance(answer, dict) else None
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+        feedback = answer.get("promptFeedback") if isinstance(answer, dict) else None
+        reason = feedback.get("blockReason") if isinstance(feedback, dict) else None
+        print(f"{_gemini_head()} {red_highlighted(f'gave no answer (blocked: {reason})' if reason else 'gave no answer')}")
+        return None
+    candidate = candidates[0]
+    finish = candidate.get("finishReason")
+    if finish not in (None, "STOP"):
+        why = {"RECITATION": "the provider's filter for reproduced lyrics",
+               "MAX_TOKENS": "the answer was cut off",
+               "SAFETY": "the provider's safety filter"}.get(finish, "no complete transcription")
+        print(f"{_gemini_head()} {red_highlighted(f'stopped its answer: {finish} ({why})')}")
+        return None
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    text = "\n".join(part["text"] for part in parts if isinstance(part, dict) and isinstance(part.get("text"), str)
+                     and not part.get("thought")) if isinstance(parts, list) else ""
+    return _lyric_lines(text)
+
+
+def _transcribe_gemini(audio_path: str, api_base_url: str, api_key: str, model: str, timeout: int,
+                       retry_on_rate_limit: bool, retry_wait: float, retry_max: int) -> RemoteTranscription | None:
+    """The sung lyrics as a hosted multimodal model heard them: one segment per
+    sung line, no words (it gives no times; the local transcription's words
+    place the lines). The audio goes inline, as the mono FLAC copy; a copy
+    larger than one request takes is sent in pieces (see ``_gemini_pieces``),
+    and the transcription fails when one of them fails (a missing piece would
+    leave out its lines). HTTP 429 and 503 are tried again with the retry
+    settings; every other failure returns None."""
+    model = (model or GEMINI_DEFAULT_MODEL).strip()
+    model = model[len("models/"):] if model.startswith("models/") else model
+    if not _MODEL_ID.fullmatch(model):
+        print(f"{_gemini_head()} {red_highlighted(f'skipped: {model!r} is no model id')}")
+        return None
+    url = f"{api_base_url.rstrip('/')}/models/{model}:generateContent"
+    try:
+        validate_url_scheme(url)
+    except ValueError as e:
+        print(f"{_gemini_head()} {red_highlighted(f'skipped: {e}')}")
+        return None
+
+    max_attempts = max(1, 1 + (retry_max if retry_on_rate_limit else 0))
+    copy_path = _upload_copy(audio_path)
+    try:
+        pieces = _gemini_pieces(copy_path or audio_path, is_copy=copy_path is not None)
+        if pieces is None:
+            return None
+        lines = []
+        for data, mime_type in pieces:
+            piece_lines = _ask_gemini(url, api_key, data, mime_type, timeout, max_attempts, retry_wait)
+            if piece_lines is None:
+                return None
+            lines.extend(piece_lines)
+    finally:
+        _remove(copy_path)
+    if not lines:
+        print(f"{_gemini_head()} {red_highlighted('returned an empty transcript')}")
+        return None
+    return RemoteTranscription("\n".join(lines), [], lines)

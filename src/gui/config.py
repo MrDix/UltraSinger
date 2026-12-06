@@ -107,6 +107,10 @@ _DEFAULTS = {
     "llm_retry_max": 3,
     # Remote speech-to-text (Whisper alternative; the notes are timed locally)
     "remote_stt": False,
+    # "openai-compatible" (base URL + model below) or "gemini" (a hosted
+    # multimodal model; text only, the local transcription still runs)
+    "remote_stt_provider": "openai-compatible",
+    "remote_stt_gemini_model": "gemini-flash-latest",
     "remote_stt_api_base_url": "https://api.groq.com/openai/v1",
     "remote_stt_api_key": "",  # stored in system keyring, never written to config.json
     "remote_stt_model": "whisper-large-v3",

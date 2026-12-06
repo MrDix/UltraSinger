@@ -110,6 +110,12 @@ _OCTAVE_CONSISTENCY_CHOICES = (
     ("Off", "off"),
 )
 
+# "Remote Speech-to-Text" providers: (shown text, config value)
+_REMOTE_STT_PROVIDER_CHOICES = (
+    ("OpenAI-compatible endpoint", "openai-compatible"),
+    ("Hosted multimodal model (gemini)", "gemini"),
+)
+
 # "Pitch Context" choices: (shown text, config value)
 _PITCH_CONTEXT_CHOICES = (
     ("Off", "off"),
@@ -1288,6 +1294,33 @@ class ConversionSettingsForm(QWidget):
                            reset_callback=lambda: self._remote_stt.setChecked(
                                _DEFAULTS["remote_stt"]))
 
+        self._remote_stt_provider = _NoScrollComboBox()
+        for text, value in _REMOTE_STT_PROVIDER_CHOICES:
+            self._remote_stt_provider.addItem(text, value)
+        self._set_remote_stt_provider(self._config.get("remote_stt_provider"))
+        card.add_row("Provider", self._remote_stt_provider,
+                     "'OpenAI-compatible endpoint' (default): the API Base URL and Model "
+                     "below. 'Hosted multimodal model': the vocals go to a hosted "
+                     "multimodal model (generativelanguage.googleapis.com), which "
+                     "heard sung lyrics clearly better than the local transcriber on "
+                     "a benchmark. It gives no times, so the local transcription still "
+                     "runs and its words place the lines; the model is only asked when "
+                     "no found lyrics could be aligned, and its text then replaces the "
+                     "local transcription's. Uses the API Key below. Your audio leaves "
+                     "this machine when the model is asked.",
+                     reset_callback=lambda: self._set_remote_stt_provider(
+                         _DEFAULTS["remote_stt_provider"]))
+
+        self._remote_stt_gemini_model = QLineEdit(
+            self._config.get("remote_stt_gemini_model", _DEFAULTS["remote_stt_gemini_model"])
+        )
+        self._remote_stt_gemini_model.setPlaceholderText(_DEFAULTS["remote_stt_gemini_model"])
+        card.add_row("Multimodal Model", self._remote_stt_gemini_model,
+                     "Model id of the hosted multimodal model (Provider 'Hosted "
+                     "multimodal model' only).",
+                     reset_callback=lambda: self._remote_stt_gemini_model.setText(
+                         _DEFAULTS["remote_stt_gemini_model"]))
+
         self._remote_stt_api_base_url = QLineEdit(
             self._config.get("remote_stt_api_base_url", _DEFAULTS["remote_stt_api_base_url"])
         )
@@ -1381,16 +1414,21 @@ class ConversionSettingsForm(QWidget):
                          _DEFAULTS["remote_stt_retry_max"]))
 
         def _toggle_remote_stt(on):
-            self._remote_stt_api_base_url.setEnabled(on)
+            multimodal = self._remote_stt_provider.currentData() == "gemini"
+            self._remote_stt_provider.setEnabled(on)
+            self._remote_stt_gemini_model.setEnabled(on and multimodal)
+            self._remote_stt_api_base_url.setEnabled(on and not multimodal)
             self._remote_stt_api_key.setEnabled(on)
-            self._remote_stt_model.setEnabled(on)
-            self._remote_stt_model_fetch_btn.setEnabled(on and not self._remote_stt_fetching)
+            self._remote_stt_model.setEnabled(on and not multimodal)
+            self._remote_stt_model_fetch_btn.setEnabled(on and not multimodal and not self._remote_stt_fetching)
             self._remote_stt_timeout.setEnabled(on)
             self._remote_stt_retry.setEnabled(on)
             self._remote_stt_retry_wait.setEnabled(on)
             self._remote_stt_retry_max.setEnabled(on)
 
         self._remote_stt.toggled_signal.connect(_toggle_remote_stt)
+        self._remote_stt_provider.currentIndexChanged.connect(
+            lambda _index: _toggle_remote_stt(self._remote_stt.isChecked()))
         _toggle_remote_stt(self._remote_stt.isChecked())
 
         self._main_layout.addWidget(card)
@@ -1437,7 +1475,8 @@ class ConversionSettingsForm(QWidget):
 
     def _cleanup_remote_stt_fetch(self):
         self._remote_stt_fetching = False
-        self._remote_stt_model_fetch_btn.setEnabled(self._remote_stt.isChecked())
+        self._remote_stt_model_fetch_btn.setEnabled(
+            self._remote_stt.isChecked() and self._remote_stt_provider.currentData() != "gemini")
 
     # ─── Scoring ─────────────────────────────────────────────────────────
 
@@ -1922,6 +1961,11 @@ class ConversionSettingsForm(QWidget):
         self._octave_consistency.setCurrentIndex(
             self._octave_consistency.findData(octave_consistency_choice(value)))
 
+    def _set_remote_stt_provider(self, value) -> None:
+        # A value the setting does not offer (e.g. from a hand-edited config) shows the default
+        index = self._remote_stt_provider.findData(value)
+        self._remote_stt_provider.setCurrentIndex(index if index >= 0 else 0)
+
     def _set_pitch_context(self, value) -> None:
         # A value the setting does not offer (e.g. from a hand-edited config) shows as Off
         index = self._pitch_context.findData(value)
@@ -2008,6 +2052,8 @@ class ConversionSettingsForm(QWidget):
             "llm_retry_wait": self._llm_retry_wait.value(),
             "llm_retry_max": self._llm_retry_max.value(),
             "remote_stt": self._remote_stt.isChecked(),
+            "remote_stt_provider": self._remote_stt_provider.currentData(),
+            "remote_stt_gemini_model": self._remote_stt_gemini_model.text().strip(),
             "remote_stt_api_base_url": self._remote_stt_api_base_url.text(),
             "remote_stt_api_key": self._remote_stt_api_key.text(),
             "remote_stt_model": self._remote_stt_model.currentText(),
