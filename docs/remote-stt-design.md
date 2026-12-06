@@ -404,7 +404,8 @@ and 503 (overloaded) are tried again with the retry settings
 (`remote_stt_retry_*`), waiting `RetryInfo.retryDelay` of the error body,
 else `Retry-After`, else the retry wait. There is no further try when the
 error body names a per-day quota or a quota of zero (`QuotaFailure`), or a
-`retryDelay` above `MAX_RETRY_WAIT_S`: waiting could not help then. An answer without a
+`retryDelay` (else `Retry-After`) above `MAX_RETRY_WAIT_S`: waiting could not
+help then. An answer without a
 candidate (blocked prompt), with a `finishReason` other than `STOP`
 (`RECITATION`: the provider's filter for reproduced lyrics; `SAFETY`;
 `MAX_TOKENS`: cut off) or without any line is a failed transcription.

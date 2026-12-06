@@ -520,9 +520,9 @@ def _seconds(duration) -> float | None:
 def _gemini_retry_wait(response: requests.Response, fallback_wait: float) -> float | None:
     """How long to wait before the request is tried again, or None when another
     try cannot help: the error body names a per-day quota or a quota of zero
-    (``QuotaFailure``), or asks for a wait (``RetryInfo.retryDelay``) longer
-    than ``MAX_RETRY_WAIT_S``. Otherwise its wait, else the ``Retry-After``
-    header, else ``fallback_wait`` (see ``_resolve_retry_wait``)."""
+    (``QuotaFailure``), or asks for a wait (``RetryInfo.retryDelay``, else the
+    ``Retry-After`` header) longer than ``MAX_RETRY_WAIT_S``. Otherwise that
+    wait, else ``fallback_wait``."""
     try:
         details = response.json().get("error", {}).get("details", [])
     except (ValueError, AttributeError):
@@ -542,6 +542,15 @@ def _gemini_retry_wait(response: requests.Response, fallback_wait: float) -> flo
                     return None
         elif kind.endswith("RetryInfo"):
             delay = _seconds(detail.get("retryDelay"))
+    if delay is None:
+        # A Retry-After header longer than the cap is not cut down to it: a
+        # try that early would only be turned down again
+        try:
+            delay = float(response.headers.get("Retry-After"))
+        except (TypeError, ValueError):
+            delay = None
+        if delay is not None and not (math.isfinite(delay) and delay >= 0):
+            delay = None
     if delay is not None:
         return None if delay > MAX_RETRY_WAIT_S else delay
     return _resolve_retry_wait(response, fallback_wait)

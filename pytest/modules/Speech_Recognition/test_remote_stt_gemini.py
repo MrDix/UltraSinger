@@ -323,6 +323,33 @@ class TestHttpErrors(_GeminiTestCase):
 
     @patch(_SLEEP)
     @patch(_POST)
+    def test_a_retry_after_header_above_the_cap_is_no_retry(self, post, sleep):
+        post.return_value = _response(429, _error(429, "RESOURCE_EXHAUSTED", "slow down"), {"Retry-After": "3600"})
+        self.assertIsNone(self._transcribe(retry_max=3))
+        post.assert_called_once()
+        sleep.assert_not_called()
+        self.assertIn("another try cannot help", self.output)
+        # the provider's RetryInfo comes first; a shorter valid header is honoured
+        error = _error(429, "RESOURCE_EXHAUSTED", "slow down")
+        error["error"]["details"] = [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "12s"}]
+        post.reset_mock()
+        post.side_effect = [_response(429, error, {"Retry-After": "3600"}), _response(body=_answer("hello"))]
+        self.assertEqual(self._transcribe().segments, ["hello"])
+        sleep.assert_called_once_with(12.0)
+        sleep.reset_mock()
+        post.side_effect = [_response(503, _error(503, "UNAVAILABLE", "overloaded"), {"Retry-After": "120"}),
+                            _response(body=_answer("hello"))]
+        self.assertEqual(self._transcribe().segments, ["hello"])
+        sleep.assert_called_once_with(120.0)
+        # a header that is no number of seconds falls back to the retry wait
+        sleep.reset_mock()
+        post.side_effect = [_response(429, _error(429, "RESOURCE_EXHAUSTED", "x"), {"Retry-After": "soon"}),
+                            _response(body=_answer("hello"))]
+        self.assertEqual(self._transcribe(retry_wait=9).segments, ["hello"])
+        sleep.assert_called_once_with(9)
+
+    @patch(_SLEEP)
+    @patch(_POST)
     def test_overloaded_is_tried_again(self, post, sleep):
         post.side_effect = [_response(503, _error(503, "UNAVAILABLE", "The model is overloaded")),
                             _response(body=_answer("hello"))]
