@@ -209,6 +209,17 @@ class TestAnswer(_GeminiTestCase):
                          ["(ooh ooh)", "(Ooh, ooh)", "(Yeah) (yeah)", "(na na na na)", "(guitar solo plays) la la",
                           "[Chorus] (ooh)"])
 
+    def test_marker_probes(self):
+        for line in ("(Guitar solo)", "(Piano)", "(drums)", "(Bass intro)", "(Sax solo 2)", "(Synth & strings)",
+                     "(Music!)", "(...Music...)", "(Chorus?)", "(…instrumental…)", "()", "(...)",
+                     "( … )", "(Keys) [Interlude]"):
+            with self.subTest(line=line):
+                self.assertEqual(remote_stt._lyric_lines(line), [])
+        for line in ("(ooh ooh)", "(so low)", "(Break it down)", "(chorus of angels)", "(Yeah!)", "(oh, oh?)",
+                     "(guitar man)"):
+            with self.subTest(line=line):
+                self.assertEqual(remote_stt._lyric_lines(line), [line])
+
     @patch(_POST)
     def test_no_key_names_the_option_of_the_chosen_provider(self, post):
         self.assertIsNone(self._transcribe(api_key=None))

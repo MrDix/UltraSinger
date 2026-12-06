@@ -377,8 +377,9 @@ parts (thought parts left out) are joined as they come (a part can end within
 a word) and split into lines; each non-empty line is one segment of the
 `RemoteTranscription` (`words` stay empty), except lines that are only a
 marker, which are not sung: groups in square or curly brackets (`[Verse 1]`),
-and groups in parentheses that hold a section label or a description
-(`(Chorus x2)`, `(instrumental)`); other groups in parentheses are sung
+and groups in parentheses that hold a section label, a description or an
+instrument (`(Chorus x2)`, `(instrumental)`, `(Guitar solo)`), or nothing
+that could be sung (`(...)`); other groups in parentheses are sung
 backing vocals (`(ooh ooh)`) and stay.
 
 ### 8.4 Size limit

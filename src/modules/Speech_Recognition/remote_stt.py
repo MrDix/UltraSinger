@@ -99,11 +99,16 @@ GEMINI_PROMPT = ("Transcribe the sung lyrics of this isolated vocal track verbat
 _BRACKETED_LINE = re.compile(r"(?:(?:\[[^\[\]]*\]|\{[^{}]*\}|\([^()]*\))\s*)+")
 _BRACKET_GROUP = re.compile(r"\[[^\[\]]*\]|\{[^{}]*\}|\(([^()]*)\)")
 # What a group in parentheses holds when it is a marker, not sung backing
-# vocals ("(ooh ooh)" is sung): section labels and descriptions, optionally
-# numbered or combined ("(Chorus x2)", "(Verse 2: repeat)")
+# vocals ("(ooh ooh)" is sung): section labels, descriptions and instruments,
+# optionally numbered, combined or with punctuation ("(Chorus x2)",
+# "(Verse 2: repeat)", "(Guitar solo)", "(Music!)"), or nothing that could be
+# sung at all ("()", "(...)")
 _MARKER_TOKEN = (r"(?:(?:pre-?chorus|post-?chorus|verse|chorus|bridge|intro|outro|hook|refrain|instrumental|"
-                 r"music|solo|interlude|break|spoken|repeat)(?:\s*\d+)?|[x\u00d7]\s*\d+|\d+\s*[x\u00d7])")
-_MARKER_WORDS = re.compile(rf"\s*{_MARKER_TOKEN}(?:[\s,:;&/+.-]+{_MARKER_TOKEN})*[\s.]*", re.IGNORECASE)
+                 r"music|solo|interlude|break|spoken|repeat|guitar|piano|drums?|bass|sax|saxophone|violin|synth|"
+                 r"keyboard|keys|strings|horns)(?:\s*\d+)?|[x\u00d7]\s*\d+|\d+\s*[x\u00d7])")
+_MARKER_PUNCTUATION = r"[\s,:;&/+.!?\u2026-]"
+_MARKER_WORDS = re.compile(rf"{_MARKER_PUNCTUATION}*{_MARKER_TOKEN}(?:{_MARKER_PUNCTUATION}+{_MARKER_TOKEN})*"
+                           rf"{_MARKER_PUNCTUATION}*|[\W_]*", re.IGNORECASE)
 
 # HTTP statuses that are worth another try with the retry settings: rate
 # limited, and (for the hosted model) "overloaded, try again later"
