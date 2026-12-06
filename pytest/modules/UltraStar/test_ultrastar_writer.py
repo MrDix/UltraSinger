@@ -679,6 +679,159 @@ class TestSplitLinesAtPauses(unittest.TestCase):
         _split_lines_at_pauses(segments, breaks)
         self.assertEqual(breaks, {1, 3, 5, 7, 9})
 
+    def test_never_before_a_held_word(self):
+        # "hello" held on by a "~" note after a pause: not a place to split
+        segments = [_seg("hello ", 0.0, 0.5), _seg("~ ", 0.8, 1.3)] + _make_line(
+            ["you", "out", "there"], start=1.35)
+        breaks = set()
+        _split_lines_at_pauses(segments, breaks)
+        self.assertNotIn(0, breaks)
+
+    def test_repeated_lines_split_alike_through_the_length_limit(self):
+        # the same words twice, 43 and 46 characters: only the second is
+        # over the limit, so the first is split the same way
+        words = ["we", "will", "always", "remember", "those", "summer"]
+        first = _make_line(words + ["nights"], note_s=0.2, gap_s=0.05)
+        second = _make_line(words + ["nights..."], start=4.0, note_s=0.2, gap_s=0.05)
+        segments = first + second
+        breaks = {6}
+        _split_lines_at_pauses(segments, breaks)
+        _enforce_max_line_length(segments, breaks)
+        inner_first = sorted(b for b in breaks if b < 6)
+        inner_second = sorted(b - 7 for b in breaks if 6 < b < 13)
+        self.assertTrue(inner_second)
+        self.assertEqual(inner_first, inner_second)
+        # cuts made for the length alone, in both copies: no pause breaks
+        for segment in segments:
+            segment.line_break_after = False
+        segments[6].line_break_after = True
+        pause_breaks = set()
+        _compute_linebreak_indices(segments, None, True, set(), lambda i: segments[i].end, pause_breaks)
+        self.assertEqual(pause_breaks, set())
+
+    def test_repeated_lines_take_the_way_that_fits_every_copy(self):
+        # two copies under the limit, one over it: all three split alike
+        words = ["we", "will", "always", "remember", "those", "summer"]
+        segments = (_make_line(words + ["nights"], note_s=0.2, gap_s=0.05)
+                    + _make_line(words + ["nights"], start=4.0, note_s=0.2, gap_s=0.05)
+                    + _make_line(words + ["nights..."], start=8.0, note_s=0.2, gap_s=0.05))
+        breaks = {6, 13}
+        _split_lines_at_pauses(segments, breaks)
+        _enforce_max_line_length(segments, breaks)
+        copies = [sorted(b - 7 * i for b in breaks if 7 * i <= b < 7 * i + 6) for i in range(3)]
+        self.assertTrue(copies[0])
+        self.assertEqual(copies[0], copies[1])
+        self.assertEqual(copies[0], copies[2])
+
+    def test_an_odd_copy_never_takes_the_pause_splits_of_the_others(self):
+        # four copies split at a 0.5 s pause after "now"; a fifth one sung
+        # fast without it, where that split does not fit, stays as it is
+        words = ["hold", "me", "now", "and", "never", "let", "go"]
+
+        def copy(start, pause, fast_head=False):
+            segs, t = [], start
+            for i, w in enumerate(words):
+                note_s, gap_s = (0.04, 0.01) if fast_head and i < 3 else (0.3, 0.03)
+                if i == 2:
+                    gap_s = pause
+                segs.append(_seg(w + " ", t, t + note_s))
+                t += note_s + gap_s
+            return segs
+
+        segments, breaks = [], set()
+        for c in range(4):
+            segments += copy(c * 6.0, 0.5)
+            breaks.add(len(segments) - 1)
+        segments += copy(24.0, 0.05, fast_head=True)
+        breaks.add(len(segments) - 1)
+        segments += _make_line(["the", "very", "last", "line"], start=30.0)
+        _split_lines_at_pauses(segments, breaks)
+        for c in range(4):
+            self.assertIn(7 * c + 2, breaks)
+        self.assertFalse(any(28 <= b < 34 for b in breaks))
+
+    def test_a_copy_over_the_length_limit_never_moves_the_splits_of_the_others(self):
+        # four copies split 6 + 6 at a 0.5 s pause; a fifth one without it,
+        # its first half too long with held notes, is cut 4 + 4 + 4 for the
+        # length: the four keep their split at the pause
+        words = ["alpha1", "bravo2", "charly", "delta4", "echo55", "foxtro",
+                 "golf77", "hotel8", "india9", "juliet", "kilo11", "lima12"]
+
+        def copy(start, pause_after=None, held=()):
+            segs, t = [], start
+            for i, w in enumerate(words):
+                segs.append(_seg(w + " ", t, t + 0.2))
+                t += 0.2 + (0.5 if i == pause_after else 0.02)
+                if i in held:
+                    segs.append(_seg("~ ", t, t + 0.2))
+                    t += 0.22
+            return segs
+
+        segments, breaks = [], set()
+        for c in range(4):
+            segments += copy(c * 10.0, pause_after=5)
+            breaks.add(len(segments) - 1)
+        segments += copy(40.0, held=(0, 1, 2))
+        breaks.add(len(segments) - 1)
+        segments += _make_line(["the", "very", "last", "line"], start=50.0)
+        _split_lines_at_pauses(segments, breaks)
+        for c in range(4):
+            self.assertEqual(sorted(b - 12 * c for b in breaks if 12 * c <= b < 12 * c + 11), [5])
+        # the fifth copy keeps its own cuts, no piece over the limit
+        bounds = sorted(b for b in breaks if 48 <= b < 62) + [62]
+        firsts = [48] + [b + 1 for b in bounds[:-1]]
+        for first, last in zip(firsts, bounds):
+            text = "".join(segments[k].word for k in range(first, last + 1)).rstrip()
+            self.assertLessEqual(len(text), 45)
+
+    def test_no_length_cut_before_a_held_word(self):
+        # a fast line over the character limit whose largest gap lies before
+        # a "~" that holds "nights" on
+        segments = _make_line(["we", "will", "always", "remember", "those", "summer", "nights"],
+                              note_s=0.1, gap_s=0.01)
+        t = segments[-1].end
+        segments.append(_seg("~ ", t + 0.15, t + 0.25))
+        segments += _make_line(["and", "the", "days", "that", "followed", "them"],
+                               start=t + 0.26, note_s=0.1, gap_s=0.01)
+        for split_lines in (True, False):
+            breaks = _compute_linebreak_indices(segments, None, split_lines)
+            self.assertTrue(breaks)
+            self.assertNotIn(6, breaks)
+
+    def test_a_cut_for_the_length_alone_may_be_joined_again(self):
+        segments, t = [], 0.0
+
+        def add(words, note_s, gap_s, last_gap):
+            nonlocal t
+            for i, w in enumerate(words):
+                segments.append(_seg(w + " ", t, t + note_s))
+                t += note_s + (gap_s if i < len(words) - 1 else last_gap)
+
+        add(["first", "line", "of", "the", "song"], 0.4, 0.05, 0.5)
+        segments[-1].line_break_after = True
+        # a fast line of 90 characters without a pause to split it at
+        add(["everything", "everybody"], 0.05, 0.01, 0.2)
+        add(["something", "somewhere"], 0.05, 0.01, 0.15)
+        add("aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk".split(), 0.05, 0.01, 0.5)
+        segments[-1].line_break_after = True
+        add(["last", "line", "of", "the", "song"], 0.4, 0.05, 0.0)
+        split_breaks, pause_breaks = set(), set()
+
+        def break_time(i):
+            return segments[i].end
+
+        breaks = _compute_linebreak_indices(segments, None, True, split_breaks, break_time, pause_breaks)
+        self.assertEqual(pause_breaks, set())
+        _merge_short_lines(segments, breaks, break_time, split_breaks=split_breaks,
+                           kept_breaks=pause_breaks)
+        lines, line = [], ""
+        for i, s in enumerate(segments):
+            line += s.word
+            if i in breaks:
+                lines.append(line.strip())
+                line = ""
+        self.assertIn("everything everybody something somewhere", lines)
+
     def test_a_pause_splits_even_when_a_shorter_one_lies_nearer_the_middle(self):
         segments = [_seg("aa ", 0.0, 0.4), _seg("bb ", 0.66, 1.0), _seg("cc ", 1.0, 1.4),
                     _seg("dd ", 1.62, 2.1), _seg("ee ", 2.1, 2.5), _seg("ff ", 2.5, 2.95)]
