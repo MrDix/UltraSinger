@@ -104,6 +104,13 @@ from modules.Speech_Recognition.qwen3_asr import (
     transcribe_with_qwen3,
 )
 from modules.Speech_Recognition.text_language import CONFIDENT_AUDIO_LANGUAGE, check_lyrics_language
+from modules.Speech_Recognition.remote_stt import (
+    GEMINI_API_BASE_URL,
+    PROVIDER_GEMINI,
+    PROVIDERS as REMOTE_STT_PROVIDERS,
+    gemini_model_id,
+    gives_word_times,
+)
 from modules.Ultrastar import (
     ultrastar_writer,
 )
@@ -223,7 +230,8 @@ def run() -> tuple[str, Score, Score]:
     if settings.llm_correct_lyrics:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'LLM lyric correction enabled (model: {settings.llm_model})')}")
     if settings.remote_stt:
-        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Remote speech-to-text enabled (model: {settings.remote_stt_model}) — audio will be sent to {settings.remote_stt_api_base_url}')}")
+        remote_url, remote_model = _remote_stt_endpoint()
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Remote speech-to-text enabled ({settings.remote_stt_provider}, model: {remote_model}) — audio will be sent to {remote_url}')}")
     if settings.syllable_split:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Syllable-level note splitting enabled')}")
     if settings.vocal_gap_fill:
@@ -295,12 +303,22 @@ def run() -> tuple[str, Score, Score]:
     # could be aligned
     remote_first = (not settings.ignore_audio and settings.remote_stt
                     and not settings.disable_reference_lyrics)
+    # A provider without word times (the hosted multimodal model) replaces only
+    # the text: the local transcription runs as without remote speech-to-text
+    # (also for the language), its words place the lines of plain lyrics and of
+    # the remote text, and the remote text makes the notes only when no found
+    # lyrics could be aligned. From here on, remote_first means a provider that
+    # replaces the local transcription (the OpenAI-compatible one).
+    remote_text_only = remote_first and not gives_word_times(settings.remote_stt_provider)
+    remote_first = remote_first and not remote_text_only
 
     # Audio transcription
     # Language: --language, else the one the transcription detects (when it
     # runs); until then, and when it is skipped, a fast detection with Whisper
-    # tiny, or the video platform metadata for synced lyrics without remote
-    # speech-to-text
+    # tiny, or the video platform metadata for synced lyrics unless a remote
+    # speech-to-text provider replaces the local transcription (remote_first;
+    # the hosted-model provider does not, it follows the path without remote
+    # speech-to-text)
     if settings.language is not None:
         process_data.media_info.language = settings.language
         print(
@@ -311,7 +329,8 @@ def run() -> tuple[str, Score, Score]:
         print(
             f"{ULTRASINGER_HEAD} Video platform language metadata "
             f"{blue_highlighted(process_data.media_info.language)} is not used with remote "
-            f"speech-to-text: the language is detected from the singing"
+            f"speech-to-text that replaces the local transcription: the language is detected "
+            f"from the singing"
         )
     elif process_data.media_info.language:
         # Video platform metadata language already set by download_from_video_platform()
@@ -358,10 +377,13 @@ def run() -> tuple[str, Score, Score]:
                 # Detect language if not explicitly set and no video platform hint.
                 # Platform metadata is deliberately NOT trusted for rejecting
                 # lyrics: it reflects upload settings and is often a default
-                # (e.g. "en") for songs in other languages. With remote
-                # speech-to-text it is not used at all: no transcription replaces
-                # it later, and plain lyrics or the remote text have no line times
-                # that would show a wrong alignment.
+                # (e.g. "en") for songs in other languages. With a remote
+                # speech-to-text provider that replaces the local transcription
+                # (remote_first: the OpenAI-compatible one) it is not used at all:
+                # no transcription replaces it later, and plain lyrics or the
+                # remote text have no line times that would show a wrong
+                # alignment. The hosted-model provider follows the path without
+                # remote speech-to-text here.
                 language_is_confident = settings.language is not None
                 if (process_data.media_info.language is None
                         or (remote_first and _lang_source == "video_platform")):
@@ -520,8 +542,8 @@ def run() -> tuple[str, Score, Score]:
             _remote_stt_answer = "answered" if remote_transcription is not None else "failed"
 
         # Fallback: Plain lyrics alignment when no synced lyrics available.
-        # The words of the transcription, or of remote speech-to-text, give
-        # their lines times; there are none when the transcription was skipped
+        # The words of the transcription, or of a remote speech-to-text
+        # provider that replaces it, give their lines times; there are none when the transcription was skipped
         # for synced lyrics found before it that failed to align. The text of
         # synced lyrics of another recording waits for these words: they place
         # its lines, and sing what it does not have
@@ -548,6 +570,17 @@ def run() -> tuple[str, Score, Score]:
             except Exception as e:
                 print(f"{ULTRASINGER_HEAD} Plain lyrics alignment failed: {e}")
                 print(f"{ULTRASINGER_HEAD} Falling back to standard pipeline")
+
+        # A remote text without word times, placed by the words of the local
+        # transcription (it ran: no synced lyrics were found before it)
+        if not reference_first_used and remote_text_only and not whisper_skipped:
+            remote_segments, _remote_stt_answer, _lang_source = _notes_of_remote_text(
+                process_data, _lang_source, allowed_notes_for_key)
+            if remote_segments:
+                process_data.midi_segments = remote_segments
+                reference_first_used = True
+                _remote_stt_used = True
+                process_data.transcribed_data = _transcribed_data_of(process_data.midi_segments)
 
         # Remote STT fallback: an external OpenAI-compatible speech-to-text
         # API supplies the text, which is then aligned locally via the exact
@@ -579,8 +612,9 @@ def run() -> tuple[str, Score, Score]:
                 print(f"{ULTRASINGER_HEAD} Falling back to local Whisper")
 
         if not reference_first_used:
-            # If the transcription was skipped (synced lyrics found early, or
-            # remote speech-to-text) but nothing could be aligned, run it now
+            # If the transcription was skipped (synced lyrics found early, or a
+            # remote speech-to-text provider that replaces it) but nothing could
+            # be aligned, run it now
             if whisper_skipped:
                 print(f"{ULTRASINGER_HEAD} Running Whisper as fallback")
                 initial_language = process_data.media_info.language
@@ -691,6 +725,17 @@ def run() -> tuple[str, Score, Score]:
                                 )
                     except Exception as e:
                         print(f"{ULTRASINGER_HEAD} Lyrics alignment retry also failed: {e}")
+
+                # A remote text without word times, now that the transcription
+                # ran for the synced lyrics that failed to align
+                if not reference_first_used and remote_text_only and _remote_stt_answer is None:
+                    remote_segments, _remote_stt_answer, _lang_source = _notes_of_remote_text(
+                        process_data, _lang_source, allowed_notes_for_key)
+                    if remote_segments:
+                        process_data.midi_segments = remote_segments
+                        reference_first_used = True
+                        _remote_stt_used = True
+                        process_data.transcribed_data = _transcribed_data_of(process_data.midi_segments)
 
                 # Run the intermediate steps we skipped (not for the notes of a
                 # recovered reference pipeline: they are final, as in its first try)
@@ -1675,8 +1720,9 @@ def _write_settings_info_file(
             f.write("\n")
 
             # Pipeline: what made the notes. The transcription is skipped while
-            # synced lyrics found before it, or remote speech-to-text, can make
-            # them (whisper_skipped); it only runs when they fail. A re-pitch of
+            # synced lyrics found before it, or a remote speech-to-text provider
+            # that replaces it (the OpenAI-compatible one), can make them
+            # (whisper_skipped); it only runs when they fail. A re-pitch of
             # an UltraStar txt never transcribes.
             transcription_ran = not whisper_skipped and not settings.ignore_audio
             f.write("[Pipeline]\n")
@@ -1712,8 +1758,12 @@ def _write_settings_info_file(
             elif reference_first_used and remote_stt_used:
                 f.write("  Pipeline:                 Remote STT (text) + local alignment\n")
                 f.write(synced_line)
-                f.write("  Transcription:            skipped\n" if whisper_skipped
-                        else "  Transcription:            full (for language correction)\n")
+                if whisper_skipped:
+                    f.write("  Transcription:            skipped\n")
+                elif not gives_word_times(settings.remote_stt_provider):
+                    f.write("  Transcription:            full (its words placed the lines of the remote text)\n")
+                else:
+                    f.write("  Transcription:            full (for language correction)\n")
                 f.write("  Alignment:                wav2vec2 CTC forced alignment\n")
             elif reference_first_used and plain_lyrics_used:
                 f.write("  Pipeline:                 Reference-Lyrics-First (plain)\n")
@@ -1940,8 +1990,12 @@ def _write_settings_info_file(
             f.write("[Remote Speech-to-Text]\n")
             f.write(f"  Enabled:                  {settings.remote_stt}\n")
             if settings.remote_stt:
-                f.write(f"  API base URL:             {settings.remote_stt_api_base_url}\n")
-                f.write(f"  Model:                    {settings.remote_stt_model}\n")
+                remote_url, remote_model = _remote_stt_endpoint()
+                f.write(f"  Provider:                 {settings.remote_stt_provider}"
+                        + ("" if gives_word_times(settings.remote_stt_provider)
+                           else " (text only; its lines placed by the words of the local transcription)") + "\n")
+                f.write(f"  API base URL:             {remote_url}\n")
+                f.write(f"  Model:                    {remote_model}\n")
                 f.write(f"  Timeout:                  {settings.remote_stt_timeout}s\n")
                 remote_retry_str = (
                     f"yes ({settings.remote_stt_retry_max}x, {settings.remote_stt_retry_wait}s wait)"
@@ -2561,15 +2615,16 @@ def _words_to_check_synced_lyrics(process_data) -> list:
     """The transcribed words that check the times of synced lyrics: those of
     the transcription when it ran, else of one made now (from the cache when
     there is one; the transcription itself stays skipped). None when the
-    check is off, with remote speech-to-text when the transcription did not
-    run (it is not run for the check then), or when the transcription fails:
+    check is off, with a remote speech-to-text provider that replaces the
+    transcription (the OpenAI-compatible one) when it did not run (it is not
+    run for the check then), or when the transcription fails:
     the lyrics keep their times."""
     if not settings.check_synced_lyrics:
         process_data.synced_lyrics_check = "no (--disable_synced_lyrics_check)"
         return None
     if process_data.transcription_words:
         return process_data.transcription_words
-    if settings.remote_stt:
+    if settings.remote_stt and gives_word_times(settings.remote_stt_provider):
         process_data.synced_lyrics_check = "no (not with --remote_stt)"
         return None
     print(f"{ULTRASINGER_HEAD} Transcribing the song to check the times of the synced lyrics")
@@ -2696,8 +2751,12 @@ def _align_plain_lyrics(process_data, language: str, allowed_notes, remote_trans
 
 def _align_remote_text(process_data, language: str, allowed_notes, remote_transcription) -> list:
     """The notes of the text of remote speech-to-text aligned in ``language``:
-    each segment it heard is a line, its words give the lines their times."""
+    each segment it heard is a line, its words give the lines their times; an
+    answer without words gets those of the local transcription, when it ran."""
     from modules.Speech_Recognition.reference_lyrics_aligner import create_midi_segments_from_plain_lyrics
+    heard_words, words_from = remote_transcription.words, "remote transcription"
+    if not heard_words and process_data.transcription_words:
+        heard_words, words_from = process_data.transcription_words, "transcription"
     segments, _ = create_midi_segments_from_plain_lyrics(
         plain_lyrics=remote_transcription.lines(),
         audio_path=process_data.process_data_paths.whisper_audio_path,
@@ -2707,8 +2766,8 @@ def _align_remote_text(process_data, language: str, allowed_notes, remote_transc
         allowed_notes=allowed_notes,
         melisma_split=settings.pitch_change_split,
         align_model_name=settings.whisper_align_model,
-        transcription_words=remote_transcription.words,
-        words_from="remote transcription",
+        transcription_words=heard_words,
+        words_from=words_from,
         passages_from_words=False,
     )
     return segments
@@ -2728,14 +2787,50 @@ def _transcribed_data_of(midi_segments) -> list:
     ]
 
 
+def _remote_stt_endpoint() -> tuple[str, str]:
+    """The API base URL and the model remote speech-to-text asks (those of the
+    chosen provider)."""
+    if settings.remote_stt_provider == PROVIDER_GEMINI:
+        return GEMINI_API_BASE_URL, settings.remote_stt_gemini_model
+    return settings.remote_stt_api_base_url, settings.remote_stt_model
+
+
+def _notes_of_remote_text(process_data, lang_source: str, allowed_notes) -> tuple[list, str, str]:
+    """Remote speech-to-text of a provider without word times, asked after the
+    local transcription ran: the notes of its text (none when it failed or
+    could not be aligned), placed by the transcription's words; whether it
+    "answered" or "failed"; and where the song's language came from."""
+    remote_transcription, lang_source = _transcribe_remote(process_data, lang_source)
+    if remote_transcription is None:
+        print(f"{ULTRASINGER_HEAD} Remote STT unavailable — keeping the local transcription")
+        return [], "failed", lang_source
+    try:
+        segments = _align_remote_text(process_data, process_data.media_info.language or "en", allowed_notes,
+                                      remote_transcription)
+    except Exception as e:
+        print(f"{ULTRASINGER_HEAD} Remote STT alignment failed: {e} — keeping the local transcription")
+        return [], "answered", lang_source
+    if segments:
+        print(f"{ULTRASINGER_HEAD} {cyan_highlighted('Remote STT text aligned locally, its lines placed by the words of the local transcription')}")
+    else:
+        print(f"{ULTRASINGER_HEAD} Remote STT alignment produced no segments — keeping the local transcription")
+    return segments, "answered", lang_source
+
+
 def _transcribe_remote(process_data, lang_source: str) -> tuple["RemoteTranscription | None", str]:
     """The song as remote speech-to-text heard it (None when that failed), and
     where the song's language came from: it is detected first when only the
     video platform metadata, or nothing, set it."""
     try:
-        remote_api_key = settings.remote_stt_api_key or os.environ.get(
-            "ULTRASINGER_REMOTE_STT_API_KEY", ""
-        )
+        # Each provider has its own key: one is never sent to the other's host
+        if settings.remote_stt_provider == PROVIDER_GEMINI:
+            remote_api_key = settings.remote_stt_gemini_api_key or os.environ.get(
+                "ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", ""
+            )
+        else:
+            remote_api_key = settings.remote_stt_api_key or os.environ.get(
+                "ULTRASINGER_REMOTE_STT_API_KEY", ""
+            )
 
         # Local CTC alignment needs a language code; remote STT
         # responses aren't guaranteed to include a reliable one,
@@ -2752,16 +2847,18 @@ def _transcribe_remote(process_data, lang_source: str) -> tuple["RemoteTranscrip
             lang_source = "whisper_fast"
 
         from modules.Speech_Recognition.remote_stt import transcribe_remote
+        api_base_url, model = _remote_stt_endpoint()
         return transcribe_remote(
             audio_path=process_data.process_data_paths.whisper_audio_path,
-            api_base_url=settings.remote_stt_api_base_url,
+            api_base_url=api_base_url,
             api_key=remote_api_key,
-            model=settings.remote_stt_model,
+            model=model,
             language=process_data.media_info.language,
             timeout=settings.remote_stt_timeout,
             retry_on_rate_limit=settings.remote_stt_retry_on_rate_limit,
             retry_wait=settings.remote_stt_retry_wait,
             retry_max=settings.remote_stt_retry_max,
+            provider=settings.remote_stt_provider,
         ), lang_source
     except Exception as e:
         print(f"{ULTRASINGER_HEAD} Remote STT failed: {e}")
@@ -3670,6 +3767,22 @@ def init_settings(argv: list[str]) -> Settings:
             settings.llm_retry_max = _option_number(opt, arg, int)
         elif opt in ("--remote_stt"):
             settings.remote_stt = True
+        elif opt == "--remote_stt_provider":
+            if arg.strip().lower() not in REMOTE_STT_PROVIDERS:
+                print(f"{ULTRASINGER_HEAD} {red_highlighted('Error:')} Unknown remote STT provider '{arg}'. "
+                      f"Use: {blue_highlighted(', '.join(REMOTE_STT_PROVIDERS))}")
+                sys.exit(1)
+            settings.remote_stt_provider = arg.strip().lower()
+        elif opt == "--remote_stt_gemini_model":
+            model_id = gemini_model_id(arg)
+            if model_id is None:
+                print(f"{ULTRASINGER_HEAD} {red_highlighted('Error:')} '{arg}' is no model id for "
+                      f"--remote_stt_gemini_model (letters, digits, '.', '_' and '-', e.g. "
+                      f"{blue_highlighted('gemini-flash-latest')})")
+                sys.exit(1)
+            settings.remote_stt_gemini_model = model_id
+        elif opt == "--remote_stt_gemini_api_key":
+            settings.remote_stt_gemini_api_key = arg
         elif opt in ("--remote_stt_api_base_url"):
             settings.remote_stt_api_base_url = arg
         elif opt in ("--remote_stt_api_key"):
@@ -3861,6 +3974,9 @@ def arg_options():
         "llm_retry_wait=",
         "llm_retry_max=",
         "remote_stt",
+        "remote_stt_provider=",
+        "remote_stt_gemini_model=",
+        "remote_stt_gemini_api_key=",
         "remote_stt_api_base_url=",
         "remote_stt_api_key=",
         "remote_stt_model=",

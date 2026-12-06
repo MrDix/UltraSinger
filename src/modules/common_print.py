@@ -69,7 +69,8 @@ def print_help() -> None:
                             and the hyphenation. Without it the language is detected: by the
                             transcription when it runs (this replaces any earlier guess), else quickly
                             via Whisper tiny (~2-3s). Only when found synced lyrics let the
-                            transcription be skipped (without --remote_stt), the language metadata of
+                            transcription be skipped (without --remote_stt, or with --remote_stt_provider
+                            gemini, which keeps the local transcription), the language metadata of
                             a video URL is used instead.
                             WARNING: setting this for non-matching songs will degrade
                             alignment quality (e.g. --language en for German songs).
@@ -230,7 +231,8 @@ def print_help() -> None:
                             song is transcribed too (also when synced lyrics were found), and its words
                             check the lines: a line sung far from its time moves there, and a sung part
                             the lyrics lack (incomplete lyrics) gets the transcribed words. Not with
-                            --remote_stt; turning it off saves the time of the transcription.
+                            --remote_stt (it runs with --remote_stt_provider gemini, which keeps the
+                            local transcription); turning it off saves the time of the transcription.
 
     [freestyle detection]
     --disable_freestyle_detection   Chart every note with a pitch. Enabled by default: notes that are sung
@@ -327,6 +329,19 @@ def print_help() -> None:
                                   Whisper. Falls open to local Whisper on any failure.
                                   Privacy note: the song's audio is uploaded to a third-party
                                   service — only enable this if you accept that.
+    --remote_stt_provider        openai-compatible|gemini >> ((default) is openai-compatible)
+                                  openai-compatible: the "/audio/transcriptions" endpoint at
+                                  --remote_stt_api_base_url, as above.
+                                  gemini: a hosted multimodal model (generativelanguage.googleapis.com)
+                                  transcribes the sung lyrics, one sung line per line. It gives no
+                                  times, so the local transcription runs as without --remote_stt
+                                  (its words place the lines, also those of plain lyrics); the
+                                  remote text only replaces its text when no found lyrics could be
+                                  aligned (no audio is sent when they could). Has its own API key.
+                                  Privacy note: the song's audio (vocals) is uploaded to the provider.
+    --remote_stt_gemini_model    Model id for --remote_stt_provider gemini >> ((default) is gemini-flash-latest)
+    --remote_stt_gemini_api_key  API key for --remote_stt_provider gemini, its own key (or set the
+                                  ULTRASINGER_REMOTE_STT_GEMINI_API_KEY env var)
     --remote_stt_api_base_url    OpenAI-compatible API base URL >> ((default) is
                                   https://api.groq.com/openai/v1)
     --remote_stt_api_key         API key for the remote STT service (or set the
@@ -334,7 +349,8 @@ def print_help() -> None:
     --remote_stt_model           Remote STT model name >> ((default) is whisper-large-v3)
     --remote_stt_timeout         Seconds to wait for the remote STT response before falling back to
                                   local Whisper >> ((default) is 120)
-    --remote_stt_no_retry        Disable automatic retry on rate limit (HTTP 429). Retry is enabled by default.
+    --remote_stt_no_retry        Disable automatic retry on rate limit (HTTP 429; with --remote_stt_provider
+                                  gemini also on 503 "overloaded"). Retry is enabled by default.
     --remote_stt_retry_wait      Seconds to wait between retries >> ((default) is 60)
     --remote_stt_retry_max       Maximum retries >> ((default) is 3)
 

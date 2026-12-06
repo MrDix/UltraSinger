@@ -422,6 +422,145 @@ class TestRemoteSpeechToText(unittest.TestCase):
         mocks["remote"].assert_not_called()
 
 
+_LOCAL_WORDS = [("one ", 1.0, 1.24), ("two ", 1.5, 1.74)]
+_MULTIMODAL = RemoteTranscription("hello world\nagain", segments=["hello world", "again"])
+
+
+def _local_transcription(plain_lyrics=None):
+    """A fake TranscribeAudio that also keeps its words (as the real one does), and
+    whose lyrics lookup found ``plain_lyrics``."""
+    def transcribe(process_data):
+        process_data.transcribed_data = [_syllable(*word) for word in _LOCAL_WORDS]
+        process_data.transcription_words = [(w.strip(), a, b) for w, a, b in _LOCAL_WORDS]
+        if plain_lyrics:
+            process_data.plain_lyrics = plain_lyrics
+        if us.settings.language is None:
+            process_data.media_info.language = "en"
+        return None, None
+    return transcribe
+
+
+class TestRemoteSpeechToTextWithoutWordTimes(unittest.TestCase):
+    """--remote_stt_provider gemini: the hosted model gives text only. The local transcription
+    runs as without remote speech-to-text and places the lines; the remote text only replaces
+    its text when no found lyrics could be aligned."""
+
+    def _gemini_run(self, heard, early_lyrics=None, transcribe=None, plain_align=_aligned, **settings_values):
+        mocks = {}
+        notes, out, files = _run(
+            _process_data(), _pitch_track([(1.0, 1.4, "C4"), (1.5, 2.0, "D4")], length=2.5),
+            transcribe or _local_transcription(), early_lyrics=early_lyrics, plain_align=plain_align,
+            remote=lambda **kwargs: heard, mocks=mocks, remote_stt=True, remote_stt_provider="gemini",
+            remote_stt_gemini_model="gemini-flash-latest", write_settings_info=True, bpm_override=60.0,
+            **settings_values,
+        )
+        return notes, out, files["ultrasinger_parameter.info"], mocks
+
+    def test_remote_text_placed_by_the_local_words(self):
+        notes, out, info, mocks = self._gemini_run(_MULTIMODAL)
+        mocks["TranscribeAudio"].assert_called_once()
+        mocks["remote"].assert_called_once()
+        remote = mocks["remote"].call_args.kwargs
+        self.assertEqual((remote["provider"], remote["api_base_url"], remote["model"]),
+                         ("gemini", us.GEMINI_API_BASE_URL, "gemini-flash-latest"))
+        call = mocks["plain_align"].call_args.kwargs
+        self.assertEqual((call["plain_lyrics"], call["words_from"]), ("hello world\nagain", "transcription"))
+        self.assertEqual(call["transcription_words"], [("one", 1.0, 1.24), ("two", 1.5, 1.74)])
+        self.assertEqual(notes, _ALIGNED_NOTES)
+        self.assertIn("Pipeline:                 Remote STT (text) + local alignment", info)
+        self.assertIn("Transcription:            full (its words placed the lines of the remote text)", info)
+        self.assertIn("Provider:                 gemini (text only; its lines placed by the words of the local "
+                      "transcription)", info)
+        self.assertIn("API base URL:             https://generativelanguage.googleapis.com/v1beta", info)
+        self.assertIn("Model:                    gemini-flash-latest", info)
+        self.assertIn("Used this run:            yes (its text made the notes)", info)
+
+    def test_each_provider_gets_its_own_key(self):
+        with patch.dict(os.environ, {"ULTRASINGER_REMOTE_STT_API_KEY": "env-openai-key",
+                                     "ULTRASINGER_REMOTE_STT_GEMINI_API_KEY": "env-gemini-key"}):
+            _, _, _, mocks = self._gemini_run(_MULTIMODAL, remote_stt_api_key="openai-key",
+                                              remote_stt_gemini_api_key=None)
+            self.assertEqual(mocks["remote"].call_args.kwargs["api_key"], "env-gemini-key")
+            _, _, _, mocks = self._gemini_run(_MULTIMODAL, remote_stt_gemini_api_key="gemini-key")
+            self.assertEqual(mocks["remote"].call_args.kwargs["api_key"], "gemini-key")
+        with patch.dict(os.environ, {"ULTRASINGER_REMOTE_STT_API_KEY": "env-openai-key"}, clear=False):
+            os.environ.pop("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", None)
+            # the key of the other provider is never sent to this one's host
+            _, _, _, mocks = self._gemini_run(_MULTIMODAL, remote_stt_api_key="openai-key",
+                                              remote_stt_gemini_api_key=None)
+            self.assertEqual(mocks["remote"].call_args.kwargs["api_key"], "")
+
+    def test_failure_keeps_the_local_transcription(self):
+        notes, out, info, mocks = self._gemini_run(None)
+        mocks["remote"].assert_called_once()
+        mocks["TranscribeAudio"].assert_called_once()
+        self.assertEqual([n[0] for n in notes], ["one ", "two "])
+        self.assertIn("Remote STT unavailable — keeping the local transcription", out)
+        self.assertIn("Pipeline:                 Standard transcription", info)
+        self.assertIn("Used this run:            asked, no usable answer (see the console)", info)
+
+    def test_plain_lyrics_are_placed_by_the_local_words_and_no_audio_is_sent(self):
+        notes, _, info, mocks = self._gemini_run(_MULTIMODAL, transcribe=_local_transcription("hello world"))
+        mocks["remote"].assert_not_called()
+        mocks["plain_align"].assert_called_once()
+        call = mocks["plain_align"].call_args.kwargs
+        self.assertEqual((call["plain_lyrics"], call["words_from"]), ("hello world", "transcription"))
+        self.assertEqual(call["transcription_words"], [("one", 1.0, 1.24), ("two", 1.5, 1.74)])
+        self.assertEqual(notes, _ALIGNED_NOTES)
+        self.assertIn("Plain lyrics placed:      line by line (2 of 2 lines anchored by the transcription's words)",
+                      info)
+        self.assertIn("Used this run:            no", info)
+
+    def test_plain_lyrics_that_fail_to_align_get_the_remote_text(self):
+        calls = []
+
+        def plain_align(**kwargs):
+            calls.append(kwargs)
+            return ([], PlainLyricsPlacement()) if len(calls) == 1 else _aligned(**kwargs)
+
+        notes, _, info, mocks = self._gemini_run(_MULTIMODAL, transcribe=_local_transcription("hello world"),
+                                                 plain_align=plain_align)
+        mocks["remote"].assert_called_once()
+        self.assertEqual([c["plain_lyrics"] for c in calls], ["hello world", "hello world\nagain"])
+        self.assertEqual(notes, _ALIGNED_NOTES)
+        self.assertIn("Pipeline:                 Remote STT (text) + local alignment", info)
+
+    def test_synced_lyrics_send_no_audio_and_are_checked(self):
+        lyrics = SimpleNamespace(duration=None, synced_lyrics="[00:01.00] hello world", plain_lyrics="hello world")
+        _, out, info, mocks = self._gemini_run(
+            _MULTIMODAL, early_lyrics=lyrics,
+            align=lambda **kwargs: [us.MidiSegment(n.note, n.start, n.end, n.word) for n in _ALIGNED])
+        mocks["remote"].assert_not_called()
+        mocks["TranscribeAudio"].assert_not_called()
+        # (the check is off in these runs; with this provider it is not turned away)
+        self.assertNotIn("not with --remote_stt", info)
+        self.assertNotIn("Remote speech-to-text is on", out)
+
+    def test_synced_lyrics_that_fail_to_align(self):
+        # the transcription runs as the fallback, then the model is asked, its lines placed by the local words
+        lyrics = SimpleNamespace(duration=None, synced_lyrics="[00:01.00] hello world", plain_lyrics=None)
+        notes, _, info, mocks = self._gemini_run(_MULTIMODAL, early_lyrics=lyrics, align=lambda **kwargs: [])
+        mocks["TranscribeAudio"].assert_called_once()
+        mocks["remote"].assert_called_once()
+        call = mocks["plain_align"].call_args.kwargs
+        self.assertEqual((call["plain_lyrics"], call["words_from"]), ("hello world\nagain", "transcription"))
+        self.assertEqual(notes, _ALIGNED_NOTES)
+        self.assertIn("Used this run:            yes (its text made the notes)", info)
+
+    def test_synced_lyrics_check_is_not_turned_away(self):
+        process_data = _process_data()
+        with patch.object(us.settings, "check_synced_lyrics", True), \
+                patch.object(us.settings, "remote_stt", True), \
+                patch.object(us.settings, "remote_stt_provider", "gemini"):
+            process_data.transcription_words = [("hello", 1.0, 1.4)]
+            self.assertEqual(us._words_to_check_synced_lyrics(process_data), [("hello", 1.0, 1.4)])
+            process_data.transcription_words = None
+            with patch.object(us, "transcribe_audio", side_effect=RuntimeError("no GPU")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertIsNone(us._words_to_check_synced_lyrics(process_data))
+            self.assertEqual(process_data.synced_lyrics_check, "no (the transcription failed)")
+
+
 class TestPlainLyricsAfterFailedSyncedAlignment(unittest.TestCase):
     """Synced lyrics found before the transcription fail to align: their plain lyrics are tried next."""
 

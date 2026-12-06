@@ -79,7 +79,7 @@ _NOT_IMPORTED = frozenset({
     "segmentation_model_repo", "repository_plugins", "pitch_context_model", "chart_confidence_model",
     "whisper_model", "whisper_align_model",
     "audio_separator_model", "demucs_model", "remote_stt_api_base_url",
-    "remote_stt_model",
+    "remote_stt_model", "remote_stt_provider", "remote_stt_gemini_model",
 })
 
 # What an imported file may set for the other per-song text settings: the values

@@ -334,3 +334,98 @@ despite having remote STT configured.
 
 This excludes time spent resolving the Open Questions in §6, which may
 change scope (e.g. chunking support would add roughly 6-10 h on its own).
+
+## 8. A Hosted Multimodal Model as the Provider (`--remote_stt_provider gemini`)
+
+### 8.1 Why
+
+A measurement on 100 benchmark songs (vocal stems, word error rate against
+the lyrics of hand-made charts) found that a hosted multimodal model
+(`gemini-flash-latest` through the Generative Language API) transcribes sung
+lyrics clearly better than the local transcriber: 21.3 % against 26.9 %
+(local Qwen3-ASR) pooled, 12.6 % against 31.3 % for German songs.
+
+### 8.2 Provider choice
+
+`remote_stt_provider` (`--remote_stt_provider`, GUI: "Provider") is
+`openai-compatible` (default; everything above, unchanged for existing
+configs) or `gemini`. The provider is chosen explicitly rather than guessed
+from the base URL host: the request, the response and the behaviour in the
+pipeline differ, and a self-hosted or proxied endpoint would defeat a host
+check. With `gemini`, the request goes to the fixed host
+(`GEMINI_API_BASE_URL`) with the model `remote_stt_gemini_model`
+(default `gemini-flash-latest`); `remote_stt_api_base_url` and
+`remote_stt_model` keep the values of the other provider, so switching back
+needs no re-entry. The provider has its own key (`--remote_stt_gemini_api_key`,
+`ULTRASINGER_REMOTE_STT_GEMINI_API_KEY`, the keyring entry
+`remote_stt_gemini_api_key`): with one shared key, a key stored for one
+provider would be sent to the other's host after the dropdown was switched.
+The GUI's key field shows and edits the key of the chosen provider; the key
+of the OpenAI-compatible provider stays where it was. A queue file never holds
+a key, and cannot switch the provider or its model (they decide where the key
+and the audio go). An invalid model id stops the conversion at the start.
+
+### 8.3 Request
+
+`POST {base}/models/{model}:generateContent`, header `x-goog-api-key`, body
+with the audio as `inline_data` (the mono 16 kHz FLAC copy of §4.4, base64)
+and a prompt asking for the sung lyrics verbatim, in the sung language, one
+sung line per line, repeated parts every time, no timestamps, comments or
+title, section labels or descriptions of sounds; `generationConfig.temperature = 0`.
+No language hint is sent (the measurement sent none). The answer's text
+parts (thought parts left out) are joined as they come (a part can end within
+a word) and split into lines; each non-empty line is one segment of the
+`RemoteTranscription` (`words` stay empty), except lines that are only a
+marker, which are not sung: groups in square or curly brackets (`[Verse 1]`),
+and groups in parentheses that hold a section label, a description or an
+instrument (`(Chorus x2)`, `(instrumental)`, `(Guitar solo)`), or nothing
+that could be sung (`(...)`); other groups in parentheses are sung
+backing vocals (`(ooh ooh)`) and stay.
+
+### 8.4 Size limit
+
+A request takes about 20 MB with the audio inline, base64 included. The FLAC
+copy is about 1 MB per minute; above 14 MB (about a quarter of an hour) it is
+cut into pieces of at most six minutes, each cut at the quietest 0.1 s of
+the 20 s before that length, and each piece is a request of its own (16 kHz
+16-bit mono is at most 1.92 MB per minute even uncompressed, so a piece
+always fits). The lines of the pieces are joined in order; when one piece
+fails, the whole transcription fails (its lines would be missing). The
+provider's file upload API was not used: it needs a second, resumable
+upload protocol and a clean-up of the uploaded file, for recordings that
+are rare among songs.
+
+### 8.5 Failures
+
+An HTTP error prints one line with the status, the provider's status name
+and message (429: quota or rate limit exhausted, 402: prepaid credit used
+up, 401/403: key rejected), and the local transcription is kept. HTTP 429
+and 503 (overloaded) are tried again with the retry settings
+(`remote_stt_retry_*`), waiting `RetryInfo.retryDelay` of the error body,
+else `Retry-After`, else the retry wait. There is no further try when the
+error body names a per-day quota or a quota of zero (`QuotaFailure`), or a
+`retryDelay` (else `Retry-After`) above `MAX_RETRY_WAIT_S`: waiting could not
+help then. An answer without a
+candidate (blocked prompt), with a `finishReason` other than `STOP`
+(`RECITATION`: the provider's filter for reproduced lyrics; `SAFETY`;
+`MAX_TOKENS`: cut off) or without any line is a failed transcription.
+
+### 8.6 No word times: the local transcription keeps running
+
+The OpenAI-compatible path skips the local transcription, and the remote
+word times place the lines of plain lyrics (§2, "line anchors"). The hosted
+model gives no times at all. Without them, plain lyrics would be placed as
+one block over the whole song: on the benchmark 6.5 % of their words start
+more than 1 s off that way, against 4.8 % with the words of a local
+transcription; the remote text itself goes from 3.7 % to 5.5 % without line
+anchors. So with this provider the pipeline runs as without remote
+speech-to-text — the local transcription runs, checks synced lyrics and
+places the lines of plain lyrics with its words, and no audio is sent when
+found lyrics make the notes — and only when no found lyrics could be aligned
+is the model asked: its lines are aligned like plain lyrics, placed by the
+words of the local transcription (`_align_remote_text` takes them when the
+remote answer has none), and replace the local transcription's text. When the
+model fails, the local transcription makes the notes as it would without
+remote speech-to-text. The cost is the time of the local transcription,
+which this provider does not save; it is chosen for the better text, not for
+machines without a GPU.
