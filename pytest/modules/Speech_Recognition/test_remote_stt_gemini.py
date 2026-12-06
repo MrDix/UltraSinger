@@ -200,6 +200,27 @@ class TestAnswer(_GeminiTestCase):
         self.assertIn("section labels", GEMINI_PROMPT)
 
     @patch(_POST)
+    def test_sung_backing_vocals_in_parentheses_stay(self, post):
+        post.return_value = _response(body=_answer(
+            "(ooh ooh)\n(Ooh, ooh)\n(Yeah) (yeah)\n(na na na na)\n(guitar solo plays) la la\n"
+            "(Chorus)\n(Instrumental)\n[Verse 1]\n(Chorus x2)\n(Verse 2: repeat)\n(2x)\n(×2)\n"
+            "(PRE-CHORUS)\n(Intro) (Music)\n{Bridge 2}\n[Chorus] (ooh)"))
+        self.assertEqual(self._transcribe().segments,
+                         ["(ooh ooh)", "(Ooh, ooh)", "(Yeah) (yeah)", "(na na na na)", "(guitar solo plays) la la",
+                          "[Chorus] (ooh)"])
+
+    @patch(_POST)
+    def test_no_key_names_the_option_of_the_chosen_provider(self, post):
+        self.assertIsNone(self._transcribe(api_key=None))
+        self.assertIn("--remote_stt_gemini_api_key", self.output)
+        self.assertIn("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", self.output)
+        self.assertIsNone(self._transcribe(api_key="", provider=PROVIDER_OPENAI_COMPATIBLE))
+        self.assertIn("--remote_stt_api_key", self.output)
+        self.assertIn("ULTRASINGER_REMOTE_STT_API_KEY", self.output)
+        self.assertNotIn("GEMINI", self.output)
+        post.assert_not_called()
+
+    @patch(_POST)
     def test_an_answer_of_markers_only_is_empty(self, post):
         post.return_value = _response(body=_answer("[Instrumental]\n(music)"))
         self.assertIsNone(self._transcribe())

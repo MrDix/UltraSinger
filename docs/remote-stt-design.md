@@ -376,7 +376,10 @@ No language hint is sent (the measurement sent none). The answer's text
 parts (thought parts left out) are joined as they come (a part can end within
 a word) and split into lines; each non-empty line is one segment of the
 `RemoteTranscription` (`words` stay empty), except lines that are only a
-marker in brackets (`[Verse 1]`, `(instrumental)`), which are not sung.
+marker, which are not sung: groups in square or curly brackets (`[Verse 1]`),
+and groups in parentheses that hold a section label or a description
+(`(Chorus x2)`, `(instrumental)`); other groups in parentheses are sung
+backing vocals (`(ooh ooh)`) and stay.
 
 ### 8.4 Size limit
 

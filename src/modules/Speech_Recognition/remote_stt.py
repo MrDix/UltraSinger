@@ -95,9 +95,15 @@ GEMINI_PROMPT = ("Transcribe the sung lyrics of this isolated vocal track verbat
                  "no song title. Write repeated parts every time they are sung. Do not write section labels "
                  "(such as verse or chorus) or descriptions of sounds or music. If nothing is sung, output nothing.")
 
-# A line that is only a marker, entirely in brackets: a section label
-# ("[Verse 1]", "(Chorus)") or a description ("(instrumental)")
-_MARKER_LINE = re.compile(r"(?:[\[({][^\[\](){}]*[\])}]\s*)+")
+# A line made only of bracketed groups ("[Verse 1]", "[Chorus] (x2)")
+_BRACKETED_LINE = re.compile(r"(?:(?:\[[^\[\]]*\]|\{[^{}]*\}|\([^()]*\))\s*)+")
+_BRACKET_GROUP = re.compile(r"\[[^\[\]]*\]|\{[^{}]*\}|\(([^()]*)\)")
+# What a group in parentheses holds when it is a marker, not sung backing
+# vocals ("(ooh ooh)" is sung): section labels and descriptions, optionally
+# numbered or combined ("(Chorus x2)", "(Verse 2: repeat)")
+_MARKER_TOKEN = (r"(?:(?:pre-?chorus|post-?chorus|verse|chorus|bridge|intro|outro|hook|refrain|instrumental|"
+                 r"music|solo|interlude|break|spoken|repeat)(?:\s*\d+)?|[x\u00d7]\s*\d+|\d+\s*[x\u00d7])")
+_MARKER_WORDS = re.compile(rf"\s*{_MARKER_TOKEN}(?:[\s,:;&/+.-]+{_MARKER_TOKEN})*[\s.]*", re.IGNORECASE)
 
 # HTTP statuses that are worth another try with the retry settings: rate
 # limited, and (for the hosted model) "overloaded, try again later"
@@ -294,7 +300,11 @@ def transcribe_remote(
     fails open immediately, unchanged.
     """
     if not api_key:
-        print(f"{ULTRASINGER_HEAD} {red_highlighted('Remote STT skipped: no API key configured')}")
+        option, variable = (("--remote_stt_gemini_api_key", "ULTRASINGER_REMOTE_STT_GEMINI_API_KEY")
+                            if provider == PROVIDER_GEMINI
+                            else ("--remote_stt_api_key", "ULTRASINGER_REMOTE_STT_API_KEY"))
+        print(f"{ULTRASINGER_HEAD} {red_highlighted(f'Remote STT skipped: no API key configured for {provider}')} "
+              f"(set {option} or the {variable} environment variable, or the key in the GUI)")
         return None
 
     if not os.path.isfile(audio_path):
@@ -473,11 +483,22 @@ def _gemini_error(response: requests.Response) -> str:
 def _lyric_lines(text: str) -> list[str]:
     """The sung lines of an answer: its non-empty lines, without the fences of
     a code block the model may have put around them and without lines that are
-    only a marker in brackets (a section label or a description: they are not
-    sung). Brackets within a sung line stay."""
+    only markers (a section label or a description: they are not sung, see
+    ``_is_marker_line``). Brackets within a sung line stay."""
     lines = [line.strip() for line in text.splitlines()]
     return [line for line in lines
-            if line and not line.startswith("```") and not _MARKER_LINE.fullmatch(line)]
+            if line and not line.startswith("```") and not _is_marker_line(line)]
+
+
+def _is_marker_line(line: str) -> bool:
+    """Whether the line is only markers: groups in square or curly brackets,
+    and groups in parentheses that hold a section label or a description
+    (``_MARKER_WORDS``); parentheses around anything else are sung backing
+    vocals."""
+    if not _BRACKETED_LINE.fullmatch(line):
+        return False
+    return all(group.group(1) is None or _MARKER_WORDS.fullmatch(group.group(1))
+               for group in _BRACKET_GROUP.finditer(line))
 
 
 def _seconds(duration) -> float | None:
