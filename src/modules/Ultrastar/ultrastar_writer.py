@@ -364,8 +364,9 @@ def _split_lines_at_pauses(
     as every piece keeps at least half of ``_SPLIT_MIN_PIECE_S`` (and the
     rule for short pieces) and no piece is longer than ``_MAX_LINE_CHARS``
     (the pieces of every line are taken after the maximum line length is
-    enforced on them; the breaks made only for that go into
-    ``length_breaks`` when it is given). No line is split before a ``~``
+    enforced on them, at places that make pieces as above when there are
+    any; the breaks made only for that go into ``length_breaks`` when it is
+    given). No line is split before a ``~``
     that holds a word on.
 
     On 100 songs with hand-made reference charts, the share of the reference
@@ -446,7 +447,9 @@ def _split_lines_at_pauses(
         # that the patterns of repeated lines below are those written
         cuts = split(a, b)
         local = {k - a for k in cuts}
-        _enforce_max_line_length(midi_segments[a:b + 1], local)
+        _enforce_max_line_length(
+            midi_segments[a:b + 1], local,
+            preferred=lambda first, k, last, a=a: piece_fits(first + a, k + a) and piece_fits(k + 1 + a, last + a))
         inner[(a, b)] = sorted(k + a for k in local)
         length_cuts[(a, b)] = set(inner[(a, b)]) - set(cuts)
 
@@ -477,6 +480,11 @@ def _split_lines_at_pauses(
     def pieces(line: tuple[int, int], cuts: list[int]) -> list[tuple[int, int]]:
         return list(zip([line[0]] + [k + 1 for k in cuts], cuts + [line[1]]))
 
+    def fits(line: tuple[int, int], cuts: list[int]) -> bool:
+        """Whether the pieces of ``line`` by ``cuts`` fit as a repeated line's."""
+        return all(piece_fits(s, e, _SPLIT_MIN_PIECE_S / 2) and visible_chars(s, e) <= _MAX_LINE_CHARS
+                   for s, e in pieces(line, cuts))
+
     def cut_words(words_per_piece: tuple[int, ...]) -> set[int]:
         """After how many words a pattern splits."""
         return set(itertools.accumulate(words_per_piece[:-1]))
@@ -494,15 +502,18 @@ def _split_lines_at_pauses(
             continue
         # the most common pattern; of equally common ones, the one with more
         # pieces. When it leaves a line too long, the most common one that
-        # keeps its splits and splits further so that none is (a line that
-        # does not fit it takes the most common one).
+        # keeps its splits and splits further so that none is, of those
+        # that fit every copy first (a line it does not fit takes the most
+        # common one).
         common = max(patterns, key=lambda q: (patterns[q], len(q)))
         choices = [common]
         if any(too_long(line, common) for line in group):
             shorter = [q for q in patterns if cut_words(q) > cut_words(common)
                        and not any(too_long(line, q) for line in group)]
             if shorter:
-                choices.insert(0, max(shorter, key=lambda q: (patterns[q], len(q))))
+                # first those that fit every copy (also by the timing)
+                choices.insert(0, max(shorter, key=lambda q: (
+                    all(fits(line, cuts_by(line, q)) for line in group), patterns[q], len(q))))
         # after how many words the lines of each pattern were cut for the length
         length_words: dict[tuple[int, ...], set[int]] = {}
         for line in group:
@@ -514,8 +525,7 @@ def _split_lines_at_pauses(
                 if pattern(line) == choice:
                     break
                 cuts = cuts_by(line, choice)
-                if all(piece_fits(s, e, _SPLIT_MIN_PIECE_S / 2) and visible_chars(s, e) <= _MAX_LINE_CHARS
-                       for s, e in pieces(line, cuts)):
+                if fits(line, cuts):
                     # cuts for the length: where the lines of the pattern were
                     # cut for it, and those beyond the common pattern (not
                     # where this line was split at a pause itself)
@@ -603,6 +613,7 @@ def _enforce_max_line_length(
     midi_segments: list[MidiSegment],
     breaks: set[int],
     max_chars: int = _MAX_LINE_CHARS,
+    preferred=None,
 ) -> None:
     """Split lines longer than ``max_chars`` at the best word boundary.
 
@@ -612,7 +623,10 @@ def _enforce_max_line_length(
     leave at least ``_MIN_SPLIT_CHARS`` visible characters on each side.
     Among the eligible positions, the one with the longest pause to the
     next note wins (that is where a screen change feels natural); when
-    no pause stands out, the split closest to the middle wins.
+    no pause stands out, the split closest to the middle wins. With
+    ``preferred(a, k, b)`` (the line of notes ``a`` to ``b`` split after
+    ``k``), only the positions it accepts count, when there are any, and
+    of those the ones that leave no piece too long, when there are any.
     """
     n = len(midi_segments)
     if n == 0:
@@ -658,6 +672,13 @@ def _enforce_max_line_length(
             candidates.append((k, left_chars - 1))
         if not candidates:
             continue
+        if preferred is not None:
+            # the places that make pieces ``preferred(a, k, b)`` accepts, when
+            # there are any; of those, the ones that leave no piece too long
+            accepted = [(k, c) for k, c in candidates if preferred(a, k, b)]
+            candidates = ([(k, c) for k, c in accepted
+                           if c <= max_chars and visible_chars(k + 1, b) <= max_chars]
+                          or accepted or candidates)
 
         max_gap = max(gap_after(k) for k, _ in candidates)
         mid = visible_chars(a, b) / 2
