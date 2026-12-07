@@ -67,6 +67,7 @@ def create_ultrastar_txt_from_automation(
         create_karaoke: bool,
         app_version: str,
         linebreak_timing: str = DEFAULT_LINEBREAK_TIMING,
+        split_lines: bool = False,
 ):
     """Create Ultrastar txt from automation"""
     print(f"{ULTRASINGER_HEAD} Using UltraStar {blue_highlighted(f'Format Version {format_version.value}')}")
@@ -117,6 +118,7 @@ def create_ultrastar_txt_from_automation(
         ultrastar_txt,
         media_info.bpm,
         linebreak_timing,
+        split_lines,
     )
     if create_karaoke and version.parse(format_version.value) < version.parse(FormatVersion.V1_1_0.value):
         title = basename + " [Karaoke]"
@@ -130,6 +132,7 @@ def create_ultrastar_txt_from_automation(
             ultrastar_txt,
             media_info.bpm,
             linebreak_timing,
+            split_lines,
         )
     if version.parse(format_version.value) < version.parse(FormatVersion.V1_2_0.value):
         ultrastar_txt.videoUrl = media_info.video_url

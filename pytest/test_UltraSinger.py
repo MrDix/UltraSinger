@@ -649,6 +649,11 @@ class TestHeardWordStartsInfoLine(unittest.TestCase):
         self.assertFalse(init_settings(["-i", "test.mp3", "--disable_heard_word_starts"]).heard_word_starts)
         self.assertTrue(init_settings(["-i", "test.mp3"]).heard_word_starts)
 
+    def test_line_splitting_cli_flag(self):
+        from src.UltraSinger import init_settings
+        self.assertFalse(init_settings(["-i", "test.mp3", "--disable_line_splitting"]).split_lines)
+        self.assertTrue(init_settings(["-i", "test.mp3"]).split_lines)
+
 
 class TestDownloadLimitInfoLines(unittest.TestCase):
     """The info file names the limits of a video download."""

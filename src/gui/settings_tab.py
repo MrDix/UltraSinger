@@ -1557,6 +1557,18 @@ class ConversionSettingsForm(QWidget):
                      reset_callback=lambda: self._set_linebreak_timing(
                          _DEFAULTS["linebreak_timing"]))
 
+        self._line_splitting = ToggleSwitch(
+            checked=not self._config.get("disable_line_splitting", False)
+        )
+        card.add_toggle_row("Line Splitting", self._line_splitting,
+                           "Lines of found lyrics are lines of a lyrics sheet, longer than "
+                           "the lines of hand-made charts. Lines are split where the singer "
+                           "pauses (0.25 s or more), lines longer than 3 s at their best "
+                           "pause, and repeated lines (a chorus) are split alike. Turn off "
+                           "to keep the lines as the lyrics or the pauses found give them.",
+                           reset_callback=lambda: self._line_splitting.setChecked(
+                               not _DEFAULTS["disable_line_splitting"]))
+
         self._create_plot = ToggleSwitch(
             checked=self._config.get("create_plot", False)
         )
@@ -2097,6 +2109,7 @@ class ConversionSettingsForm(QWidget):
             "calculate_score": self._calculate_score.isChecked(),
             "format_version": self._format_version.currentText(),
             "linebreak_timing": self._linebreak_timing.currentData(),
+            "disable_line_splitting": not self._line_splitting.isChecked(),
             "transcriber": self._transcriber.currentData(),
             "create_plot": self._create_plot.isChecked(),
             "create_midi": self._create_midi.isChecked(),

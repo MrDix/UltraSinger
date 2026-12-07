@@ -240,6 +240,8 @@ def run() -> tuple[str, Score, Score]:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Pitch-change split enabled')}")
     if settings.linebreak_timing != ultrastar_writer.DEFAULT_LINEBREAK_TIMING:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Line break timing: {settings.linebreak_timing}')}")
+    if not settings.split_lines:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Line splitting disabled')}")
     if settings.disable_reference_lyrics:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Reference-lyrics-first pipeline disabled')}")
     if settings.pitch_notes:
@@ -1689,6 +1691,7 @@ def _write_settings_info_file(
             f.write(f"  Output folder:            {settings.output_folder_path}\n")
             f.write(f"  Format version:           {settings.format_version.value}\n")
             f.write(f"  Line break timing:        {settings.linebreak_timing}\n")
+            f.write(f"  Line splitting:           {settings.split_lines}\n")
             f.write(f"  PO token used:            {bool(settings.yt_po_token)}\n")
             f.write(f"  Download rate limit:      {_limit_text(settings.download_rate_limit, ' KiB/s')}\n")
             f.write(f"  Max video resolution:     {_limit_text(settings.max_video_resolution, 'p')}\n")
@@ -3033,6 +3036,7 @@ def CreateUltraStarTxt(process_data: ProcessData):
             settings.create_karaoke,
             settings.APP_VERSION,
             linebreak_timing=settings.linebreak_timing,
+            split_lines=settings.split_lines,
         )
     else:
         # The cover in the song folder: the original's, or one found online when it was missing
@@ -3598,6 +3602,8 @@ def init_settings(argv: list[str]) -> Settings:
                 )
                 sys.exit(1)
             settings.linebreak_timing = arg
+        elif opt == "--disable_line_splitting":
+            settings.split_lines = False
         elif opt in ("--format_version"):
             if arg == FormatVersion.V0_3_0.value:
                 settings.format_version = FormatVersion.V0_3_0
@@ -3917,6 +3923,7 @@ def arg_options():
         "force_whisper_cpu",
         "format_version=",
         "linebreak_timing=",
+        "disable_line_splitting",
         "keep_cache",
         "cache_folder=",
         "musescore_path=",

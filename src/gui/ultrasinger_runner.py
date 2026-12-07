@@ -496,6 +496,8 @@ class UltraSingerRunner(QObject):
             args.extend(["--format_version", config["format_version"]])
         if config.get("linebreak_timing"):
             args.extend(["--linebreak_timing", config["linebreak_timing"]])
+        if config.get("disable_line_splitting"):
+            args.append("--disable_line_splitting")
 
         # Vocal separation backend — only forward backend-relevant model arg
         separator = config.get("separator_backend", "audio_separator")

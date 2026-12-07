@@ -126,6 +126,7 @@ _DEFAULTS = {
     # Output options
     "format_version": "1.2.0",
     "linebreak_timing": "yass",
+    "disable_line_splitting": False,
     "create_plot": False,
     "create_midi": True,
     "create_audio_chunks": False,
