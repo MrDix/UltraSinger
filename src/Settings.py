@@ -61,6 +61,7 @@ class Settings:
     chart_confidence_model = None  # Path to a trained chart confidence model (.npz, see tools/train_chart_confidence.py); None = chart_confidence.npz of the model repository, if one is set
     lyrics_lookup = True  # Look up reference lyrics from LRCLIB and correct Whisper transcription
     lyrics_file = None  # Text file with the lyrics of the song (plain lines or LRC), used instead of a lookup; None = the file next to the input file under its name (.lrc, .txt), if there is one
+    title_note = None  # Text added after the title (one space between) in the song folder name, its file names and the chart's #TITLE only, e.g. "[confidence on]"; every lookup, the audio tags and the other outputs keep the title without it
     lyrics_sources_dir = None  # Folder of the user's own lyrics sources (Python files with find_lyrics); None = lyrics_sources in the settings folder
     disable_reference_lyrics = False  # Disable reference-lyrics-first pipeline (forced alignment with LRCLIB synced lyrics)
     keep_audio_in_video = False  # Keep full audio (vocals+instrumental) embedded in the output video

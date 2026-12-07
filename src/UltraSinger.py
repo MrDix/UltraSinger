@@ -1689,6 +1689,8 @@ def _write_settings_info_file(
             f.write("[Input / Output]\n")
             f.write(f"  Input:                    {settings.input_file_path}\n")
             f.write(f"  Output folder:            {settings.output_folder_path}\n")
+            if settings.title_note:
+                f.write(f"  Title note:               {settings.title_note}\n")
             f.write(f"  Format version:           {settings.format_version.value}\n")
             f.write(f"  Line break timing:        {settings.linebreak_timing}\n")
             f.write(f"  Line splitting:           {settings.split_lines}\n")
@@ -2461,7 +2463,8 @@ def InitProcessData():
             audio_file_path,
             ultrastar_class,
             audio_extension,
-        ) = parse_ultrastar_txt(settings.input_file_path, settings.output_folder_path)
+        ) = parse_ultrastar_txt(settings.input_file_path, settings.output_folder_path,
+                                title_note=settings.title_note)
         process_data = from_ultrastar_txt(ultrastar_class)
         process_data.basename = basename
         process_data.process_data_paths.audio_output_file_path = audio_file_path
@@ -2492,6 +2495,7 @@ def InitProcessData():
             po_token=settings.yt_po_token,
             limits=DownloadLimits(settings.download_rate_limit, settings.max_video_resolution,
                                   settings.max_video_fps),
+            title_note=settings.title_note,
         )
     else:
         # Audio/Video File
@@ -3037,6 +3041,7 @@ def CreateUltraStarTxt(process_data: ProcessData):
             settings.APP_VERSION,
             linebreak_timing=settings.linebreak_timing,
             split_lines=settings.split_lines,
+            title_note=settings.title_note,
         )
     else:
         # The cover in the song folder: the original's, or one found online when it was missing
@@ -3046,6 +3051,9 @@ def CreateUltraStarTxt(process_data: ProcessData):
             process_data.midi_segments,
             cover=chart.cover if chart else None,
             cover_url=chart.coverUrl if chart else None,
+            # (the chart's own title, with the title note)
+            title=(os_helper.noted_title(chart.title, settings.title_note)
+                   if chart and os_helper.clean_title_note(settings.title_note) else None),
         )
 
     # Calc Points
@@ -3255,8 +3263,9 @@ def infos_from_audio_video_input_file(
         # marked as such
         song_info.title = with_live_mark(strip_unmatched_suffixes(song_info.title, video_title), video_title,
                                          description)
-    # Metadata titles may contain characters that are invalid in paths (e.g. "?" or "/")
-    basename_without_ext = os_helper.sanitize_filename(f"{song_info.artist} - {song_info.title}")
+    # Metadata titles may contain characters that are invalid in paths (e.g. "?" or "/");
+    # the title note only goes into the names (song_info keeps the title for lookups)
+    basename_without_ext = os_helper.song_basename(song_info.artist, song_info.title, settings.title_note)
 
     song_folder_output_path = os.path.join(settings.output_folder_path, basename_without_ext)
     song_folder_output_path = get_unused_song_output_dir(song_folder_output_path)
@@ -3721,6 +3730,8 @@ def init_settings(argv: list[str]) -> Settings:
             settings.lyrics_lookup = False
         elif opt == "--lyrics_file":
             settings.lyrics_file = arg or None
+        elif opt == "--title_note":
+            settings.title_note = os_helper.clean_title_note(arg) or None
         elif opt == "--lyrics_sources_dir":
             settings.lyrics_sources_dir = arg or None
         elif opt in ("--disable_reference_lyrics"):
@@ -3955,6 +3966,7 @@ def arg_options():
         "chart_confidence_model=",
         "disable_lyrics_lookup",
         "lyrics_file=",
+        "title_note=",
         "lyrics_sources_dir=",
         "disable_reference_lyrics",
         "no_metadata_tags",

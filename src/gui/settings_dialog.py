@@ -15,7 +15,7 @@ from .models import LLMProvider
 from .settings_tab import ConversionSettingsForm
 
 # The settings that only a song has (see QueueManager._run_next)
-PER_SONG_ONLY = ("lyrics_text",)
+PER_SONG_ONLY = ("lyrics_text", "title_note")
 
 
 class PerSongSettingsDialog(QDialog):

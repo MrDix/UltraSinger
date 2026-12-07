@@ -87,6 +87,8 @@ _DEFAULTS = {
     "disable_lyrics_lookup": False,
     # The user's own lyrics of one song (per-song setting; no song gets a global value)
     "lyrics_text": "",
+    # Text added after the title of one song in its folder name and #TITLE (per-song setting)
+    "title_note": "",
     "disable_reference_lyrics": False,
     "disable_synced_lyrics_check": False,
     # Freestyle detection

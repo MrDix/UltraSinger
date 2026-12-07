@@ -64,6 +64,7 @@ This will help me a lot to keep this project alive and improve it.
     - [Line Break Timing](#line-break-timing)
     - [Line Splitting](#line-splitting)
     - [Cache Folder](#cache-folder)
+    - [Title Note](#title-note)
     - [Your Own Lyrics](#your-own-lyrics)
     - [Lyrics Sources of Your Own](#lyrics-sources-of-your-own)
     - [Freestyle Detection](#freestyle-detection)
@@ -509,6 +510,11 @@ _Not all options working now!_
     --remote_stt_retry_max       Maximum retries >> ((default) is 3)
 
     [output]
+    --title_note            Text added after the song title, e.g. "[confidence on]" or "(live, 1999 tour)":
+                            only in the song folder name, its file names and the chart's #TITLE, so that
+                            conversions of one song with other settings can be told apart. Every lookup
+                            (song database, cover, lyrics, second lyrics database, LLM correction) and the
+                            audio tags keep the title without it. Line breaks are removed. Off by default
     --format_version        0.3.0|1.0.0|1.1.0|1.2.0 >> ((default) is 1.2.0)
     --linebreak_timing      yass|usdx|after_last_note: when the view changes to the next line >> ((default) is yass)
                             yass: in a pause of 2 s or more the sung line stays 1-2 s after its last note,
@@ -880,6 +886,18 @@ It is also asked when the lyrics of LRCLIB have few of the words a transcription
 **Word starts the transcription heard:** The alignment puts every word of the lyrics somewhere along one path of their letters, and on a held note the letters fit about as well anywhere, so a word often starts late there. The transcription that checks the lyrics hears each word by itself, and the notes of a [segmentation model](#model-based-note-segmentation---segmentation_model) tell where a sound begins. Where the alignment starts a word at a time at which no note of the model begins, and the transcription heard the same word start 0.1 to 3 seconds from there at a time at which one does, the word starts there, and the lyrics placement puts it onto that note. A word with a note at both starts stays where the alignment put it: there the alignment is right about as often as the transcription. On 100 songs with hand-made reference charts about one word in ninety starts elsewhere with it, and the share of words that start within 100 ms of the reference rises by 0.4 points (it rises in 40 songs and falls a little in 5); songs with many vocal runs gain the most (+0.5, none of them loses). It needs a segmentation model, found lyrics and the words of the transcription (there are none when the transcription is skipped: with `--remote_stt` (not with `--remote_stt_provider gemini`), or with `--disable_synced_lyrics_check` for synced lyrics that were found before it). Turn it off with `--disable_heard_word_starts` (GUI: Settings → "Heard Word Starts").
 
 The GUI's quality badge shows LRCLIB lyrics availability (✅ Synced lyrics / ⚠️ Plain lyrics only / 📝 No lyrics) so you can see at a glance whether the reference-lyrics-first pipeline will be used. It searches as a conversion of the video does: with the artist and title that the conversion takes from the video and looks up in the song database, and with the length of the video.
+
+### Title Note
+
+To convert the same song several times with different settings and tell the charts apart in the game's song selection, or to note details of a live performance, add a **title note**: a short text that is put after the title, with one space between.
+
+```commandline
+-i "Artist - Title.mp3" --title_note "[confidence on]"
+```
+
+makes the folder `Artist - Title [confidence on]` with the files `Artist - Title [confidence on].txt`, `.mp3`, ` [CO].jpg` and so on, and the chart's header `#TITLE:Title [confidence on]` (also for a link and for the re-pitch of an UltraStar txt). Nothing else changes: the song database and cover lookup, the lyrics lookups and your lyrics sources, the second lyrics database and the LLM correction all get the title without the note (remote speech-to-text gets no title), and so do the metadata tags written into the audio files and the sheet music. Line breaks in the note are removed. The settings info file has a line `Title note:`.
+
+- **In the GUI:** the settings of a song in the queue (the gear on its row) have the field **Title Note** at the top. It belongs to that song only (a note in the global settings is never used), and a saved queue file keeps it.
 
 ### Your Own Lyrics
 

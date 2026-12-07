@@ -274,6 +274,8 @@ class QueueManager(QObject):
         merged = {**self._global_config, **next_item.settings_overrides}
         # Own lyrics are those of one song: a value in the global settings never applies
         merged["lyrics_text"] = next_item.settings_overrides.get("lyrics_text") or ""
+        # So is the note after its title
+        merged["title_note"] = next_item.settings_overrides.get("title_note") or ""
 
         next_item.resolved_config = dict(merged)
 

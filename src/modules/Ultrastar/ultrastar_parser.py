@@ -196,8 +196,11 @@ def parse(input_file: str) -> UltrastarTxtValue:
     return ultrastar_class
 
 
-def parse_ultrastar_txt(input_file_path: str, output_folder_path: str) -> tuple[str, str, str, UltrastarTxtValue, str]:
-    """Parse Ultrastar txt"""
+def parse_ultrastar_txt(input_file_path: str, output_folder_path: str,
+                        title_note: str | None = None) -> tuple[str, str, str, UltrastarTxtValue, str]:
+    """Parse Ultrastar txt. The song folder and its files are named after the
+    chart's artist and title, with ``title_note`` after the title (see
+    ``os_helper.noted_title``); the returned chart keeps its own title."""
     ultrastar_class = parse(input_file_path)
 
     if ultrastar_class.mp3:
@@ -214,8 +217,8 @@ def parse_ultrastar_txt(input_file_path: str, output_folder_path: str) -> tuple[
     audio_ext = audio_ext_with_dot.lstrip('.')
 
     # Chart titles may contain characters that are invalid in paths (e.g. "?" or "/")
-    basename_without_ext = os_helper.sanitize_filename(
-        f"{ultrastar_class.artist.strip()} - {ultrastar_class.title.strip()}"
+    basename_without_ext = os_helper.song_basename(
+        ultrastar_class.artist.strip(), ultrastar_class.title.strip(), title_note
     )
     song_output = os.path.join(output_folder_path, basename_without_ext)
 
@@ -230,7 +233,7 @@ def parse_ultrastar_txt(input_file_path: str, output_folder_path: str) -> tuple[
     audio_output_path = _copy_audio_file(audio_file_path, ultrastar_mp3_name, song_output)
 
     # Copy referenced asset files (cover, background, video) to output folder
-    _copy_txt_assets(ultrastar_class, dirname, song_output)
+    _copy_txt_assets(ultrastar_class, dirname, song_output, basename_without_ext)
 
     return (
         basename_without_ext,
@@ -265,11 +268,13 @@ def _copy_txt_assets(
         ultrastar_class: UltrastarTxtValue,
         source_dir: str,
         output_dir: str,
+        basename: str | None = None,
 ) -> None:
     """Copy cover, background, and video files from source to output directory.
 
     If a cover file is not found locally, attempts to fetch one from
-    MusicBrainz using the artist/title metadata.
+    MusicBrainz using the artist/title metadata; it is named after ``basename``
+    (the song folder's name; by default the chart's artist and title).
     """
     assets = [
         ("Cover", ultrastar_class.cover),
@@ -295,14 +300,16 @@ def _copy_txt_assets(
         os.path.join(output_dir, ultrastar_class.cover)
     )
     if not cover_exists and ultrastar_class.artist and ultrastar_class.title:
-        _fetch_musicbrainz_cover(ultrastar_class, output_dir)
+        _fetch_musicbrainz_cover(ultrastar_class, output_dir, basename)
 
 
 def _fetch_musicbrainz_cover(
         ultrastar_class: UltrastarTxtValue,
         output_dir: str,
+        basename: str | None = None,
 ) -> None:
-    """Try to download a cover image from MusicBrainz."""
+    """Try to download a cover image from MusicBrainz (looked up by the chart's
+    own artist and title), saved as ``<basename> [CO].jpg``."""
     try:
         from modules.musicbrainz_client import search_musicbrainz
         from modules.Image.image_helper import save_image
@@ -313,9 +320,9 @@ def _fetch_musicbrainz_cover(
             ultrastar_class.artist.strip(),
         )
         if song_info.cover_image_data:
-            # A name that is valid as a file name, like the song folder's
-            basename = os_helper.sanitize_filename(
-                f"{ultrastar_class.artist.strip()} - {ultrastar_class.title.strip()}"
+            # A name that is valid as a file name: the song folder's
+            basename = basename or os_helper.song_basename(
+                ultrastar_class.artist.strip(), ultrastar_class.title.strip()
             )
             save_image(song_info.cover_image_data, basename, output_dir)
             cover_filename = basename + " [CO].jpg"

@@ -183,6 +183,9 @@ class ConversionSettingsForm(QWidget):
         self._main_layout.setContentsMargins(0, 0, 0, 0)
         self._main_layout.setSpacing(4)
 
+        self._title_note: QLineEdit | None = None
+        if self._per_song:
+            self._build_song_section()
         self._build_transcription_section()
         self._build_pipeline_section()
         self._build_language_section()
@@ -190,6 +193,29 @@ class ConversionSettingsForm(QWidget):
         self._build_output_section()
         self._build_device_section()
         self._build_paths_section()
+
+    # ─── This song (only in the settings of one song) ─────────────────────
+
+    # The longest title note (queue_file allows no longer one in an imported file)
+    TITLE_NOTE_MAX = 120
+
+    def _build_song_section(self):
+        card = SettingsCard("This Song")
+        tooltip = (
+            "Text added after the title of this song, with one space between: in the name of "
+            "its song folder, the names of the files in it and the chart's #TITLE. So the same "
+            "song converted several times with other settings can be told apart in the game's "
+            "song selection, e.g. \"[confidence on]\", or details of a live performance noted. "
+            "Nothing else changes: the song database and cover lookup, the lyrics lookups and "
+            "sources, the LLM correction and the audio file tags use the title without it. "
+            "Line breaks are removed. Empty: the title stays as it is."
+        )
+        self._title_note = QLineEdit(" ".join(str(self._config.get("title_note") or "").split()))
+        self._title_note.setMaxLength(self.TITLE_NOTE_MAX)
+        self._title_note.setPlaceholderText("Optional, e.g. [confidence on] or (live, 1999 tour)")
+        card.add_row("Title Note", self._title_note, tooltip,
+                     reset_callback=lambda: self._title_note.setText(_DEFAULTS["title_note"]))
+        self._main_layout.addWidget(card)
 
     # ─── Transcription ────────────────────────────────────────────────────
 
@@ -2067,6 +2093,9 @@ class ConversionSettingsForm(QWidget):
             # (the lyrics of one song: only its own settings have the field)
             "lyrics_text": (self._lyrics_text.toPlainText().strip() if self._lyrics_text is not None
                             else self._config.get("lyrics_text") or ""),
+            # (the note after the title of one song: only its own settings have the field)
+            "title_note": (" ".join(self._title_note.text().split()) if self._title_note is not None
+                           else self._config.get("title_note") or ""),
             "whisper_model": self._whisper_model.currentText(),
             "whisper_batch_size": self._whisper_batch_size.value(),
             "whisper_compute_type": "" if self._whisper_compute.currentText() == "auto"

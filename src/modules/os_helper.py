@@ -99,6 +99,27 @@ def sanitize_filename(fname: str) -> str:
     return cap_name_length(fname.rstrip(" ."))
 
 
+def clean_title_note(note: str | None) -> str:
+    """The title note (``--title_note``) as it is added: on one line, without
+    surrounding or repeated spaces; ``""`` for none."""
+    return " ".join((note or "").split())
+
+
+def noted_title(title: str, note: str | None) -> str:
+    """``title`` with the title note after it (one space between), or ``title``
+    itself without a note. Only the song folder, its file names and the chart's
+    #TITLE get the note: lookups by the title use the title without it."""
+    note = clean_title_note(note)
+    return f"{title} {note}" if note else title
+
+
+def song_basename(artist: str, title: str, note: str | None = None) -> str:
+    """The name of a song folder and of the files in it, "Artist - Title" (with
+    the title note, see ``noted_title``), valid as a file name (see
+    ``sanitize_filename``)."""
+    return sanitize_filename(f"{artist} - {noted_title(title, note)}")
+
+
 def cap_name_length(name: str, max_chars: int = MAX_NAME_CHARS) -> str:
     """``name``, or when it is longer than ``max_chars`` characters (see
     utf16_len) its beginning (ended at a word) and a short hash of the whole

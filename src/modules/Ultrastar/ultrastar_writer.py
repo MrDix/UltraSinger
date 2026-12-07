@@ -755,7 +755,7 @@ def calculate_silent_beat_length(
 
 def create_repitched_txt_from_ultrastar_data(
         input_file: str, note_numbers: list[int], output_repitched_ultrastar: str,
-        cover: str | None = None, cover_url: str | None = None,
+        cover: str | None = None, cover_url: str | None = None, title: str | None = None,
 ) -> None:
     """Creates a repitched ultrastar txt file from the original one.
 
@@ -768,7 +768,8 @@ def create_repitched_txt_from_ultrastar_data(
 
     ``cover``, the cover in the new song folder (one found online when the
     original's was missing), replaces the original's #COVER or is added at the
-    end of the header; ``cover_url`` replaces the original's #COVERURL.
+    end of the header; ``cover_url`` replaces the original's #COVERURL, and
+    ``title`` (the title with a title note) the original's #TITLE.
     """
     print(f"{ULTRASINGER_HEAD} Creating repitched ultrastar txt -> {output_repitched_ultrastar}")
 
@@ -819,6 +820,8 @@ def create_repitched_txt_from_ultrastar_data(
                 line = f"#{UltrastarTxtTag.COVER.value}:{cover}\n"
             elif tag == UltrastarTxtTag.COVERURL.value and cover_url is not None:
                 line = f"#{UltrastarTxtTag.COVERURL.value}:{cover_url}\n"
+            elif tag == UltrastarTxtTag.TITLE.value and title is not None:
+                line = f"#{UltrastarTxtTag.TITLE.value}:{title}\n"
             file.write(line)
         if add_cover:  # a chart of header lines only
             if txt and not txt[-1].endswith("\n"):

@@ -102,6 +102,8 @@ _IMPORT_VALUES = {
     "llm_provider_id": re.compile(r"([0-9a-f]{8})?"),
     # The user's own lyrics of the song: any text, as long as a song's lyrics get
     "lyrics_text": re.compile(r"[\s\S]{0,100000}"),
+    # The note after the title of the song: one line, as long as the field takes
+    "title_note": re.compile(r"[^\r\n]{0,120}"),
 }
 
 # Notes on the left-out settings of one entry, and on one file; more are only

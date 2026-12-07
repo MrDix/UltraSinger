@@ -355,6 +355,11 @@ def print_help() -> None:
     --remote_stt_retry_max       Maximum retries >> ((default) is 3)
 
     [output]
+    --title_note            Text added after the song title, e.g. "[confidence on]" or "(live, 1999 tour)":
+                            only in the song folder name, its file names and the chart's #TITLE, so that
+                            conversions of one song with other settings can be told apart. Every lookup
+                            (song database, cover, lyrics, second lyrics database, LLM correction) and the
+                            audio tags keep the title without it. Line breaks are removed. Off by default
     --format_version        0.3.0|1.0.0|1.1.0|1.2.0 >> ((default) is 1.2.0)
     --linebreak_timing      yass|usdx|after_last_note: when the view changes to the next line >> ((default) is yass)
                             yass: in a pause of 2 s or more the sung line stays 1-2 s after its last note,

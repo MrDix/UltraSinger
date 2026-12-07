@@ -16,7 +16,7 @@ from yt_dlp.networking.exceptions import network_exceptions
 from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.utils import ContentTooShortError
 
-from modules.os_helper import sanitize_filename, get_unused_song_output_dir
+from modules.os_helper import get_unused_song_output_dir, song_basename
 from modules import os_helper
 from modules.ProcessData import MediaInfo
 from modules.Audio.bpm import get_bpm_from_file
@@ -649,8 +649,11 @@ def _remove_failed_song_folder(folder: str, basename: str):
 def download_from_video_platform(input_url: str, output_folder_path: str, cookiefile: str = None, *,
                                   keep_audio_in_video: bool = False,
                                   po_token: str = None,
-                                  limits: DownloadLimits = DownloadLimits()) -> tuple[str, str, str, MediaInfo]:
-    """Download from the video platform"""
+                                  limits: DownloadLimits = DownloadLimits(),
+                                  title_note: str | None = None) -> tuple[str, str, str, MediaInfo]:
+    """Download from the video platform. The song folder and its files are named
+    after the song found, with ``title_note`` after the title (see
+    ``os_helper.noted_title``); the returned MediaInfo has the title without it."""
     info = get_video_info(input_url, cookiefile, po_token)
     (artist, title, video_title, yt_language) = video_title_from_info(info)
     description = info.get("description") or ""
@@ -659,7 +662,7 @@ def download_from_video_platform(input_url: str, output_folder_path: str, cookie
     song_info = find_song(artist, title, video_title, duration=info.get("duration") or None,
                           description=description)
 
-    basename_without_ext = sanitize_filename(f"{song_info.artist} - {song_info.title}")
+    basename_without_ext = song_basename(song_info.artist, song_info.title, title_note)
     song_output = os.path.join(output_folder_path, basename_without_ext)
     song_output = get_unused_song_output_dir(song_output)
     os_helper.create_folder(song_output)
