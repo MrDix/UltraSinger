@@ -86,6 +86,8 @@ def _run(process_data, pitched_data, transcribe, *, early_lyrics=None, fast_lang
         vocal_center_correction=False, octave_shift=None, freestyle_detection=False, refine_from_vocal=False,
         ptakf_refit=False, calculate_score=False, golden_notes=False, create_plot=False, create_midi=False,
         write_settings_info=False, remote_stt=False, llm_correct_lyrics=False, keep_numbers=False,
+        # (the tests of the hosted model name it: remote_stt alone is the OpenAI-compatible endpoint here)
+        remote_stt_provider="openai-compatible",
         cache_folder=None, keep_cache=False, use_separated_vocal=True, create_karaoke=True,
         check_synced_lyrics=False,
     )
