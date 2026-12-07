@@ -321,7 +321,8 @@ def print_help() -> None:
 
     [remote speech-to-text]
     --remote_stt                 Enable remote (cloud) speech-to-text (disabled by default): a service
-                                  writes down the sung lyrics when no found lyrics make the notes
+                                  writes down the sung lyrics; never asked when synced lyrics make
+                                  the notes (when it is asked, see --remote_stt_provider)
                                   (requires an API key of the provider, see --remote_stt_provider).
                                   The notes are always timed locally via wav2vec2 forced alignment.
                                   Falls open to the local transcription on any failure.

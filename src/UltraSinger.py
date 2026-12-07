@@ -1547,16 +1547,28 @@ def _write_metadata_tags(process_data: ProcessData) -> None:
         )
         if os.path.exists(cover_candidate):
             cover_path = cover_candidate
+    # The cover of an UltraStar txt input keeps the name its chart refers to
+    chart = getattr(process_data, "parsed_file", None)
+    if cover_path is None and chart is not None and getattr(chart, "cover", None):
+        chart_cover = os.path.join(settings.output_folder_path, chart.cover)
+        if os.path.isfile(chart_cover):
+            cover_path = chart_cover
 
     # Collect all output audio files
     audio_ext = media.audio_extension or "ogg"
     output_files = []
 
-    # Main audio
+    # Main audio: the file in the song folder (for an UltraStar txt input it keeps
+    # the name its chart refers to, not the song folder's name)
     main_audio = os.path.join(
         settings.output_folder_path,
         process_data.basename + "." + audio_ext,
     )
+    copied_audio = process_data.process_data_paths.audio_output_file_path
+    if copied_audio and os.path.isfile(copied_audio) and os.path.normcase(
+            os.path.dirname(os.path.abspath(copied_audio))) == os.path.normcase(
+            os.path.abspath(settings.output_folder_path)):
+        main_audio = copied_audio
     if os.path.exists(main_audio):
         output_files.append(main_audio)
 

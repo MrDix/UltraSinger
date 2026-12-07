@@ -307,6 +307,7 @@ class TrainingDialog(QDialog):
         self._project_root = _find_project_root()
         self._input_rows: list[QWidget] = []
         self._fields: dict[str, QLineEdit] = {}  # config key -> path field
+        self._refreshing = False  # the fields are set from the settings (no edit of the user)
         # Widgets of the other kind are not built: these stay None
         self._library: QLineEdit | None = None
         self._model_out: QLineEdit | None = None
@@ -478,7 +479,7 @@ class TrainingDialog(QDialog):
         card.add_row(label, container, tooltip)
         self._input_rows.append(container)
         self._fields[key] = edit
-        edit.textEdited.connect(lambda _text, k=key: self._on_field_edited(k))
+        # (any change of the user, typed or picked with Browse)
         edit.textChanged.connect(lambda _text, k=key: self._remember_field(k))
         return edit
 
@@ -491,11 +492,11 @@ class TrainingDialog(QDialog):
         return self._fields["training_exclude"]
 
     def _remember_field(self, key: str):
-        """Keep what a field holds in the settings: the other window shows it from there."""
+        """Keep what a field holds in the settings, then tell the other window (which
+        shows it from there) about a change the user made."""
         self._config[key] = self._fields[key].text().strip()
-
-    def _on_field_edited(self, key: str):
-        self.value_edited.emit(key)
+        if not self._refreshing:
+            self.value_edited.emit(key)
 
     def _on_epochs_edited(self, value: int):
         self._config["training_epochs"] = int(value)
@@ -510,7 +511,11 @@ class TrainingDialog(QDialog):
                 continue
             value = str(self._config.get(k, "") or "")
             if edit.text().strip() != value:
-                edit.setText(value)
+                self._refreshing = True
+                try:
+                    edit.setText(value)
+                finally:
+                    self._refreshing = False
 
     def showEvent(self, event):  # noqa: N802 - Qt override
         self.refresh_from_config()

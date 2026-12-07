@@ -127,7 +127,9 @@ def create_ultrastar_txt_from_automation(
     )
     if create_karaoke and version.parse(format_version.value) < version.parse(FormatVersion.V1_1_0.value):
         title = basename + " [Karaoke]"
-        ultrastar_txt.title = title
+        # (with a title note: the whole note, which the file name may have cut)
+        ultrastar_txt.title = (f"{media_info.artist} - {ultrastar_txt.title} [Karaoke]"
+                               if os_helper.clean_title_note(title_note) else title)
         ultrastar_txt.mp3 = title + "." + media_info.audio_extension
         karaoke_output_path = os.path.join(song_folder_output_path, title)
         karaoke_txt_output_path = karaoke_output_path + ".txt"

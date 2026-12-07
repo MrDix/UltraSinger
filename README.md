@@ -490,7 +490,8 @@ _Not all options working now!_
 
     [remote speech-to-text]
     --remote_stt                 Enable remote (cloud) speech-to-text (disabled by default): a service
-                                  writes down the sung lyrics when no found lyrics make the notes.
+                                  writes down the sung lyrics; never asked when synced lyrics make
+                                  the notes.
                                   The notes are always timed locally.
     --remote_stt_provider        gemini|openai-compatible >> ((default) is gemini)
                                   gemini: a hosted multimodal model transcribes the sung lyrics
@@ -1063,7 +1064,7 @@ UltraSinger.py -i song.mp3 --llm_correct --llm_api_base_url https://api.groq.com
 
 #### Remote Speech-to-Text (`--remote_stt`)
 
-A service on the internet writes down the sung lyrics when no found lyrics make the notes. It is **off by default**. There are two kinds of provider:
+A service on the internet writes down the sung lyrics. It is **off by default**. When synced lyrics (found or your own) make the notes, it is never asked and no audio is sent. Otherwise the separated vocal track (the whole song when the vocals are not separated) is sent: by the hosted multimodal model only when no found lyrics could be aligned at all, by the OpenAI-compatible endpoint whenever no synced lyrics make the notes, also when plain lyrics then do (its words place their lines). There are two kinds of provider:
 
 * **The hosted multimodal model** (`--remote_stt_provider gemini`, **the default**): best results in our tests, see [below](#hosted-multimodal-model). To use it, switch remote speech-to-text on and give its API key (an API key for the provider's Generative Language API): `--remote_stt --remote_stt_gemini_api_key <key>`, or the environment variable `ULTRASINGER_REMOTE_STT_GEMINI_API_KEY`.
 * **An OpenAI-compatible endpoint** (`--remote_stt_provider openai-compatible`), described first below: it replaces the local transcription, for computers without a capable GPU.

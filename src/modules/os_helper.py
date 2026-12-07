@@ -111,8 +111,9 @@ MAX_NOTE_NAME_CHARS = MAX_NAME_CHARS // 2
 
 def clean_title_note(note: str | None) -> str:
     """The title note (``--title_note``) as it is added: on one line, without
-    surrounding or repeated spaces; ``""`` for none."""
-    return " ".join((note or "").split())
+    control characters (e.g. NUL) and surrounding or repeated spaces; ``""`` for none."""
+    text = "".join(char if char.isprintable() else " " for char in (note or ""))
+    return " ".join(text.split())
 
 
 def noted_title(title: str, note: str | None) -> str:

@@ -30,7 +30,9 @@ from PySide6.QtWidgets import (
 import importlib.metadata
 from pathlib import Path
 
-from .config import _DEFAULTS, limit_setting, octave_consistency_choice, remote_stt_provider_choice
+from .config import (
+    _DEFAULTS, clean_title_note, limit_setting, octave_consistency_choice, remote_stt_provider_choice,
+)
 from .models import LLMProvider
 from .own_lyrics import lyrics_sources_folder, read_lyrics_text
 from .widgets import SettingsCard, ToggleSwitch
@@ -121,10 +123,13 @@ _REMOTE_STT_PROVIDER_CHOICES = (
 REMOTE_STT_HELP = (
     "<h3>Remote speech-to-text</h3>"
     "<p>Remote speech-to-text lets a service on the internet write down the sung lyrics. "
-    "UltraSinger only uses it when the lyrics are not found elsewhere: when synced or plain "
-    "lyrics of a lyrics database (or your own lyrics) make the notes, it is not asked and no "
-    "audio is sent. The notes are always timed on this computer.</p>"
-    "<p>When it is asked, the song's vocal audio is sent to the provider. A provider charges "
+    "When synced lyrics (found or your own) make the notes, it is never asked and no audio "
+    "is sent. When they cannot, the two kinds of provider differ (below): the hosted model "
+    "is only asked when no found lyrics could be aligned at all, the OpenAI-compatible "
+    "endpoint also when plain lyrics then make the notes. The notes are always timed on "
+    "this computer.</p>"
+    "<p>When it is asked, the separated vocal track of the song is sent to the provider (the "
+    "whole song when the vocals are not separated). A provider charges "
     "per use (depending on your plan there) and needs an API key, which is stored in the "
     "system keyring, never in the settings file.</p>"
     "<h3>The two kinds of provider</h3>"
@@ -135,7 +140,9 @@ REMOTE_STT_HELP = (
     "its text then replaces the text of the local transcription.</li>"
     "<li><b>OpenAI-compatible endpoint</b>: a speech-to-text service with the OpenAI-style "
     "interface (API Base URL and Model below). It replaces the local transcription and gives "
-    "rough word times that place its lines. Useful on a computer without a capable GPU.</li>"
+    "rough word times that place its lines, also those of plain lyrics: so it is asked "
+    "whenever no synced lyrics make the notes. Useful on a computer without a capable "
+    "GPU.</li>"
     "</ul>"
     "<h3>What we measured</h3>"
     "<p>The hosted multimodal model gave the best results in our tests. Word error rate "
@@ -253,7 +260,7 @@ class ConversionSettingsForm(QWidget):
             "title stays as it is. For an UltraStar txt the chart's title is kept as it is: "
             "when converting an earlier output again, clear or change the note."
         )
-        self._title_note = QLineEdit(" ".join(str(self._config.get("title_note") or "").split()))
+        self._title_note = QLineEdit(clean_title_note(self._config.get("title_note")))
         self._title_note.setMaxLength(self.TITLE_NOTE_MAX)
         self._title_note.setPlaceholderText("Optional, e.g. [confidence on] or (live, 1999 tour)")
         card.add_row("Title Note", self._title_note, tooltip,
@@ -1365,12 +1372,15 @@ class ConversionSettingsForm(QWidget):
         )
         card.add_toggle_row("Enable Remote Speech-to-Text", self._remote_stt,
                            "Let a speech-to-text service on the internet write down the sung "
-                           "lyrics when no found lyrics make the notes. Off by default. The "
+                           "lyrics. Off by default. The "
                            "default provider is the hosted multimodal model: with it chosen under "
                            "Provider, switching this on and entering its API Key is enough (if "
                            "another provider is shown there, choose it). The notes are always "
-                           "timed locally. Your audio leaves this machine when the service is "
-                           "asked (not when found lyrics make the notes). The ? at the top "
+                           "timed locally. Your audio (the vocal track) leaves this machine when "
+                           "the service is asked: never when synced lyrics make the notes; the "
+                           "hosted model only when no found lyrics could be aligned, the "
+                           "OpenAI-compatible endpoint whenever no synced lyrics make the notes "
+                           "(also when plain lyrics then do). The ? at the top "
                            "right explains the providers.",
                            reset_callback=lambda: self._remote_stt.setChecked(
                                _DEFAULTS["remote_stt"]))
@@ -2154,7 +2164,7 @@ class ConversionSettingsForm(QWidget):
             "lyrics_text": (self._lyrics_text.toPlainText().strip() if self._lyrics_text is not None
                             else self._config.get("lyrics_text") or ""),
             # (the note after the title of one song: only its own settings have the field)
-            "title_note": (" ".join(self._title_note.text().split()) if self._title_note is not None
+            "title_note": (clean_title_note(self._title_note.text()) if self._title_note is not None
                            else self._config.get("title_note") or ""),
             "whisper_model": self._whisper_model.currentText(),
             "whisper_batch_size": self._whisper_batch_size.value(),

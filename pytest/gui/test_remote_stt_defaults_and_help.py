@@ -51,7 +51,10 @@ class TestDefaults:
         assert (config["remote_stt"], config["remote_stt_provider"], config["remote_stt_gemini_api_key"]) == (
             True, "gemini", "the-key")
 
-    def test_the_command_line_without_a_provider_uses_the_hosted_model(self):
+    def test_the_command_line_without_a_provider_uses_the_hosted_model(self, monkeypatch):
+        # (a key of the OpenAI-compatible endpoint in the environment would keep that endpoint)
+        monkeypatch.delenv("ULTRASINGER_REMOTE_STT_API_KEY", raising=False)
+        monkeypatch.delenv("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", raising=False)
         settings = us.init_settings(["-i", "test.mp3", "--remote_stt"])
         assert settings.remote_stt_provider == "gemini"
         us.init_settings(["-i", "test.mp3"])  # reset the shared settings
@@ -217,7 +220,7 @@ class TestHelpButton:
 
     def test_the_explanation(self):
         text = REMOTE_STT_HELP
-        for part in ("vocal audio", "API key", "system keyring", "per use",
+        for part in ("separated vocal track", "API key", "system keyring", "per use",
                      "Hosted multimodal model", "OpenAI-compatible endpoint",
                      "21.3 %", "26.9 %", "12.6 %", "31.3 %", "100 songs", "Lyrics Lookup switched off",
                      "5.3 points", "6.0 points", "2 points", "notes stayed the same",
@@ -228,3 +231,32 @@ class TestHelpButton:
     def test_a_card_without_a_title_has_no_title_row(self):
         with pytest.raises(ValueError):
             SettingsCard().add_header_widget(HelpButton("x", "y"))
+
+
+class TestWhenAudioIsSent:
+    """The texts say what the pipeline does: never with synced lyrics; the hosted model
+    only without any aligned lyrics, the endpoint also when plain lyrics make the notes."""
+
+    def test_the_help(self):
+        assert "When synced lyrics (found or your own) make the notes, it is never asked" in REMOTE_STT_HELP
+        assert "the OpenAI-compatible endpoint also when plain lyrics then make the notes" in REMOTE_STT_HELP
+        assert "only asked when no found lyrics could be aligned" in REMOTE_STT_HELP
+        assert "not asked and no audio is sent" not in REMOTE_STT_HELP
+
+    def test_the_tooltip(self):
+        tip = ConversionSettingsForm(dict(_DEFAULTS))._remote_stt.toolTip()
+        assert "never when synced lyrics make the notes" in tip
+        assert "also when plain lyrics then do" in tip
+        assert "not when found lyrics make the notes" not in tip
+
+    def test_the_help_text_and_readme(self):
+        from pathlib import Path
+        from modules.common_print import print_help
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            print_help()
+        readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+        for text in (out.getvalue(), readme):
+            assert "when no found lyrics make the notes" not in text
+            assert "never asked when synced lyrics make" in text
+        assert "by the OpenAI-compatible endpoint whenever no synced lyrics make the notes" in readme

@@ -118,3 +118,20 @@ class TestTheQueue:
         assert queue_file._checked_setting("title_note", NOTE, imported=True) == (NOTE, None)
         assert queue_file._checked_setting("title_note", "two\nlines", imported=True)[0] is None
         assert queue_file._checked_setting("title_note", "x" * 121, imported=True)[0] is None
+
+
+class TestControlCharacters:
+    NUL = chr(0)
+
+    def test_the_field_and_the_runner_never_pass_a_control_character(self):
+        form = ConversionSettingsForm({}, per_song=True)
+        form._title_note.setText(f"[a{self.NUL}b]{chr(7)}")
+        assert form.collect_config()["title_note"] == "[a b]"
+        args = UltraSingerRunner().build_args({"title_note": f"x{self.NUL}y"}, "test.mp3")
+        assert args[args.index("--title_note") + 1] == "x y"
+        assert "--title_note" not in UltraSingerRunner().build_args({"title_note": self.NUL}, "test.mp3")
+
+    def test_an_imported_file_may_not_set_one(self):
+        for value in (f"a{self.NUL}b", f"a{chr(27)}b", f"a{chr(0x85)}b"):
+            assert queue_file._checked_setting("title_note", value, imported=True)[0] is None
+        assert queue_file._checked_setting("title_note", "(live, 1999)", imported=True) == ("(live, 1999)", None)

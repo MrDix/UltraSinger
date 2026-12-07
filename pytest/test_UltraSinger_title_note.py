@@ -300,3 +300,72 @@ class TestUltraStarTxtTitleAsItIs:
             str(tmp_path), str(source), "Artist - Song (Live) (Live)",
             [MidiSegment("C4", 0.0, 1.0, "la")], title=os_helper.noted_title("Song (Live)", "(Live)"))
         assert "#TITLE:Song (Live) (Live)\n" in open(out, encoding="utf-8").read()
+
+
+class TestControlCharactersOnTheCommandLine:
+    def test_removed(self):
+        assert os_helper.clean_title_note(f"[a{chr(0)}b]{chr(31)}") == "[a b]"
+        assert us.init_settings(["-i", "test.mp3", "--title_note", chr(0)]).title_note is None
+
+
+class TestMetadataTagsOfATxtInput:
+    def test_the_main_audio_of_the_chart_is_tagged(self, monkeypatch, tmp_path):
+        """Its name is the one the chart refers to, not the song folder's."""
+        audio = tmp_path / "song.mp3"
+        audio.write_bytes(b"ID3")
+        (tmp_path / "chart cover.jpg").write_bytes(b"jpg")
+        monkeypatch.setattr(us.settings, "output_folder_path", str(tmp_path))
+        process_data = ProcessData()
+        process_data.basename = "Artist - Title [confidence on]"
+        process_data.media_info = MediaInfo(title="Title", artist="Artist", audio_extension="mp3")
+        process_data.process_data_paths.audio_output_file_path = str(audio)
+        chart = UltrastarTxtValue()
+        chart.cover = "chart cover.jpg"
+        process_data.parsed_file = chart
+        tagged = []
+        monkeypatch.setattr("modules.Audio.metadata_writer.write_metadata_to_audio",
+                            lambda path, **kwargs: tagged.append((path, kwargs)) or True)
+        us._write_metadata_tags(process_data)
+        assert [path for path, _ in tagged] == [str(audio)]
+        assert tagged[0][1]["title"] == "Title"
+        assert tagged[0][1]["cover_image_path"] == str(tmp_path / "chart cover.jpg")
+
+    def test_an_audio_outside_the_song_folder_is_not_tagged(self, monkeypatch, tmp_path):
+        outside = tmp_path / "library" / "song.mp3"
+        outside.parent.mkdir()
+        outside.write_bytes(b"ID3")
+        folder = tmp_path / "out"
+        folder.mkdir()
+        monkeypatch.setattr(us.settings, "output_folder_path", str(folder))
+        process_data = ProcessData()
+        process_data.basename = "Artist - Title"
+        process_data.media_info = MediaInfo(title="Title", artist="Artist", audio_extension="mp3")
+        process_data.process_data_paths.audio_output_file_path = str(outside)
+        tagged = []
+        monkeypatch.setattr("modules.Audio.metadata_writer.write_metadata_to_audio",
+                            lambda path, **kwargs: tagged.append(path) or True)
+        us._write_metadata_tags(process_data)
+        assert tagged == []
+
+
+class TestKaraokeChart:
+    def test_the_karaoke_title_has_the_whole_note(self, tmp_path):
+        from modules.Midi.MidiSegment import MidiSegment
+        note = "(live at a very long festival name in some city, 1999 tour)"
+        media = MediaInfo(title="Title", artist="Artist", bpm=120.0, language="en", audio_extension="mp3")
+        basename = os_helper.song_basename("Artist", "Title", note)
+        create_ultrastar_txt_from_automation(
+            basename, str(tmp_path), [MidiSegment("C4", 0.0, 1.0, "la ")],
+            media, FormatVersion.V1_0_0, True, "1.0", title_note=note)
+        karaoke = (tmp_path / f"{basename} [Karaoke].txt").read_text(encoding="utf-8")
+        assert f"#TITLE:Artist - Title {note} [Karaoke]" in karaoke
+        assert f"#MP3:{basename} [Karaoke].mp3" in karaoke
+
+    def test_without_a_note_the_karaoke_title_is_as_before(self, tmp_path):
+        from modules.Midi.MidiSegment import MidiSegment
+        media = MediaInfo(title="Title", artist="Artist", bpm=120.0, language="en", audio_extension="mp3")
+        create_ultrastar_txt_from_automation(
+            "Artist - Title", str(tmp_path), [MidiSegment("C4", 0.0, 1.0, "la ")],
+            media, FormatVersion.V1_0_0, True, "1.0")
+        karaoke = (tmp_path / "Artist - Title [Karaoke].txt").read_text(encoding="utf-8")
+        assert "#TITLE:Artist - Title [Karaoke]" in karaoke

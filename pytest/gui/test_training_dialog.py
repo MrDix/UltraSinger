@@ -606,14 +606,51 @@ class TestTrainingWindows(unittest.TestCase):
         windows = TrainingWindows(config)
         segmentation, pitch = windows.dialog(SEGMENTATION), windows.dialog(PITCH_CONTEXT)
         segmentation._workdir.setText("NEW")
-        segmentation._workdir.textEdited.emit("NEW")  # (as when typed)
         self.assertEqual(config["training_workdir"], "NEW")
         self.assertEqual(pitch._workdir.text(), "NEW")
         pitch._exclude.setText("bench/songs.json")
-        pitch._exclude.textEdited.emit("bench/songs.json")
         self.assertEqual(segmentation._exclude.text(), "bench/songs.json")
         self.assertEqual(windows.values()["training_workdir"], "NEW")
         self.assertEqual(windows.values()["training_exclude"], "bench/songs.json")
+
+    def test_typing_reaches_the_other_window_with_the_new_value(self):
+        """The other window is told after the settings have the new text, so it
+        never shows (and later starts with) the value before it."""
+        from PySide6.QtTest import QTest
+        config = {"training_workdir": ""}
+        windows = TrainingWindows(config)
+        segmentation, pitch = windows.dialog(SEGMENTATION), windows.dialog(PITCH_CONTEXT)
+        segmentation.show()
+        pitch.show()
+        QTest.keyClicks(segmentation._workdir, "WORK")
+        assert config["training_workdir"] == "WORK"
+        assert pitch._workdir.text() == "WORK"
+        QTest.keyClicks(pitch._workdir, "2")
+        assert segmentation._workdir.text() == "WORK2"
+        assert pitch.values()["training_workdir"] == segmentation.values()["training_workdir"] == "WORK2"
+        segmentation.close()
+        pitch.close()
+
+    def test_a_folder_picked_with_browse_reaches_the_other_window(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QPushButton
+        config = {"training_workdir": "", "training_exclude": ""}
+        windows = TrainingWindows(config)
+        segmentation, pitch = windows.dialog(SEGMENTATION), windows.dialog(PITCH_CONTEXT)
+        segmentation.show()
+        pitch.show()
+
+        def browse(dialog, field):
+            return next(b for b in field.parentWidget().findChildren(QPushButton) if b.text() == "Browse")
+        with patch("src.gui.training_dialog.QFileDialog.getExistingDirectory", return_value="D:/Picked"):
+            browse(segmentation, segmentation._workdir).click()
+        assert pitch._workdir.text() == "D:/Picked"
+        with patch("src.gui.training_dialog.QFileDialog.getOpenFileName", return_value=("D:/b/songs.json", "")):
+            browse(pitch, pitch._exclude).click()
+        assert segmentation._exclude.text() == "D:/b/songs.json"
+        assert config["training_exclude"] == "D:/b/songs.json"
+        segmentation.close()
+        pitch.close()
 
     def test_a_shown_window_takes_the_values_of_the_settings(self):
         config = {"training_workdir": "OLD"}
@@ -630,7 +667,6 @@ class TestTrainingWindows(unittest.TestCase):
         segmentation, pitch = windows.dialog(SEGMENTATION), windows.dialog(PITCH_CONTEXT)
         self._sleep(pitch)
         segmentation._workdir.setText("OTHER")
-        segmentation._workdir.textEdited.emit("OTHER")
         self.assertEqual(pitch._workdir.text(), "WORK")
         windows.shutdown()
         pitch._on_finished(-2)

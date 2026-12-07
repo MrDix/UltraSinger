@@ -9,7 +9,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .config import LIMIT_SETTINGS, limit_setting, octave_consistency_choice, remote_stt_provider_choice
+from .config import (
+    LIMIT_SETTINGS, clean_title_note, limit_setting, octave_consistency_choice, remote_stt_provider_choice,
+)
 from .cookie_file import copy_cookie_file, remove_cookie_file
 from .own_lyrics import own_lyrics_path, write_own_lyrics
 from .uv_locator import find_uv
@@ -552,9 +554,9 @@ class UltraSingerRunner(QObject):
                 lyrics_path = own_lyrics_path(lyrics_text)
             args.extend(["--lyrics_file", str(lyrics_path)])
         # The note after the song's title (per-song setting): folder name and #TITLE only
-        title_note = config.get("title_note")
-        if isinstance(title_note, str) and title_note.split():
-            args.extend(["--title_note", " ".join(title_note.split())])
+        title_note = clean_title_note(config.get("title_note"))
+        if title_note:
+            args.extend(["--title_note", title_note])
         if config.get("disable_reference_lyrics"):
             args.append("--disable_reference_lyrics")
         if config.get("disable_synced_lyrics_check"):
