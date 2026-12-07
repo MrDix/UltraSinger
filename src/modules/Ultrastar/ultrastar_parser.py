@@ -200,8 +200,15 @@ def parse_ultrastar_txt(input_file_path: str, output_folder_path: str,
                         title_note: str | None = None) -> tuple[str, str, str, UltrastarTxtValue, str]:
     """Parse Ultrastar txt. The song folder and its files are named after the
     chart's artist and title, with ``title_note`` after the title (see
-    ``os_helper.noted_title``); the returned chart keeps its own title."""
+    ``os_helper.noted_title``); the returned chart keeps its own title, without
+    that note when an earlier conversion with the same note wrote it."""
     ultrastar_class = parse(input_file_path)
+    # A chart an earlier conversion with the same note wrote has the note in its #TITLE
+    # already: without it, the title is looked up as it is and gets the note once
+    if title_note and ultrastar_class.title:
+        title = os_helper.without_title_note(ultrastar_class.title.strip(), title_note)
+        if title != ultrastar_class.title.strip():
+            ultrastar_class.title = title
 
     if ultrastar_class.mp3:
         ultrastar_mp3_name = ultrastar_class.mp3

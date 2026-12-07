@@ -97,9 +97,9 @@ class TestRemoteSttProviderSetting(unittest.TestCase):
         # a stored key of the other provider is never used for this one
         config = {"remote_stt": True, "remote_stt_provider": "gemini", "remote_stt_api_key": "openai-key"}
         self.assertEqual(runner.build_env(config), {})
-        # an existing config without the provider keeps its key
-        self.assertEqual(runner.build_env({"remote_stt": True, "remote_stt_api_key": "openai-key"}),
-                         {"ULTRASINGER_REMOTE_STT_API_KEY": "openai-key"})
+        # a config without the provider is one of the default provider (load_config gives an
+        # older config that had remote speech-to-text on the OpenAI-compatible endpoint)
+        self.assertEqual(runner.build_env({"remote_stt": True, "remote_stt_api_key": "openai-key"}), {})
         self.assertEqual(redact_secrets(["--remote_stt_gemini_api_key", "gemini-key"]),
                          ["--remote_stt_gemini_api_key", "***"])
 
@@ -145,11 +145,14 @@ class TestRemoteSttProviderSetting(unittest.TestCase):
             with self.subTest(value=value):
                 config = ConversionSettingsForm({"remote_stt_provider": value}).collect_config()
                 self.assertEqual(config["remote_stt_provider"], "gemini")
-                # the runner sends the key of the OpenAI-compatible endpoint for any other
-                # value (build_env), and names that provider, so key and host agree
-                args = UltraSingerRunner().build_args({"remote_stt": True, "remote_stt_provider": value},
-                                                      "test.mp3")
-                self.assertEqual(args[args.index("--remote_stt_provider") + 1], "openai-compatible")
+                # the runner takes it for the default too (remote_stt_provider_choice): the
+                # provider it names and the key it sends are those the settings show
+                config = {"remote_stt": True, "remote_stt_provider": value,
+                          "remote_stt_api_key": "openai-key", "remote_stt_gemini_api_key": "gemini-key"}
+                args = UltraSingerRunner().build_args(config, "test.mp3")
+                self.assertEqual(args[args.index("--remote_stt_provider") + 1], "gemini")
+                self.assertEqual(UltraSingerRunner().build_env(config),
+                                 {"ULTRASINGER_REMOTE_STT_GEMINI_API_KEY": "gemini-key"})
 
     def test_fields_of_the_other_provider_are_disabled(self):
         form = ConversionSettingsForm({"remote_stt": True, "remote_stt_provider": "gemini"})

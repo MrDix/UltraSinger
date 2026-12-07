@@ -298,7 +298,8 @@ case "$BUILD" in
             echo ""
             echo "Alternative: a free API key at https://console.groq.com plus --remote_stt --remote_stt_provider openai-compatible"
             echo "runs transcription in the cloud instead of on your GPU."
-            echo "GUI users: enable this under Settings -> 'Remote Speech-to-Text'."
+            echo "GUI users: enable this under Settings -> 'Remote Speech-to-Text'"
+            echo "(Provider 'OpenAI-compatible endpoint')."
         elif [ "$GPU_VRAM" -lt 8192 ]; then
             echo "Your GPU has less than 8 GB VRAM. UltraSinger scales the"
             echo "Whisper batch size automatically to the GPU memory (16 on"
@@ -316,7 +317,8 @@ case "$BUILD" in
             echo ""
             echo "Alternative: a free API key at https://console.groq.com plus --remote_stt --remote_stt_provider openai-compatible"
             echo "runs transcription in the cloud instead of on your GPU (also saves VRAM)."
-            echo "GUI users: enable this under Settings -> 'Remote Speech-to-Text'."
+            echo "GUI users: enable this under Settings -> 'Remote Speech-to-Text'"
+            echo "(Provider 'OpenAI-compatible endpoint')."
         else
             echo "All set, defaults are fine."
         fi

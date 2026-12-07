@@ -238,3 +238,71 @@ class TestInfoFile:
     def test_no_line_without_a_note(self, tmp_path):
         us._write_settings_info_file(str(tmp_path), None, None)
         assert "Title note" not in (tmp_path / "ultrasinger_parameter.info").read_text(encoding="utf-8")
+
+
+class TestLongNames:
+    LONG_TITLE = "A Very Long Song Title That Goes On And On Forever"
+
+    def test_without_a_note_the_name_is_as_before(self):
+        for artist, title in (("Artist", "Title"), ("Artist", self.LONG_TITLE), ("A/B", "What?")):
+            assert os_helper.song_basename(artist, title) == os_helper.sanitize_filename(f"{artist} - {title}")
+            assert os_helper.song_basename(artist, title, "  ") == os_helper.sanitize_filename(f"{artist} - {title}")
+
+    def test_the_note_stays_whole_at_the_end(self):
+        name = os_helper.song_basename("Some Artist", self.LONG_TITLE, NOTE)
+        assert name.endswith(" [confidence on]")
+        assert os_helper.utf16_len(name) <= os_helper.MAX_NAME_CHARS
+        # the shortened head is told apart by its hash, as without a note
+        other = os_helper.song_basename("Some Artist", self.LONG_TITLE + " Part Two", NOTE)
+        assert other != name and other.endswith(" [confidence on]")
+
+    def test_a_very_long_note_is_cut_at_its_share(self):
+        note = "(live at a very long festival name in some city, 1999 tour, second night)"
+        name = os_helper.song_basename("Artist", "Title", note)
+        assert os_helper.utf16_len(name) <= os_helper.MAX_NAME_CHARS
+        tail = name[len("Artist - Title "):]
+        assert note.startswith(tail.rstrip(" .")[:10])
+        assert os_helper.utf16_len(tail) <= os_helper.MAX_NOTE_NAME_CHARS
+
+    def test_a_short_name_with_a_note_is_unchanged(self):
+        assert os_helper.song_basename("Artist", "Title", NOTE) == "Artist - Title [confidence on]"
+
+
+class TestChartThatHasTheNoteAlready:
+    def test_without_title_note(self):
+        assert os_helper.without_title_note("Title [confidence on]", NOTE) == "Title"
+        assert os_helper.without_title_note("Title", NOTE) == "Title"
+        assert os_helper.without_title_note("Title[confidence on]", NOTE) == "Title[confidence on]"
+        assert os_helper.without_title_note("Title [confidence on]", "") == "Title [confidence on]"
+
+    def test_the_note_is_applied_once_and_the_lookup_gets_the_title(self, tmp_path):
+        chart = UltrastarTxtValue()
+        chart.mp3, chart.artist, chart.title = "song.mp3", "Artist", "Title [confidence on]"
+        source = tmp_path / "in"
+        source.mkdir()
+        (source / "song.txt").write_text("")
+        (source / "song.mp3").write_bytes(b"audio")
+        with patch("modules.Ultrastar.ultrastar_parser.parse", return_value=chart), \
+                patch("modules.musicbrainz_client.search_musicbrainz",
+                      return_value=SongInfo(title="Title", artist="Artist")) as lookup:
+            basename, folder, _, parsed, _ = parse_ultrastar_txt(
+                str(source / "song.txt"), str(tmp_path / "out"), title_note=NOTE)
+        assert basename == "Artist - Title [confidence on]"
+        assert parsed.title == "Title"
+        lookup.assert_called_once_with("Title", "Artist")
+        # the re-pitched chart's #TITLE gets the note once
+        assert os_helper.noted_title(parsed.title, NOTE) == "Title [confidence on]"
+
+    def test_another_note_is_kept_in_the_title(self, tmp_path):
+        chart = UltrastarTxtValue()
+        chart.mp3, chart.artist, chart.title = "song.mp3", "Artist", "Title [other]"
+        source = tmp_path / "in"
+        source.mkdir()
+        (source / "song.txt").write_text("")
+        (source / "song.mp3").write_bytes(b"audio")
+        with patch("modules.Ultrastar.ultrastar_parser.parse", return_value=chart), \
+                patch("modules.Ultrastar.ultrastar_parser._fetch_musicbrainz_cover"):
+            basename, _, _, parsed, _ = parse_ultrastar_txt(
+                str(source / "song.txt"), str(tmp_path / "out"), title_note=NOTE)
+        assert parsed.title == "Title [other]"
+        assert basename == "Artist - Title [other] [confidence on]"

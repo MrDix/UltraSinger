@@ -353,8 +353,10 @@ itself stays off by default) or `openai-compatible` (everything above). A
 saved GUI setting keeps its provider; a GUI config that had remote
 speech-to-text switched on before the provider existed keeps
 `openai-compatible`, and the GUI always passes the provider explicitly. On the
-command line, `--remote_stt` with only a key of the OpenAI-compatible endpoint
-says that `--remote_stt_provider openai-compatible` is needed for it. The provider is chosen explicitly rather than guessed
+command line, `--remote_stt` without `--remote_stt_provider`, without a key of
+the hosted model but with one of the OpenAI-compatible endpoint keeps that
+endpoint (`remote_stt_provider_kept_for_key`) and says so next to the option
+line at the start. The provider is chosen explicitly rather than guessed
 from the base URL host: the request, the response and the behaviour in the
 pipeline differ, and a self-hosted or proxied endpoint would defeat a host
 check. With `gemini`, the request goes to the fixed host

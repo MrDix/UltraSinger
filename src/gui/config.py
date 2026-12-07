@@ -372,6 +372,17 @@ def octave_consistency_choice(value) -> str:
     return value if value in ("all", "off") else "model"
 
 
+# The remote speech-to-text providers (as modules.Speech_Recognition.remote_stt.PROVIDERS)
+REMOTE_STT_PROVIDERS = ("gemini", "openai-compatible")
+
+
+def remote_stt_provider_choice(value) -> str:
+    """The remote speech-to-text provider of a setting: "gemini" or
+    "openai-compatible"; any other value (e.g. hand-edited) is the default,
+    so that what the settings show and what a conversion uses agree."""
+    return value if value in REMOTE_STT_PROVIDERS else _DEFAULTS["remote_stt_provider"]
+
+
 # The download limits of a video link: whole numbers, 0 = no limit
 LIMIT_SETTINGS = ("download_rate_limit", "max_video_resolution", "max_video_fps")
 
@@ -529,6 +540,7 @@ def load_config() -> dict:
     # the OpenAI-compatible endpoint: it keeps it (the default is the hosted model now)
     if stored.get("remote_stt") is True and "remote_stt_provider" not in stored:
         config["remote_stt_provider"] = "openai-compatible"
+    config["remote_stt_provider"] = remote_stt_provider_choice(config.get("remote_stt_provider"))
 
     # Migrate the legacy on/off "octave_consistency" switch
     config["octave_consistency"] = octave_consistency_choice(config.get("octave_consistency"))

@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 import importlib.metadata
 from pathlib import Path
 
-from .config import _DEFAULTS, limit_setting, octave_consistency_choice
+from .config import _DEFAULTS, limit_setting, octave_consistency_choice, remote_stt_provider_choice
 from .models import LLMProvider
 from .own_lyrics import lyrics_sources_folder, read_lyrics_text
 from .widgets import SettingsCard, ToggleSwitch
@@ -147,8 +147,9 @@ REMOTE_STT_HELP = (
     "<p>So the hosted multimodal model is the recommended first choice.</p>"
     "<h3>Getting started</h3>"
     "<ol>"
-    "<li>Switch on <b>Enable Remote Speech-to-Text</b>. The provider <b>Hosted multimodal "
-    "model (gemini)</b> is already chosen.</li>"
+    "<li>Switch on <b>Enable Remote Speech-to-Text</b>. The default provider is the "
+    "<b>Hosted multimodal model (gemini)</b>; if another provider is shown under "
+    "<b>Provider</b> (e.g. one you chose before), choose it there.</li>"
     "<li>Enter its <b>API Key</b>: an API key for the provider's Generative Language API, "
     "which you create in the provider's developer console.</li>"
     "<li>Save the settings.</li>"
@@ -1361,9 +1362,10 @@ class ConversionSettingsForm(QWidget):
         )
         card.add_toggle_row("Enable Remote Speech-to-Text", self._remote_stt,
                            "Let a speech-to-text service on the internet write down the sung "
-                           "lyrics when no found lyrics make the notes. Off by default; the "
-                           "provider chosen below is the hosted multimodal model, so switching "
-                           "this on and entering its API Key is enough. The notes are always "
+                           "lyrics when no found lyrics make the notes. Off by default. The "
+                           "default provider is the hosted multimodal model: with it chosen under "
+                           "Provider, switching this on and entering its API Key is enough (if "
+                           "another provider is shown there, choose it). The notes are always "
                            "timed locally. Your audio leaves this machine when the service is "
                            "asked (not when found lyrics make the notes). The ? at the top "
                            "right explains the providers.",
@@ -1986,6 +1988,16 @@ class ConversionSettingsForm(QWidget):
 
     # ─── Public API ───────────────────────────────────────────────────────
 
+    def set_read_only(self) -> None:
+        """Disable every input of the form, but not the help buttons: a form shown
+        read-only (the settings a conversion used) can still explain its settings."""
+        from PySide6.QtWidgets import QAbstractButton, QAbstractSlider, QAbstractSpinBox, QTextEdit
+        inputs = (QAbstractButton, QLineEdit, QComboBox, QAbstractSpinBox, QPlainTextEdit, QTextEdit,
+                  QAbstractSlider)
+        for widget in self.findChildren(QWidget):
+            if isinstance(widget, inputs) and not isinstance(widget, HelpButton):
+                widget.setEnabled(False)
+
     def set_segmentation_model(self, path: str):
         """Set the Segmentation Model file (e.g. after training one)."""
         self._segmentation_model.setText(path or "")
@@ -2097,9 +2109,10 @@ class ConversionSettingsForm(QWidget):
         self._remote_stt_api_key.setText(self._remote_stt_keys[setting])
 
     def _set_remote_stt_provider(self, value) -> None:
-        # A value the setting does not offer (e.g. from a hand-edited config) shows the default
-        index = self._remote_stt_provider.findData(value)
-        self._remote_stt_provider.setCurrentIndex(index if index >= 0 else 0)
+        # A value the setting does not offer (e.g. from a hand-edited config) shows the
+        # default, which a conversion uses for it as well (remote_stt_provider_choice)
+        self._remote_stt_provider.setCurrentIndex(
+            self._remote_stt_provider.findData(remote_stt_provider_choice(value)))
 
     def _set_pitch_context(self, value) -> None:
         # A value the setting does not offer (e.g. from a hand-edited config) shows as Off

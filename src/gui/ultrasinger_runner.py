@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .config import LIMIT_SETTINGS, limit_setting, octave_consistency_choice
+from .config import LIMIT_SETTINGS, limit_setting, octave_consistency_choice, remote_stt_provider_choice
 from .cookie_file import copy_cookie_file, remove_cookie_file
 from .own_lyrics import own_lyrics_path, write_own_lyrics
 from .uv_locator import find_uv
@@ -411,7 +411,7 @@ class UltraSingerRunner(QObject):
                 env[LLM_KEY_ENV] = api_key
         # Only the key of the chosen provider: it goes to that provider's host
         if config.get("remote_stt"):
-            if config.get("remote_stt_provider") == "gemini":
+            if remote_stt_provider_choice(config.get("remote_stt_provider")) == "gemini":
                 if config.get("remote_stt_gemini_api_key"):
                     env[REMOTE_STT_GEMINI_KEY_ENV] = config["remote_stt_gemini_api_key"]
             elif config.get("remote_stt_api_key"):
@@ -685,13 +685,13 @@ class UltraSingerRunner(QObject):
         # Remote speech-to-text (Whisper alternative)
         if config.get("remote_stt"):
             args.append("--remote_stt")
-            # Always named: the command line's default provider may not be the chosen one
-            if config.get("remote_stt_provider") == "gemini":
+            # Always named (the settings and the command line may differ in their default),
+            # as the settings show it and build_env sends its key
+            if remote_stt_provider_choice(config.get("remote_stt_provider")) == "gemini":
                 args.extend(["--remote_stt_provider", "gemini"])
                 if config.get("remote_stt_gemini_model"):
                     args.extend(["--remote_stt_gemini_model", config["remote_stt_gemini_model"]])
             else:
-                # (as build_env: any other value is the OpenAI-compatible endpoint)
                 args.extend(["--remote_stt_provider", "openai-compatible"])
             if config.get("remote_stt_api_base_url"):
                 args.extend(["--remote_stt_api_base_url", config["remote_stt_api_base_url"]])

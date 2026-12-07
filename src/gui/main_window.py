@@ -583,7 +583,9 @@ class MainWindow(QMainWindow):
         """Show the training window of ``kind`` (a running training keeps going while
         it is closed); for the chart confidence model, how it is trained."""
         if kind == "chart_confidence":
-            ChartConfidenceTrainingInfo(self).exec()
+            info = ChartConfidenceTrainingInfo(self)
+            info.exec()
+            info.deleteLater()  # a new window per click: none is kept
             return
         self._training.open(kind)
 

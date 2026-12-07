@@ -107,6 +107,7 @@ from modules.Speech_Recognition.text_language import CONFIDENT_AUDIO_LANGUAGE, c
 from modules.Speech_Recognition.remote_stt import (
     GEMINI_API_BASE_URL,
     PROVIDER_GEMINI,
+    PROVIDER_OPENAI_COMPATIBLE,
     PROVIDERS as REMOTE_STT_PROVIDERS,
     gemini_model_id,
     gives_word_times,
@@ -230,8 +231,7 @@ def run() -> tuple[str, Score, Score]:
     if settings.llm_correct_lyrics:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'LLM lyric correction enabled (model: {settings.llm_model})')}")
     if settings.remote_stt:
-        remote_url, remote_model = _remote_stt_endpoint()
-        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Remote speech-to-text enabled ({settings.remote_stt_provider}, model: {remote_model}) — audio will be sent to {remote_url}')}")
+        _print_remote_stt_option()
     if settings.syllable_split:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Syllable-level note splitting enabled')}")
     if settings.vocal_gap_fill:
@@ -2834,13 +2834,6 @@ def _transcribe_remote(process_data, lang_source: str) -> tuple["RemoteTranscrip
             remote_api_key = settings.remote_stt_gemini_api_key or os.environ.get(
                 "ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", ""
             )
-            if not remote_api_key and (settings.remote_stt_api_key
-                                       or os.environ.get("ULTRASINGER_REMOTE_STT_API_KEY")):
-                # A key of the OpenAI-compatible endpoint, which was the default provider before
-                print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the remote STT provider is the hosted "
-                      f"multimodal model (gemini, the default), and only a key of the OpenAI-compatible "
-                      f"endpoint is set: for that endpoint add "
-                      f"{blue_highlighted('--remote_stt_provider openai-compatible')}")
         else:
             remote_api_key = settings.remote_stt_api_key or os.environ.get(
                 "ULTRASINGER_REMOTE_STT_API_KEY", ""
@@ -3797,6 +3790,7 @@ def init_settings(argv: list[str]) -> Settings:
                       f"Use: {blue_highlighted(', '.join(REMOTE_STT_PROVIDERS))}")
                 sys.exit(1)
             settings.remote_stt_provider = arg.strip().lower()
+            settings.remote_stt_provider_given = True
         elif opt == "--remote_stt_gemini_model":
             model_id = gemini_model_id(arg)
             if model_id is None:
@@ -3892,6 +3886,7 @@ def init_settings(argv: list[str]) -> Settings:
         settings.chart_style = "singable"
     if not settings.ptakf_refit_explicit:
         settings.ptakf_refit = settings.chart_style == "score"
+    _keep_the_endpoint_of_its_key()
 
     # The interactive mode asks for the input itself
     if not settings.input_file_path and not settings.interactive_mode:
@@ -3910,6 +3905,36 @@ def init_settings(argv: list[str]) -> Settings:
 
 
 #For convenience, made True/False options into noargs
+def _print_remote_stt_option() -> None:
+    """The option line of remote speech-to-text, with a note when it kept the
+    OpenAI-compatible endpoint for its key (see ``_keep_the_endpoint_of_its_key``)."""
+    remote_url, remote_model = _remote_stt_endpoint()
+    print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Remote speech-to-text enabled ({settings.remote_stt_provider}, model: {remote_model}) — audio will be sent to {remote_url}')}")
+    if settings.remote_stt_provider_kept_for_key:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} no --remote_stt_provider is given and only a "
+              f"key of the OpenAI-compatible endpoint is set, so that endpoint is used (the default "
+              f"provider is the hosted multimodal model, gemini, with its own key). Choose explicitly with "
+              f"{blue_highlighted('--remote_stt_provider openai-compatible')} or "
+              f"{blue_highlighted('--remote_stt_provider gemini')} (key: --remote_stt_gemini_api_key)")
+
+
+def _keep_the_endpoint_of_its_key() -> None:
+    """Remote STT without --remote_stt_provider, without a key of the hosted model
+    (the default provider) but with one of the OpenAI-compatible endpoint (the default
+    before): keep that endpoint, so such a command line goes on as it did (the
+    option line at the start says so)."""
+    settings.remote_stt_provider_kept_for_key = False
+    if not settings.remote_stt or settings.remote_stt_provider_given:
+        return
+    if settings.remote_stt_provider != PROVIDER_GEMINI:
+        return
+    gemini_key = settings.remote_stt_gemini_api_key or os.environ.get("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY")
+    endpoint_key = settings.remote_stt_api_key or os.environ.get("ULTRASINGER_REMOTE_STT_API_KEY")
+    if not gemini_key and endpoint_key:
+        settings.remote_stt_provider = PROVIDER_OPENAI_COMPATIBLE
+        settings.remote_stt_provider_kept_for_key = True
+
+
 def arg_options():
     short = "hi:o:amv:"
     long = [

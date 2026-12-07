@@ -91,12 +91,22 @@ def utf16_prefix(text: str, units: int) -> str:
 def sanitize_filename(fname: str) -> str:
     """Sanitize filename: without the characters that paths cannot hold, and
     shortened to ``MAX_NAME_CHARS`` characters (see ``cap_name_length``)"""
+    return cap_name_length(_path_safe(fname))
+
+
+def _path_safe(fname: str) -> str:
+    """``fname`` without the characters that paths cannot hold (not shortened)."""
     for old, new in FILENAME_REPLACEMENTS:
         for char in old:
             fname = fname.replace(char, new)
     # Windows silently drops trailing periods and spaces from folder names,
     # which would make the created path differ from the one used later on
-    return cap_name_length(fname.rstrip(" ."))
+    return fname.rstrip(" .")
+
+
+# The most characters of a name the title note takes (see song_basename): the rest
+# is left for "Artist - Title"
+MAX_NOTE_NAME_CHARS = MAX_NAME_CHARS // 2
 
 
 def clean_title_note(note: str | None) -> str:
@@ -113,11 +123,31 @@ def noted_title(title: str, note: str | None) -> str:
     return f"{title} {note}" if note else title
 
 
+def without_title_note(title: str, note: str | None) -> str:
+    """``title`` without the title note at its end (with the space before it), e.g.
+    the #TITLE of a chart an earlier conversion with the same note wrote; else ``title``."""
+    note = clean_title_note(note)
+    if note and title.endswith(f" {note}"):
+        return title[:-len(note) - 1].rstrip()
+    return title
+
+
 def song_basename(artist: str, title: str, note: str | None = None) -> str:
     """The name of a song folder and of the files in it, "Artist - Title" (with
     the title note, see ``noted_title``), valid as a file name (see
-    ``sanitize_filename``)."""
-    return sanitize_filename(f"{artist} - {noted_title(title, note)}")
+    ``sanitize_filename``).
+
+    A name that is too long is shortened before the note, so that the note stays
+    whole at its end; a note itself takes at most ``MAX_NOTE_NAME_CHARS`` characters
+    of the name (a longer one is cut there). Without a note the name is that of
+    ``sanitize_filename``."""
+    safe_note = _path_safe(clean_title_note(note))
+    if utf16_len(safe_note) > MAX_NOTE_NAME_CHARS:
+        safe_note = utf16_prefix(safe_note, MAX_NOTE_NAME_CHARS).rstrip(" .")
+    if not safe_note:
+        return sanitize_filename(f"{artist} - {title}")
+    head = cap_name_length(_path_safe(f"{artist} - {title}"), MAX_NAME_CHARS - utf16_len(safe_note) - 1)
+    return f"{head} {safe_note}"
 
 
 def cap_name_length(name: str, max_chars: int = MAX_NAME_CHARS) -> str:

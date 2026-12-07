@@ -75,10 +75,11 @@ class TestSavedSettings:
 
 
 class TestMissingKey:
-    def test_says_which_key_is_missing_and_that_the_endpoint_needs_naming(self, monkeypatch):
+    def test_says_which_key_is_missing(self, monkeypatch):
         from modules.ProcessData import MediaInfo, ProcessData
-        us.init_settings(["-i", "test.mp3", "--remote_stt", "--remote_stt_api_key", "endpoint-key"])
         monkeypatch.delenv("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("ULTRASINGER_REMOTE_STT_API_KEY", raising=False)
+        us.init_settings(["-i", "test.mp3", "--remote_stt"])
         process_data = ProcessData()
         process_data.media_info = MediaInfo(title="Title", artist="Artist", language="en")
         process_data.process_data_paths.whisper_audio_path = "x.wav"
@@ -86,10 +87,96 @@ class TestMissingKey:
         with contextlib.redirect_stdout(out):
             result, _ = us._transcribe_remote(process_data, "given")
         assert result is None
-        assert "--remote_stt_provider openai-compatible" in out.getvalue()
         assert "no API key configured for gemini" in out.getvalue()
         assert "--remote_stt_gemini_api_key" in out.getvalue()
+        assert "ULTRASINGER_REMOTE_STT_GEMINI_API_KEY" in out.getvalue()
         us.init_settings(["-i", "test.mp3"])  # reset the shared settings
+
+
+class TestEndpointKeptForItsKey:
+    """A command line of before the default changed: --remote_stt with only the key
+    of the OpenAI-compatible endpoint goes on with that endpoint, and says so."""
+
+    @pytest.fixture(autouse=True)
+    def _no_keys_in_the_environment(self, monkeypatch):
+        monkeypatch.delenv("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", raising=False)
+        monkeypatch.delenv("ULTRASINGER_REMOTE_STT_API_KEY", raising=False)
+        yield
+        us.init_settings(["-i", "test.mp3"])  # reset the shared settings
+
+    def _option_line(self) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            us._print_remote_stt_option()
+        return out.getvalue()
+
+    def test_only_the_endpoint_key_keeps_the_endpoint(self):
+        settings = us.init_settings(["-i", "test.mp3", "--remote_stt", "--remote_stt_api_key", "endpoint-key"])
+        assert (settings.remote_stt_provider, settings.remote_stt_provider_kept_for_key) == (
+            "openai-compatible", True)
+        line = self._option_line()
+        assert "Remote speech-to-text enabled (openai-compatible" in line
+        assert "only a key of the OpenAI-compatible endpoint is set" in line
+        assert "--remote_stt_provider openai-compatible" in line and "--remote_stt_provider gemini" in line
+
+    def test_the_endpoint_key_from_the_environment(self, monkeypatch):
+        monkeypatch.setenv("ULTRASINGER_REMOTE_STT_API_KEY", "endpoint-key")
+        assert us.init_settings(["-i", "test.mp3", "--remote_stt"]).remote_stt_provider == "openai-compatible"
+
+    def test_a_key_of_the_hosted_model_keeps_the_default(self, monkeypatch):
+        settings = us.init_settings(["-i", "test.mp3", "--remote_stt", "--remote_stt_api_key", "endpoint-key",
+                                     "--remote_stt_gemini_api_key", "gemini-key"])
+        assert (settings.remote_stt_provider, settings.remote_stt_provider_kept_for_key) == ("gemini", False)
+        monkeypatch.setenv("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", "gemini-key")
+        settings = us.init_settings(["-i", "test.mp3", "--remote_stt", "--remote_stt_api_key", "endpoint-key"])
+        assert settings.remote_stt_provider == "gemini"
+        assert "only a key" not in self._option_line()
+
+    def test_a_named_provider_is_kept(self):
+        settings = us.init_settings(["-i", "test.mp3", "--remote_stt", "--remote_stt_provider", "gemini",
+                                     "--remote_stt_api_key", "endpoint-key"])
+        assert (settings.remote_stt_provider, settings.remote_stt_provider_given,
+                settings.remote_stt_provider_kept_for_key) == ("gemini", True, False)
+
+    def test_without_remote_stt_nothing_changes(self):
+        settings = us.init_settings(["-i", "test.mp3", "--remote_stt_api_key", "endpoint-key"])
+        assert (settings.remote_stt_provider, settings.remote_stt_provider_kept_for_key) == ("gemini", False)
+
+    def test_the_gui_always_names_the_provider(self):
+        from src.gui.ultrasinger_runner import UltraSingerRunner
+        config = dict(_DEFAULTS, remote_stt=True, remote_stt_provider="gemini", remote_stt_api_key="endpoint-key")
+        args = UltraSingerRunner().build_args(config, "test.mp3")
+        settings = us.init_settings(args[args.index("-i"):] + ["--remote_stt_api_key", "endpoint-key"])
+        assert (settings.remote_stt_provider, settings.remote_stt_provider_given) == ("gemini", True)
+
+
+class TestOneProviderRule:
+    def test_the_gui_knows_the_providers_of_the_conversion(self):
+        from modules.Speech_Recognition.remote_stt import PROVIDERS
+        assert gui_config.REMOTE_STT_PROVIDERS == PROVIDERS
+
+    def test_settings_and_conversion_agree_on_any_value(self):
+        from src.gui.ultrasinger_runner import UltraSingerRunner
+        for value in ("gemini", "openai-compatible", "other", "", None, 3):
+            shown = ConversionSettingsForm({"remote_stt_provider": value})._remote_stt_provider.currentData()
+            args = UltraSingerRunner().build_args({"remote_stt": True, "remote_stt_provider": value}, "x.mp3")
+            assert shown == args[args.index("--remote_stt_provider") + 1] == \
+                gui_config.remote_stt_provider_choice(value), value
+
+    def test_load_config_normalizes(self):
+        assert _load({"remote_stt_provider": "other"})["remote_stt_provider"] == "gemini"
+
+
+class TestReadOnlySettings:
+    def test_the_help_button_stays_usable(self):
+        from PySide6.QtWidgets import QLineEdit
+        from src.gui.settings_dialog import ReadOnlySettingsDialog
+        dialog = ReadOnlySettingsDialog(dict(_DEFAULTS), [])
+        form = dialog.findChild(ConversionSettingsForm)
+        assert form._remote_stt_help.isEnabled()
+        assert not form._remote_stt.isEnabled()
+        assert not form._remote_stt_provider.isEnabled()
+        assert all(not edit.isEnabled() for edit in form.findChildren(QLineEdit))
 
 
 class TestHelpButton:
@@ -115,6 +202,18 @@ class TestHelpButton:
         assert dialog.text() == REMOTE_STT_HELP
         assert dialog._text.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
         assert not dialog._text.textInteractionFlags() & Qt.TextInteractionFlag.TextEditable
+
+    def test_no_window_is_kept_after_it_was_closed(self):
+        form = ConversionSettingsForm(dict(_DEFAULTS))
+        with patch.object(HelpDialog, "exec", lambda dialog: None), \
+                patch.object(HelpDialog, "deleteLater") as deleted:
+            form._remote_stt_help.click()
+        deleted.assert_called_once_with()
+
+    def test_the_text_says_the_hosted_model_is_the_default_not_always_chosen(self):
+        assert "if another provider is shown under" in REMOTE_STT_HELP
+        tip = ConversionSettingsForm(dict(_DEFAULTS))._remote_stt.toolTip()
+        assert "default provider is the hosted multimodal model" in tip and "if" in tip
 
     def test_the_explanation(self):
         text = REMOTE_STT_HELP

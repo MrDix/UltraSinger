@@ -340,6 +340,8 @@ def print_help() -> None:
                                   the local transcription (useful without a capable GPU) and gives
                                   rough word times that only place the lines (of its text, and of
                                   LRCLIB plain lyrics). Tried after LRCLIB lyrics.
+                                  Without this option, no key of the hosted model but a key of the
+                                  OpenAI-compatible endpoint, that endpoint is kept (with a note).
                                   Privacy note: the song's audio (vocals) is uploaded to the provider.
     --remote_stt_gemini_model    Model id for --remote_stt_provider gemini >> ((default) is gemini-flash-latest)
     --remote_stt_gemini_api_key  API key for --remote_stt_provider gemini, its own key (or set the

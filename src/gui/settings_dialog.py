@@ -148,7 +148,7 @@ class ReadOnlySettingsDialog(QDialog):
             llm_providers,
             selected_id=resolved_config.get("llm_provider_id", ""),
         )
-        form.setEnabled(False)
+        form.set_read_only()  # (its help buttons stay usable)
 
         scroll.setWidget(form)
         layout.addWidget(scroll, 1)

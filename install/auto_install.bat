@@ -273,7 +273,8 @@ if "!BUILD!"=="cpu" (
         echo.
         echo Alternative: a free API key at https://console.groq.com plus --remote_stt --remote_stt_provider openai-compatible
         echo runs transcription in the cloud instead of on your GPU.
-        echo GUI users: enable this under Settings -^> 'Remote Speech-to-Text'.
+        echo GUI users: enable this under Settings -^> 'Remote Speech-to-Text'
+        echo ^(Provider 'OpenAI-compatible endpoint'^).
     ) else (
         if !GPU_VRAM! LSS 8192 (
             echo Your GPU has less than 8 GB VRAM. UltraSinger scales the
@@ -294,7 +295,8 @@ if "!BUILD!"=="cpu" (
             echo.
             echo Alternative: a free API key at https://console.groq.com plus --remote_stt --remote_stt_provider openai-compatible
             echo runs transcription in the cloud instead of on your GPU ^(also saves VRAM^).
-            echo GUI users: enable this under Settings -^> 'Remote Speech-to-Text'.
+            echo GUI users: enable this under Settings -^> 'Remote Speech-to-Text'
+            echo ^(Provider 'OpenAI-compatible endpoint'^).
         ) else (
             echo All set, defaults are fine.
         )

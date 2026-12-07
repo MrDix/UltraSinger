@@ -59,6 +59,7 @@ class HelpButton(QPushButton):
         self.setAutoDefault(False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(tooltip or f"What is {title}? Opens an explanation.")
+        # (a form that is shown read-only disables its inputs, not its explanations)
         self.clicked.connect(self.show_help)
 
     def dialog(self) -> HelpDialog:
@@ -66,4 +67,6 @@ class HelpButton(QPushButton):
         return HelpDialog(self._title, self._help_text, self.window())
 
     def show_help(self):
-        self.dialog().exec()
+        dialog = self.dialog()
+        dialog.exec()
+        dialog.deleteLater()  # a new window per click: none is kept

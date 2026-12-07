@@ -164,6 +164,10 @@ class Settings:
     # placed by the words of the local transcription, which then runs as without
     # remote STT) or "openai-compatible" (/audio/transcriptions at remote_stt_api_base_url)
     remote_stt_provider: str = "gemini"
+    remote_stt_provider_given = False  # --remote_stt_provider was on the command line
+    # The provider was not given and only a key of the OpenAI-compatible endpoint is set:
+    # remote STT kept that endpoint (the default provider before) instead of the hosted model
+    remote_stt_provider_kept_for_key = False
     remote_stt_gemini_model: str = "gemini-flash-latest"  # model id for the "gemini" provider
     # its own key (never the one of the other provider), or set the
     # ULTRASINGER_REMOTE_STT_GEMINI_API_KEY env var
