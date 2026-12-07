@@ -37,7 +37,7 @@ from .queue_file import (
 from .queue_manager import QueueManager
 from .queue_tab import QueueTab
 from .settings_dialog import PerSongSettingsDialog, ReadOnlySettingsDialog
-from .training_dialog import TrainingDialog
+from .training_dialog import ChartConfidenceTrainingInfo, TrainingWindows
 from .widgets.llm_provider_list import shut_down_model_fetches
 from .widgets.sidebar import Sidebar
 
@@ -235,9 +235,13 @@ class MainWindow(QMainWindow):
         self._stack.addWidget(self._queue_tab)
         self._stack.addWidget(self._settings_tab)
 
-        # Training window, opened with "Train..." next to the Segmentation Model
-        # setting; created on first use and kept while the app runs.
-        self._training_dialog: TrainingDialog | None = None
+        # Training windows, opened with "Train..." next to a model setting; each
+        # is created on first use and kept while the app runs.
+        self._training = TrainingWindows(self._config, self)
+        self._training.model_ready.connect(self._settings_tab.set_segmentation_model)
+        self._training.pitch_context_model_ready.connect(self._settings_tab.set_pitch_context_model)
+        self._training.running_changed.connect(self._settings_tab.set_training_running)
+        self._training.ended.connect(lambda message: self._queue_tab.append_log(f"[Training] {message}"))
         self._settings_tab.training_requested.connect(self._open_training)
 
         # Queue manager (owns the runner, drives batch execution)
@@ -575,18 +579,13 @@ class MainWindow(QMainWindow):
 
     # ── Model training ────────────────────────────────────────────────
 
-    def _open_training(self):
-        """Show the training window (a running training keeps going while it is closed)."""
-        if self._training_dialog is None:
-            dialog = TrainingDialog(self._config, self)
-            dialog.model_ready.connect(self._settings_tab.set_segmentation_model)
-            dialog.pitch_context_model_ready.connect(self._settings_tab.set_pitch_context_model)
-            dialog.running_changed.connect(self._settings_tab.set_training_running)
-            dialog.ended.connect(lambda message: self._queue_tab.append_log(f"[Training] {message}"))
-            self._training_dialog = dialog
-        self._training_dialog.show()
-        self._training_dialog.raise_()
-        self._training_dialog.activateWindow()
+    def _open_training(self, kind: str):
+        """Show the training window of ``kind`` (a running training keeps going while
+        it is closed); for the chart confidence model, how it is trained."""
+        if kind == "chart_confidence":
+            ChartConfidenceTrainingInfo(self).exec()
+            return
+        self._training.open(kind)
 
     # ── Queue operations ───────────────────────────────────────────────
 
@@ -1190,8 +1189,8 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
 
-        training = self._training_dialog
-        if training is not None and training.is_running:
+        training = self._training
+        if training.is_running:
             answer = QMessageBox.question(
                 self,
                 "UltraSinger",
@@ -1207,8 +1206,7 @@ class MainWindow(QMainWindow):
 
         try:
             all_settings = self._settings_tab.collect_all()
-            if training is not None:
-                all_settings.update(training.values())
+            all_settings.update(training.values())
             self._config.update(all_settings)
             save_config(self._config)
         except (OSError, ValueError, TypeError):
@@ -1243,8 +1241,7 @@ class MainWindow(QMainWindow):
         self._shutdown_app_update_check()
 
         # Stop a running model training (its subprocess tree)
-        if training is not None:
-            training.shutdown()
+        training.shutdown()
 
         # Shut down the browser engine so Chromium can flush cookies
         self._browser_tab.shutdown()

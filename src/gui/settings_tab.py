@@ -166,9 +166,11 @@ class ConversionSettingsForm(QWidget):
     # Emitted when the user clicks "Manage..." next to the LLM provider
     # selector; the host (PreferencesTab) scrolls to its provider section.
     manage_providers_requested = Signal()
-    # Emitted by "Train..." next to the Segmentation Model (only shown with
-    # allow_training, i.e. on the Settings page, not in per-song dialogs).
-    training_requested = Signal()
+    # Emitted by "Train..." next to the Segmentation Model, the Pitch Context
+    # Model and the Chart Confidence Model, with what to train ("segmentation",
+    # "pitch_context" or "chart_confidence"). Only shown with allow_training,
+    # i.e. on the Settings page, not in per-song dialogs.
+    training_requested = Signal(str)
 
     def __init__(self, config: dict, parent=None, *, allow_training: bool = False, per_song: bool = False):
         super().__init__(parent)
@@ -846,12 +848,9 @@ class ConversionSettingsForm(QWidget):
             lambda: self._browse_file(self._segmentation_model, "Segmentation model (*.pt)")
         )
         seg_row.addWidget(seg_browse)
-        self._train_button: QPushButton | None = None
-        if self._allow_training:
-            self._train_button = QPushButton("Train...")
-            self._train_button.clicked.connect(self.training_requested.emit)
-            seg_row.addWidget(self._train_button)
-            self.set_training_running(False)
+        # "Train..." buttons by what they train (only on the Settings page)
+        self._train_buttons: dict[str, QPushButton] = {}
+        self._add_train_button(seg_row, "segmentation")
         seg_container = QWidget()
         seg_container.setLayout(seg_row)
         card.add_row("Segmentation Model", seg_container, seg_tooltip,
@@ -924,9 +923,9 @@ class ConversionSettingsForm(QWidget):
         pitch_context_model_tooltip = (
             "Trained pitch context model (.npz) for the Pitch Context setting below. "
             "No model is shipped: train your own on your UltraStar song library with "
-            "Train Pitch Context Model in the training window (Train... next to the "
-            "Segmentation Model) or with tools/train_pitch_context.py, from the same "
-            "extracted examples as the segmentation model (see "
+            "Train... next to this field on the Settings page or with "
+            "tools/train_pitch_context.py, from the examples a segmentation model "
+            "training has extracted to its work folder (see "
             "docs/pitch-context-model.md). Leave empty to use the file "
             "pitch_context.npz of the Model Repository, if one is set. Only used when "
             "Pitch Context is set to Balanced or Strong."
@@ -944,6 +943,7 @@ class ConversionSettingsForm(QWidget):
             lambda: self._browse_file(self._pitch_context_model, "Pitch context model (*.npz)")
         )
         pitch_context_row.addWidget(pitch_context_browse)
+        self._add_train_button(pitch_context_row, "pitch_context")
         pitch_context_container = QWidget()
         pitch_context_container.setLayout(pitch_context_row)
         card.add_row("Pitch Context Model", pitch_context_container, pitch_context_model_tooltip,
@@ -989,9 +989,9 @@ class ConversionSettingsForm(QWidget):
         chart_confidence_model_tooltip = (
             "Trained chart confidence model (.npz) for the Chart Confidence setting above. "
             "No model is shipped: it is trained with tools/train_chart_confidence.py from "
-            "charts generated for songs that have a hand-made chart (see "
-            "docs/chart-confidence.md). Leave empty to use the file chart_confidence.npz "
-            "of the Model Repository, if one is set."
+            "charts generated for songs that have a hand-made chart (Train... next to this "
+            "field on the Settings page tells how; see docs/chart-confidence.md). Leave "
+            "empty to use the file chart_confidence.npz of the Model Repository, if one is set."
         )
         self._chart_confidence_model = QLineEdit()
         self._chart_confidence_model.setPlaceholderText(
@@ -1006,6 +1006,7 @@ class ConversionSettingsForm(QWidget):
             lambda: self._browse_file(self._chart_confidence_model, "Chart confidence model (*.npz)")
         )
         chart_confidence_row.addWidget(chart_confidence_browse)
+        self._add_train_button(chart_confidence_row, "chart_confidence")
         chart_confidence_container = QWidget()
         chart_confidence_container.setLayout(chart_confidence_row)
         card.add_row("Chart Confidence Model", chart_confidence_container, chart_confidence_model_tooltip,
@@ -1923,20 +1924,44 @@ class ConversionSettingsForm(QWidget):
         """Set the Pitch Context Model file (e.g. after training one)."""
         self._pitch_context_model.setText(path or "")
 
-    def set_training_running(self, running: bool):
-        """Show on the Train button whether a model training is running."""
-        if self._train_button is None:
+    # The tooltip of each "Train..." button while nothing of its kind is trained
+    _TRAIN_TOOLTIPS = {
+        "segmentation": "Train a segmentation model on your own UltraStar song library. The "
+                        "finished model is set as Segmentation Model automatically.",
+        "pitch_context": "Train a pitch context model from the examples a segmentation model "
+                         "training has extracted to its work folder. The finished model is set "
+                         "as Pitch Context Model automatically.",
+        "chart_confidence": "How a chart confidence model is trained, and why the app has no "
+                            "training for it.",
+    }
+
+    def _add_train_button(self, row: QHBoxLayout, kind: str) -> None:
+        """Add the "Train..." button of ``kind`` to ``row`` (only on the Settings page)."""
+        if not self._allow_training:
+            return
+        button = QPushButton("Train...")
+        button.clicked.connect(lambda: self.training_requested.emit(kind))
+        row.addWidget(button)
+        self._train_buttons[kind] = button
+        self.set_training_running(kind, False)
+
+    def train_button(self, kind: str) -> QPushButton | None:
+        """The "Train..." button of ``kind``, or ``None`` (not on the Settings page)."""
+        return self._train_buttons.get(kind)
+
+    def set_training_running(self, kind: str, running: bool):
+        """Show on the Train button of ``kind`` whether a training of that kind is running."""
+        button = self._train_buttons.get(kind)
+        if button is None:
             return
         if running:
-            self._train_button.setText("Training...")
-            self._train_button.setToolTip(
+            button.setText("Training...")
+            button.setToolTip(
                 "A model is being trained. Click to show its progress; "
                 "the finished model is set in the settings automatically.")
         else:
-            self._train_button.setText("Train...")
-            self._train_button.setToolTip(
-                "Train a segmentation model, and a pitch context model, on your own UltraStar "
-                "song library. The finished models are set in the settings automatically.")
+            button.setText("Train...")
+            button.setToolTip(self._TRAIN_TOOLTIPS[kind])
 
     def _select_text(self, combo: QComboBox, key: str, value=None, *, default=None) -> None:
         """Select the configured value of ``key`` (or ``value``) in ``combo``.

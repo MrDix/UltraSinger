@@ -56,7 +56,7 @@ In the GUI: Settings → Experimental Features → **Segmentation Model**.
 ### Training in the GUI
 
 **Train...** next to the Segmentation Model field (Settings → Experimental Features)
-opens the training window, which runs the same two steps: choose the song library, a work
+opens the window **Train Segmentation Model**, which runs the same two steps: choose the song library, a work
 folder for the extracted data (outside the UltraSinger folder), optionally a `songs.json`
 of songs to exclude (e.g. a chart benchmark sample) and where to save the model, then
 **Start Training**. The window shows the extraction and training progress and the log;
@@ -65,10 +65,11 @@ You can close the window while the training runs — it continues in the backgro
 the button reads **Training...** until it has finished. When the model is ready, it is
 set as Segmentation Model in the settings automatically.
 
-**Train Pitch Context Model** in the same window trains a
-[pitch context model](pitch-context-model.md) from the training data already extracted to
-the work folder (no GPU, a few minutes) and sets it as Pitch Context Model in the settings.
-Only one training runs at a time.
+**Train...** next to the Pitch Context Model field opens a window of its own that trains a
+[pitch context model](pitch-context-model.md) from the training data this window has
+extracted to the work folder (no GPU, a few minutes) and sets it as Pitch Context Model in
+the settings. Both windows share the Work Folder and Exclude Songs. Only one training runs
+at a time: while one runs, the other window says so and does not start.
 
 ### Using a model from a GitHub repository
 
