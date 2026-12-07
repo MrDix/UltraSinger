@@ -62,6 +62,7 @@ class TestCommandLine:
         out = capsys.readouterr().out
         assert "--title_note" in out
         assert "the note takes at most 30 characters (#TITLE keeps all of" in out
+        assert "clear or change the note" in out
 
 
 class TestFileInput:
@@ -270,78 +271,32 @@ class TestLongNames:
         assert os_helper.song_basename("Artist", "Title", NOTE) == "Artist - Title [confidence on]"
 
 
-class TestChartThatHasTheNoteAlready:
-    def test_without_title_note(self):
-        assert os_helper.without_title_note("Title [confidence on]", NOTE) == "Title"
-        assert os_helper.without_title_note("Title", NOTE) == "Title"
-        assert os_helper.without_title_note("Title[confidence on]", NOTE) == "Title[confidence on]"
-        assert os_helper.without_title_note("Title [confidence on]", "") == "Title [confidence on]"
+class TestUltraStarTxtTitleAsItIs:
+    """For a txt input the chart's title is taken as it is and gets the note once."""
 
-    def _parse(self, tmp_path, folder_name, file_name, title, note):
+    def test_a_title_that_ends_with_the_note_text(self, tmp_path):
         chart = UltrastarTxtValue()
-        chart.mp3, chart.artist, chart.title = "song.mp3", "Artist", title
-        source = tmp_path / folder_name
+        chart.mp3, chart.artist, chart.title = "song.mp3", "Artist", "Song (Live)"
+        source = tmp_path / "Artist - Song (Live)"
         source.mkdir()
-        (source / file_name).write_text("")
-        (source / "song.mp3").write_bytes(b"audio")
-        with patch("modules.Ultrastar.ultrastar_parser.parse", return_value=chart),                 patch("modules.musicbrainz_client.search_musicbrainz",
-                      return_value=SongInfo(title="x", artist="Artist")) as lookup:
-            basename, _, _, parsed, _ = parse_ultrastar_txt(
-                str(source / file_name), str(tmp_path / "out"), title_note=note)
-        return basename, parsed, lookup
-
-    def test_named_with_title_note(self, tmp_path):
-        out = "Artist - Title [confidence on]"
-        noted = "Title [confidence on]"
-        assert os_helper.named_with_title_note(str(tmp_path / "x" / f"{out}.txt"), "Artist", noted, NOTE)
-        assert os_helper.named_with_title_note(str(tmp_path / f"{out} (2)" / "song.txt"), "Artist", noted, NOTE)
-        assert not os_helper.named_with_title_note(str(tmp_path / "Songs" / "song.txt"), "Artist", noted, NOTE)
-        assert not os_helper.named_with_title_note(str(tmp_path / "x" / f"{out}.txt"), "Artist", "Title", NOTE)
-        assert not os_helper.named_with_title_note(str(tmp_path / "x" / f"{out}.txt"), "Artist", noted, "")
-        # as the names have it: without characters a file name cannot hold
-        assert os_helper.named_with_title_note(str(tmp_path / "x" / "Artist - Song live 1-2.txt"),
-                                               "Artist", "Song live: 1/2?", "live: 1/2?")
-
-    def test_a_title_that_ends_with_the_note_by_itself_is_kept(self, tmp_path):
-        basename, parsed, lookup = self._parse(tmp_path, "Songs", "song.txt", "Song (Live)", "(Live)")
-        assert parsed.title == "Song (Live)"
-        assert basename == "Artist - Song (Live) (Live)"
-        lookup.assert_called_once_with("Song (Live)", "Artist")
-
-    def test_an_earlier_output_in_a_numbered_folder(self, tmp_path):
-        basename, parsed, lookup = self._parse(tmp_path, "Artist - Title [confidence on] (1)", "song.txt",
-                                               "Title [confidence on]", NOTE)
-        assert parsed.title == "Title"
-        assert basename == "Artist - Title [confidence on]"
-
-    def test_the_note_is_applied_once_and_the_lookup_gets_the_title(self, tmp_path):
-        chart = UltrastarTxtValue()
-        chart.mp3, chart.artist, chart.title = "song.mp3", "Artist", "Title [confidence on]"
-        source = tmp_path / "Artist - Title [confidence on]"
-        source.mkdir()
-        (source / "song.txt").write_text("")
+        (source / "Artist - Song (Live).txt").write_text("")
         (source / "song.mp3").write_bytes(b"audio")
         with patch("modules.Ultrastar.ultrastar_parser.parse", return_value=chart), \
                 patch("modules.musicbrainz_client.search_musicbrainz",
-                      return_value=SongInfo(title="Title", artist="Artist")) as lookup:
+                      return_value=SongInfo(title="x", artist="Artist")) as lookup:
             basename, folder, _, parsed, _ = parse_ultrastar_txt(
-                str(source / "song.txt"), str(tmp_path / "out"), title_note=NOTE)
-        assert basename == "Artist - Title [confidence on]"
-        assert parsed.title == "Title"
-        lookup.assert_called_once_with("Title", "Artist")
-        # the re-pitched chart's #TITLE gets the note once
-        assert os_helper.noted_title(parsed.title, NOTE) == "Title [confidence on]"
+                str(source / "Artist - Song (Live).txt"), str(tmp_path / "out"), title_note="(Live)")
+        assert parsed.title == "Song (Live)"
+        lookup.assert_called_once_with("Song (Live)", "Artist")
+        assert basename == "Artist - Song (Live) (Live)"
+        assert os.path.basename(folder) == basename
+        assert os_helper.noted_title(parsed.title, "(Live)") == "Song (Live) (Live)"  # the #TITLE
 
-    def test_another_note_is_kept_in_the_title(self, tmp_path):
-        chart = UltrastarTxtValue()
-        chart.mp3, chart.artist, chart.title = "song.mp3", "Artist", "Title [other]"
-        source = tmp_path / "in"
-        source.mkdir()
-        (source / "song.txt").write_text("")
-        (source / "song.mp3").write_bytes(b"audio")
-        with patch("modules.Ultrastar.ultrastar_parser.parse", return_value=chart), \
-                patch("modules.Ultrastar.ultrastar_parser._fetch_musicbrainz_cover"):
-            basename, _, _, parsed, _ = parse_ultrastar_txt(
-                str(source / "song.txt"), str(tmp_path / "out"), title_note=NOTE)
-        assert parsed.title == "Title [other]"
-        assert basename == "Artist - Title [other] [confidence on]"
+    def test_the_repitched_title_tag(self, tmp_path):
+        source = tmp_path / "Artist - Song (Live).txt"
+        source.write_text("#TITLE:Song (Live)\n#ARTIST:Artist\n#BPM:100\n: 0 4 5 la\nE\n", encoding="utf-8")
+        from modules.Midi.MidiSegment import MidiSegment
+        out = create_ultrastar_txt_from_midi_segments(
+            str(tmp_path), str(source), "Artist - Song (Live) (Live)",
+            [MidiSegment("C4", 0.0, 1.0, "la")], title=os_helper.noted_title("Song (Live)", "(Live)"))
+        assert "#TITLE:Song (Live) (Live)\n" in open(out, encoding="utf-8").read()

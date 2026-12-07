@@ -42,6 +42,7 @@ class TestTheField:
         assert "folder" in form._title_note.toolTip() and "#TITLE" in form._title_note.toolTip()
         assert "lookup" in form._title_note.toolTip()
         assert "30 characters" in form._title_note.toolTip()
+        assert "clear or change the note" in form._title_note.toolTip()
         assert form._title_note.placeholderText().startswith("Optional")
 
     def test_not_in_the_global_settings(self):

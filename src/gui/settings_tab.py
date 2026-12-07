@@ -250,7 +250,8 @@ class ConversionSettingsForm(QWidget):
             "sources, the LLM correction and the audio file tags use the title without it. "
             "Line breaks are removed. In the folder and file names the note takes at most "
             "30 characters (a longer one is cut there; #TITLE keeps all of it). Empty: the "
-            "title stays as it is."
+            "title stays as it is. For an UltraStar txt the chart's title is kept as it is: "
+            "when converting an earlier output again, clear or change the note."
         )
         self._title_note = QLineEdit(" ".join(str(self._config.get("title_note") or "").split()))
         self._title_note.setMaxLength(self.TITLE_NOTE_MAX)

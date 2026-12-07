@@ -365,7 +365,8 @@ def print_help() -> None:
                             (song database, cover, lyrics, second lyrics database, LLM correction) and the
                             audio tags keep the title without it. Line breaks are removed. In the folder
                             and file names the note takes at most 30 characters (#TITLE keeps all of
-                            it). Off by default
+                            it). For an UltraStar txt input the chart's title is kept as it is; when
+                            converting an earlier output again, clear or change the note. Off by default
     --format_version        0.3.0|1.0.0|1.1.0|1.2.0 >> ((default) is 1.2.0)
     --linebreak_timing      yass|usdx|after_last_note: when the view changes to the next line >> ((default) is yass)
                             yass: in a pause of 2 s or more the sung line stays 1-2 s after its last note,
