@@ -1,0 +1,108 @@
+UltraSinger v0.0.0-test — Conversion Settings
+Generated: <time>
+============================================================
+
+[Input / Output]
+  Input:                    <work>/Test Artist - Moonlight Song.wav
+  Output folder:            <work>/songs/Test Artist - Moonlight Song
+  Format version:           1.2.0
+  Line break timing:        yass
+  Line splitting:           True
+  PO token used:            False
+  Download rate limit:      2000 KiB/s
+  Max video resolution:     1080p
+  Max video fps:            60 fps
+
+[Transcription]
+  Transcriber:              auto
+  Whisper model:            large-v2
+  Whisper batch size:       None
+  Whisper compute type:     auto
+  Whisper align model:      (default)
+  Separator backend:        audio_separator
+  Separator model:          model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt
+  Language:                 auto-detect → en
+  Keep numbers:             False
+  VAD onset:                0.35
+  VAD offset:               0.2
+  No-speech threshold:      0.4
+
+[Pipeline]
+  Pipeline:                 Reference-Lyrics-First (synced)
+  LRCLIB synced lyrics:     found
+  Synced lyrics checked:    no (--disable_synced_lyrics_check)
+  Language detection:        Whisper tiny (fast) -> en
+  Language used:             en
+
+[Post-Processing]
+  Hyphenation:              True
+  Vocal separation:         True
+  Quantize to key:          True
+  Vocal center correction:  True
+  Onset correction:         True
+  Phoneme word starts:      True (no word starts earlier)
+  Heard word starts:        True (not run, it needs a segmentation model)
+  Syllable split:           False
+  Vocal gap fill:           False
+  Pitch-change split:       True
+  Reference lyrics:         True
+  Pitcher backend:          swiftf0
+  Pitch-based notes:        False
+  Octave spike snap:        False
+  Octave consistency:       False
+  Segmentation model:       (none, word-based notes)
+  Pitch context:            off
+  Chart confidence:         not estimated (no model)
+  Freestyle detection:      True
+  Noise reduction:          20 dB
+  Noise floor:              -80 dB
+  Noise floor tracking:     True
+
+[Overrides]
+  BPM override:             120.0
+  Octave shift:             (none)
+
+[Output Options]
+  Create MIDI:              True
+  Create plots:             False
+  Create audio chunks:      False
+  Create karaoke:           True
+  Write metadata tags:      False
+  Keep audio in video:      False
+  Keep cache:               False
+  Cache folder:             default
+
+[Device]
+  PyTorch device:           cpu
+  Force CPU:                False
+  Force Whisper CPU:        False
+  cuDNN deterministic:      False
+  cuDNN benchmark:          False
+  Deterministic algorithms: False
+  CUBLAS_WORKSPACE_CONFIG:  (not set)
+  Non-deterministic ops:    none detected
+
+[Refinement]
+  Enabled:                  True
+  Pitch refinement:         True
+  Timing refinement:        True
+  GAP refinement:           True
+  Hit ratio threshold:      0.4
+  Timing threshold:         30.0 ms
+  Chart style:              singable
+  ptAKF refit:              False
+  Golden notes:             False
+  Vocal runs as notes:      False
+
+[Lyrics Lookup]
+  Enabled:                  True
+  Lyrics file:              none
+  Lyrics sources folder:    <work>/no_lyrics_sources
+  Repository plugins:       off
+
+[LLM Lyric Correction]
+  Enabled:                  False
+
+[Remote Speech-to-Text]
+  Enabled:                  False
+
