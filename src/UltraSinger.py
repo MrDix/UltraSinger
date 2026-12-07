@@ -3904,7 +3904,6 @@ def init_settings(argv: list[str]) -> Settings:
     return settings
 
 
-#For convenience, made True/False options into noargs
 def _print_remote_stt_option() -> None:
     """The option line of remote speech-to-text, with a note when it kept the
     OpenAI-compatible endpoint for its key (see ``_keep_the_endpoint_of_its_key``)."""
@@ -3935,6 +3934,7 @@ def _keep_the_endpoint_of_its_key() -> None:
         settings.remote_stt_provider_kept_for_key = True
 
 
+#For convenience, made True/False options into noargs
 def arg_options():
     short = "hi:o:amv:"
     long = [

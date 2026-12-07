@@ -203,9 +203,11 @@ def parse_ultrastar_txt(input_file_path: str, output_folder_path: str,
     ``os_helper.noted_title``); the returned chart keeps its own title, without
     that note when an earlier conversion with the same note wrote it."""
     ultrastar_class = parse(input_file_path)
-    # A chart an earlier conversion with the same note wrote has the note in its #TITLE
-    # already: without it, the title is looked up as it is and gets the note once
-    if title_note and ultrastar_class.title:
+    # A chart an earlier conversion with the same note wrote (named with the note) has
+    # the note in its #TITLE already: without it, the title is looked up as it is and
+    # gets the note once. Another chart keeps its title ("Song (Live)" with "(Live)").
+    if title_note and ultrastar_class.title and os_helper.named_with_title_note(
+            input_file_path, (ultrastar_class.artist or "").strip(), ultrastar_class.title.strip(), title_note):
         title = os_helper.without_title_note(ultrastar_class.title.strip(), title_note)
         if title != ultrastar_class.title.strip():
             ultrastar_class.title = title

@@ -248,7 +248,9 @@ class ConversionSettingsForm(QWidget):
             "song selection, e.g. \"[confidence on]\", or details of a live performance noted. "
             "Nothing else changes: the song database and cover lookup, the lyrics lookups and "
             "sources, the LLM correction and the audio file tags use the title without it. "
-            "Line breaks are removed. Empty: the title stays as it is."
+            "Line breaks are removed. In the folder and file names the note takes at most "
+            "30 characters (a longer one is cut there; #TITLE keeps all of it). Empty: the "
+            "title stays as it is."
         )
         self._title_note = QLineEdit(" ".join(str(self._config.get("title_note") or "").split()))
         self._title_note.setMaxLength(self.TITLE_NOTE_MAX)

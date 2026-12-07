@@ -2,7 +2,9 @@
 
 import hashlib
 import os
+import re
 import shutil
+from pathlib import Path
 
 from modules.console_colors import ULTRASINGER_HEAD, red_highlighted
 
@@ -125,11 +127,34 @@ def noted_title(title: str, note: str | None) -> str:
 
 def without_title_note(title: str, note: str | None) -> str:
     """``title`` without the title note at its end (with the space before it), e.g.
-    the #TITLE of a chart an earlier conversion with the same note wrote; else ``title``."""
+    the #TITLE of a chart an earlier conversion with the same note wrote; else
+    ``title``. Only for a chart that is such an output (see ``named_with_title_note``):
+    a title may end with the same words by itself, e.g. "Song (Live)"."""
     note = clean_title_note(note)
     if note and title.endswith(f" {note}"):
         return title[:-len(note) - 1].rstrip()
     return title
+
+
+def title_note_for_names(note: str | None) -> str:
+    """The title note as ``song_basename`` puts it into names: valid in a file name
+    and at most ``MAX_NOTE_NAME_CHARS`` characters; ``""`` for none."""
+    safe_note = _path_safe(clean_title_note(note))
+    if utf16_len(safe_note) > MAX_NOTE_NAME_CHARS:
+        safe_note = utf16_prefix(safe_note, MAX_NOTE_NAME_CHARS).rstrip(" .")
+    return safe_note
+
+
+def named_with_title_note(chart_path: str, artist: str, title: str, note: str | None) -> bool:
+    """Whether the chart file ``chart_path`` of ``artist`` and ``title`` is an output
+    of a conversion with the title note: ``title`` ends with the note, and the file
+    or its folder (also numbered, "... (1)") has the name ``song_basename`` gives the
+    title without the note and the note."""
+    if not title_note_for_names(note) or without_title_note(title, note) == title:
+        return False
+    name = song_basename(artist, without_title_note(title, note), note)
+    path = Path(chart_path)
+    return name in (path.stem, re.sub(r" \(\d+\)$", "", path.parent.name))
 
 
 def song_basename(artist: str, title: str, note: str | None = None) -> str:
@@ -141,9 +166,7 @@ def song_basename(artist: str, title: str, note: str | None = None) -> str:
     whole at its end; a note itself takes at most ``MAX_NOTE_NAME_CHARS`` characters
     of the name (a longer one is cut there). Without a note the name is that of
     ``sanitize_filename``."""
-    safe_note = _path_safe(clean_title_note(note))
-    if utf16_len(safe_note) > MAX_NOTE_NAME_CHARS:
-        safe_note = utf16_prefix(safe_note, MAX_NOTE_NAME_CHARS).rstrip(" .")
+    safe_note = title_note_for_names(note)
     if not safe_note:
         return sanitize_filename(f"{artist} - {title}")
     head = cap_name_length(_path_safe(f"{artist} - {title}"), MAX_NAME_CHARS - utf16_len(safe_note) - 1)

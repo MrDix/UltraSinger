@@ -517,7 +517,9 @@ _Not all options working now!_
                             only in the song folder name, its file names and the chart's #TITLE, so that
                             conversions of one song with other settings can be told apart. Every lookup
                             (song database, cover, lyrics, second lyrics database, LLM correction) and the
-                            audio tags keep the title without it. Line breaks are removed. Off by default
+                            audio tags keep the title without it. Line breaks are removed. In the folder
+                            and file names the note takes at most 30 characters (#TITLE keeps all of
+                            it). Off by default
     --format_version        0.3.0|1.0.0|1.1.0|1.2.0 >> ((default) is 1.2.0)
     --linebreak_timing      yass|usdx|after_last_note: when the view changes to the next line >> ((default) is yass)
                             yass: in a pause of 2 s or more the sung line stays 1-2 s after its last note,
@@ -898,7 +900,7 @@ To convert the same song several times with different settings and tell the char
 -i "Artist - Title.mp3" --title_note "[confidence on]"
 ```
 
-makes the folder `Artist - Title [confidence on]` with the files `Artist - Title [confidence on].txt`, `.mp3`, ` [CO].jpg` and so on, and the chart's header `#TITLE:Title [confidence on]` (also for a link). The re-pitch of an UltraStar txt puts the note into the folder name, the name of the new txt and its `#TITLE`; the audio and the other files keep the names the chart refers to. A txt whose `#TITLE` already ends with the same note (from an earlier conversion with it) gets the note once, and its title is looked up without it. A long name is shortened before the note, so the note stays whole; a note takes at most 30 characters of the name (the folder name has at most 60), a longer one is cut there. Nothing else changes: the song database and cover lookup, the lyrics lookups and your lyrics sources, the second lyrics database and the LLM correction all get the title without the note (remote speech-to-text gets no title), and so do the metadata tags written into the audio files and the sheet music. Line breaks in the note are removed. The settings info file has a line `Title note:`.
+makes the folder `Artist - Title [confidence on]` with the files `Artist - Title [confidence on].txt`, `.mp3`, ` [CO].jpg` and so on, and the chart's header `#TITLE:Title [confidence on]` (also for a link). The re-pitch of an UltraStar txt puts the note into the folder name, the name of the new txt and its `#TITLE`; the audio and the other files keep the names the chart refers to. A txt that is the output of an earlier conversion with the same note (its `#TITLE` ends with the note, and the txt or its folder, also a numbered one, has the name such a conversion gives it) gets the note once, and its title is looked up without it; any other txt keeps its title as it is, also one that ends with the same words ("Song (Live)" with the note "(Live)" becomes "Song (Live) (Live)"). A hand-made chart named exactly like such an output is taken for one. A long name is shortened before the note, so the note stays whole; a note takes at most 30 characters of the folder and file names (the folder name has at most 60), a longer one is cut there; `#TITLE` keeps the whole note. Nothing else changes: the song database and cover lookup, the lyrics lookups and your lyrics sources, the second lyrics database and the LLM correction all get the title without the note (remote speech-to-text gets no title), and so do the metadata tags written into the audio files and the sheet music. Line breaks in the note are removed. The settings info file has a line `Title note:`.
 
 - **In the GUI:** the settings of a song in the queue (the gear on its row) have the field **Title Note** at the top. It belongs to that song only (a note in the global settings is never used), and a saved queue file keeps it.
 

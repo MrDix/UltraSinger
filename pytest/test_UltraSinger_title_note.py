@@ -59,7 +59,9 @@ class TestCommandLine:
     def test_in_the_help(self, capsys):
         from modules.common_print import print_help
         print_help()
-        assert "--title_note" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "--title_note" in out
+        assert "the note takes at most 30 characters (#TITLE keeps all of" in out
 
 
 class TestFileInput:
@@ -275,10 +277,47 @@ class TestChartThatHasTheNoteAlready:
         assert os_helper.without_title_note("Title[confidence on]", NOTE) == "Title[confidence on]"
         assert os_helper.without_title_note("Title [confidence on]", "") == "Title [confidence on]"
 
+    def _parse(self, tmp_path, folder_name, file_name, title, note):
+        chart = UltrastarTxtValue()
+        chart.mp3, chart.artist, chart.title = "song.mp3", "Artist", title
+        source = tmp_path / folder_name
+        source.mkdir()
+        (source / file_name).write_text("")
+        (source / "song.mp3").write_bytes(b"audio")
+        with patch("modules.Ultrastar.ultrastar_parser.parse", return_value=chart),                 patch("modules.musicbrainz_client.search_musicbrainz",
+                      return_value=SongInfo(title="x", artist="Artist")) as lookup:
+            basename, _, _, parsed, _ = parse_ultrastar_txt(
+                str(source / file_name), str(tmp_path / "out"), title_note=note)
+        return basename, parsed, lookup
+
+    def test_named_with_title_note(self, tmp_path):
+        out = "Artist - Title [confidence on]"
+        noted = "Title [confidence on]"
+        assert os_helper.named_with_title_note(str(tmp_path / "x" / f"{out}.txt"), "Artist", noted, NOTE)
+        assert os_helper.named_with_title_note(str(tmp_path / f"{out} (2)" / "song.txt"), "Artist", noted, NOTE)
+        assert not os_helper.named_with_title_note(str(tmp_path / "Songs" / "song.txt"), "Artist", noted, NOTE)
+        assert not os_helper.named_with_title_note(str(tmp_path / "x" / f"{out}.txt"), "Artist", "Title", NOTE)
+        assert not os_helper.named_with_title_note(str(tmp_path / "x" / f"{out}.txt"), "Artist", noted, "")
+        # as the names have it: without characters a file name cannot hold
+        assert os_helper.named_with_title_note(str(tmp_path / "x" / "Artist - Song live 1-2.txt"),
+                                               "Artist", "Song live: 1/2?", "live: 1/2?")
+
+    def test_a_title_that_ends_with_the_note_by_itself_is_kept(self, tmp_path):
+        basename, parsed, lookup = self._parse(tmp_path, "Songs", "song.txt", "Song (Live)", "(Live)")
+        assert parsed.title == "Song (Live)"
+        assert basename == "Artist - Song (Live) (Live)"
+        lookup.assert_called_once_with("Song (Live)", "Artist")
+
+    def test_an_earlier_output_in_a_numbered_folder(self, tmp_path):
+        basename, parsed, lookup = self._parse(tmp_path, "Artist - Title [confidence on] (1)", "song.txt",
+                                               "Title [confidence on]", NOTE)
+        assert parsed.title == "Title"
+        assert basename == "Artist - Title [confidence on]"
+
     def test_the_note_is_applied_once_and_the_lookup_gets_the_title(self, tmp_path):
         chart = UltrastarTxtValue()
         chart.mp3, chart.artist, chart.title = "song.mp3", "Artist", "Title [confidence on]"
-        source = tmp_path / "in"
+        source = tmp_path / "Artist - Title [confidence on]"
         source.mkdir()
         (source / "song.txt").write_text("")
         (source / "song.mp3").write_bytes(b"audio")
