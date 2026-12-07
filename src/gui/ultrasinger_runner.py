@@ -685,10 +685,14 @@ class UltraSingerRunner(QObject):
         # Remote speech-to-text (Whisper alternative)
         if config.get("remote_stt"):
             args.append("--remote_stt")
+            # Always named: the command line's default provider may not be the chosen one
             if config.get("remote_stt_provider") == "gemini":
                 args.extend(["--remote_stt_provider", "gemini"])
                 if config.get("remote_stt_gemini_model"):
                     args.extend(["--remote_stt_gemini_model", config["remote_stt_gemini_model"]])
+            else:
+                # (as build_env: any other value is the OpenAI-compatible endpoint)
+                args.extend(["--remote_stt_provider", "openai-compatible"])
             if config.get("remote_stt_api_base_url"):
                 args.extend(["--remote_stt_api_base_url", config["remote_stt_api_base_url"]])
             # The API key goes through the environment (build_env)

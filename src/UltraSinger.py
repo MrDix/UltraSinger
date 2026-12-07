@@ -2834,6 +2834,13 @@ def _transcribe_remote(process_data, lang_source: str) -> tuple["RemoteTranscrip
             remote_api_key = settings.remote_stt_gemini_api_key or os.environ.get(
                 "ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", ""
             )
+            if not remote_api_key and (settings.remote_stt_api_key
+                                       or os.environ.get("ULTRASINGER_REMOTE_STT_API_KEY")):
+                # A key of the OpenAI-compatible endpoint, which was the default provider before
+                print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the remote STT provider is the hosted "
+                      f"multimodal model (gemini, the default), and only a key of the OpenAI-compatible "
+                      f"endpoint is set: for that endpoint add "
+                      f"{blue_highlighted('--remote_stt_provider openai-compatible')}")
         else:
             remote_api_key = settings.remote_stt_api_key or os.environ.get(
                 "ULTRASINGER_REMOTE_STT_API_KEY", ""

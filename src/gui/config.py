@@ -109,9 +109,10 @@ _DEFAULTS = {
     "llm_retry_max": 3,
     # Remote speech-to-text (Whisper alternative; the notes are timed locally)
     "remote_stt": False,
-    # "openai-compatible" (base URL + model below) or "gemini" (a hosted
-    # multimodal model; text only, the local transcription still runs)
-    "remote_stt_provider": "openai-compatible",
+    # "gemini" (a hosted multimodal model; text only, the local transcription
+    # still runs; the default: it heard sung lyrics best) or "openai-compatible"
+    # (base URL + model below). A saved value is kept (see load_config).
+    "remote_stt_provider": "gemini",
     "remote_stt_gemini_model": "gemini-flash-latest",
     "remote_stt_api_base_url": "https://api.groq.com/openai/v1",
     "remote_stt_api_key": "",  # stored in system keyring, never written to config.json
@@ -523,6 +524,11 @@ def load_config() -> dict:
     # provider list gets one: a list the user has emptied stays empty.
     if "llm_providers" not in stored:
         _migrate_single_llm_to_provider(config)
+
+    # Remote speech-to-text switched on before there was a choice of provider used
+    # the OpenAI-compatible endpoint: it keeps it (the default is the hosted model now)
+    if stored.get("remote_stt") is True and "remote_stt_provider" not in stored:
+        config["remote_stt_provider"] = "openai-compatible"
 
     # Migrate the legacy on/off "octave_consistency" switch
     config["octave_consistency"] = octave_consistency_choice(config.get("octave_consistency"))

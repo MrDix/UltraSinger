@@ -160,10 +160,10 @@ class Settings:
     # forced-alignment model; the remote times only place the lines (see
     # docs/remote-stt-design.md).
     remote_stt = False  # Enable remote STT as a lyrics-source fallback
-    # "openai-compatible" (/audio/transcriptions at remote_stt_api_base_url) or
-    # "gemini" (a hosted multimodal model: text only, its lines placed by the
-    # words of the local transcription, which then runs as without remote STT)
-    remote_stt_provider: str = "openai-compatible"
+    # "gemini" (the default: a hosted multimodal model, text only, its lines
+    # placed by the words of the local transcription, which then runs as without
+    # remote STT) or "openai-compatible" (/audio/transcriptions at remote_stt_api_base_url)
+    remote_stt_provider: str = "gemini"
     remote_stt_gemini_model: str = "gemini-flash-latest"  # model id for the "gemini" provider
     # its own key (never the one of the other provider), or set the
     # ULTRASINGER_REMOTE_STT_GEMINI_API_KEY env var

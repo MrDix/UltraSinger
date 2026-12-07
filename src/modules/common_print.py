@@ -69,9 +69,9 @@ def print_help() -> None:
                             and the hyphenation. Without it the language is detected: by the
                             transcription when it runs (this replaces any earlier guess), else quickly
                             via Whisper tiny (~2-3s). Only when found synced lyrics let the
-                            transcription be skipped (without --remote_stt, or with --remote_stt_provider
-                            gemini, which keeps the local transcription), the language metadata of
-                            a video URL is used instead.
+                            transcription be skipped (without remote speech-to-text of the
+                            OpenAI-compatible provider, which replaces the local transcription), the
+                            language metadata of a video URL is used instead.
                             WARNING: setting this for non-matching songs will degrade
                             alignment quality (e.g. --language en for German songs).
     --whisper_batch_size    Segments processed in parallel. 'auto' (default) scales to GPU VRAM: 16 (~8GB and larger) / 8 (5-7GB) / 4 (smaller). Lower manually if still low on GPU mem: slower, but transcription is UNCHANGED (the safe lever)
@@ -231,8 +231,9 @@ def print_help() -> None:
                             song is transcribed too (also when synced lyrics were found), and its words
                             check the lines: a line sung far from its time moves there, and a sung part
                             the lyrics lack (incomplete lyrics) gets the transcribed words. Not with
-                            --remote_stt (it runs with --remote_stt_provider gemini, which keeps the
-                            local transcription); turning it off saves the time of the transcription.
+                            --remote_stt --remote_stt_provider openai-compatible (it runs with the
+                            default provider gemini, which keeps the local transcription); turning it
+                            off saves the time of the transcription.
 
     [freestyle detection]
     --disable_freestyle_detection   Chart every note with a pitch. Enabled by default: notes that are sung
@@ -310,7 +311,7 @@ def print_help() -> None:
     [llm lyric correction]
     --llm_correct           Enable LLM-based lyric correction (requires API key). It corrects the words of
                             the local transcription, so it does not run when that is skipped (synced
-                            lyrics found before it, --remote_stt).
+                            lyrics found before it, --remote_stt_provider openai-compatible).
     --llm_api_base_url      OpenAI-compatible API base URL >> ((default) is https://api.openai.com/v1)
     --llm_api_key           API key for LLM service (or set LLM_API_KEY env var)
     --llm_model             LLM model name >> ((default) is gpt-4o-mini)
@@ -319,25 +320,26 @@ def print_help() -> None:
     --llm_retry_max         Maximum retries per text chunk >> ((default) is 3)
 
     [remote speech-to-text]
-    --remote_stt                 Enable remote (cloud) speech-to-text as a Whisper alternative
-                                  for GPU-less machines. Sends audio to an OpenAI-compatible
-                                  "/audio/transcriptions" endpoint (requires API key) and gets
-                                  the text back, with rough word times that only place the
-                                  lines (of the text, and of LRCLIB plain lyrics): the notes
-                                  are still always timed locally via wav2vec2 forced alignment.
-                                  Tried as a fallback after LRCLIB lyrics and before local
-                                  Whisper. Falls open to local Whisper on any failure.
+    --remote_stt                 Enable remote (cloud) speech-to-text (disabled by default): a service
+                                  writes down the sung lyrics when no found lyrics make the notes
+                                  (requires an API key of the provider, see --remote_stt_provider).
+                                  The notes are always timed locally via wav2vec2 forced alignment.
+                                  Falls open to the local transcription on any failure.
                                   Privacy note: the song's audio is uploaded to a third-party
                                   service — only enable this if you accept that.
-    --remote_stt_provider        openai-compatible|gemini >> ((default) is openai-compatible)
-                                  openai-compatible: the "/audio/transcriptions" endpoint at
-                                  --remote_stt_api_base_url, as above.
+    --remote_stt_provider        gemini|openai-compatible >> ((default) is gemini)
                                   gemini: a hosted multimodal model (generativelanguage.googleapis.com)
-                                  transcribes the sung lyrics, one sung line per line. It gives no
-                                  times, so the local transcription runs as without --remote_stt
-                                  (its words place the lines, also those of plain lyrics); the
-                                  remote text only replaces its text when no found lyrics could be
-                                  aligned (no audio is sent when they could). Has its own API key.
+                                  transcribes the sung lyrics, one sung line per line (best results
+                                  in our tests). It gives no times, so the local transcription runs
+                                  as without --remote_stt (its words place the lines, also those of
+                                  plain lyrics); the remote text only replaces its text when no found
+                                  lyrics could be aligned (no audio is sent when they could). Key:
+                                  --remote_stt_gemini_api_key.
+                                  openai-compatible: the "/audio/transcriptions" endpoint at
+                                  --remote_stt_api_base_url (key: --remote_stt_api_key). It replaces
+                                  the local transcription (useful without a capable GPU) and gives
+                                  rough word times that only place the lines (of its text, and of
+                                  LRCLIB plain lyrics). Tried after LRCLIB lyrics.
                                   Privacy note: the song's audio (vocals) is uploaded to the provider.
     --remote_stt_gemini_model    Model id for --remote_stt_provider gemini >> ((default) is gemini-flash-latest)
     --remote_stt_gemini_api_key  API key for --remote_stt_provider gemini, its own key (or set the

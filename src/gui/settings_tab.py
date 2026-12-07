@@ -34,6 +34,7 @@ from .config import _DEFAULTS, limit_setting, octave_consistency_choice
 from .models import LLMProvider
 from .own_lyrics import lyrics_sources_folder, read_lyrics_text
 from .widgets import SettingsCard, ToggleSwitch
+from .widgets.help_button import HelpButton
 from .widgets.llm_provider_list import _ModelFetcher, filter_stt_models, start_model_fetch
 
 logger = logging.getLogger(__name__)
@@ -112,8 +113,46 @@ _OCTAVE_CONSISTENCY_CHOICES = (
 
 # "Remote Speech-to-Text" providers: (shown text, config value)
 _REMOTE_STT_PROVIDER_CHOICES = (
-    ("OpenAI-compatible endpoint", "openai-compatible"),
     ("Hosted multimodal model (gemini)", "gemini"),
+    ("OpenAI-compatible endpoint", "openai-compatible"),
+)
+
+# The explanation behind the "?" of the Remote Speech-to-Text card
+REMOTE_STT_HELP = (
+    "<h3>Remote speech-to-text</h3>"
+    "<p>Remote speech-to-text lets a service on the internet write down the sung lyrics. "
+    "UltraSinger only uses it when the lyrics are not found elsewhere: when synced or plain "
+    "lyrics of a lyrics database (or your own lyrics) make the notes, it is not asked and no "
+    "audio is sent. The notes are always timed on this computer.</p>"
+    "<p>When it is asked, the song's vocal audio is sent to the provider. A provider charges "
+    "per use (depending on your plan there) and needs an API key, which is stored in the "
+    "system keyring, never in the settings file.</p>"
+    "<h3>The two kinds of provider</h3>"
+    "<ul>"
+    "<li><b>Hosted multimodal model</b> (default): a hosted model that hears the vocals and "
+    "writes the sung lines. It gives no times, so the local transcription still runs and "
+    "places the lines; the model is only asked when no found lyrics could be aligned, and "
+    "its text then replaces the text of the local transcription.</li>"
+    "<li><b>OpenAI-compatible endpoint</b>: a speech-to-text service with the OpenAI-style "
+    "interface (API Base URL and Model below). It replaces the local transcription and gives "
+    "rough word times that place its lines. Useful on a computer without a capable GPU.</li>"
+    "</ul>"
+    "<h3>What we measured</h3>"
+    "<p>The hosted multimodal model gave the best results in our tests. Word error rate "
+    "against the lyrics of hand-made reference charts: <b>21.3 %</b> against 26.9 % for the "
+    "local transcription over all test songs, and <b>12.6 %</b> against 31.3 % on German "
+    "songs. On the chart benchmark of 100 songs with Lyrics Lookup switched off, the lyrics "
+    "agreed 5.3 points better and 6.0 points more words were found, word starts were 2 points "
+    "better, and the notes stayed the same.</p>"
+    "<p>So the hosted multimodal model is the recommended first choice.</p>"
+    "<h3>Getting started</h3>"
+    "<ol>"
+    "<li>Switch on <b>Enable Remote Speech-to-Text</b>. The provider <b>Hosted multimodal "
+    "model (gemini)</b> is already chosen.</li>"
+    "<li>Enter its <b>API Key</b>: an API key for the provider's Generative Language API, "
+    "which you create in the provider's developer console.</li>"
+    "<li>Save the settings.</li>"
+    "</ol>"
 )
 
 # The key of each remote speech-to-text provider (its own secret in the keyring)
@@ -1312,18 +1351,22 @@ class ConversionSettingsForm(QWidget):
         ``filter_stt_models``.
         """
         card = SettingsCard("Remote Speech-to-Text")
+        self._remote_stt_help = HelpButton(
+            "Remote Speech-to-Text", REMOTE_STT_HELP,
+            "What remote speech-to-text does, which provider to choose and how to start.")
+        card.add_header_widget(self._remote_stt_help)
 
         self._remote_stt = ToggleSwitch(
             checked=self._config.get("remote_stt", False)
         )
         card.add_toggle_row("Enable Remote Speech-to-Text", self._remote_stt,
-                           "Send audio to an external OpenAI-compatible speech-to-text "
-                           "API (e.g. Groq's Whisper endpoint) instead of running local "
-                           "Whisper. Useful on machines without a capable GPU. The notes are "
-                           "always timed locally — the remote service gives the transcript "
-                           "text, and rough word times that only place its lines and those "
-                           "of plain lyrics. Your audio leaves this machine when enabled "
-                           "(not when synced lyrics make the notes).",
+                           "Let a speech-to-text service on the internet write down the sung "
+                           "lyrics when no found lyrics make the notes. Off by default; the "
+                           "provider chosen below is the hosted multimodal model, so switching "
+                           "this on and entering its API Key is enough. The notes are always "
+                           "timed locally. Your audio leaves this machine when the service is "
+                           "asked (not when found lyrics make the notes). The ? at the top "
+                           "right explains the providers.",
                            reset_callback=lambda: self._remote_stt.setChecked(
                                _DEFAULTS["remote_stt"]))
 
@@ -1332,15 +1375,16 @@ class ConversionSettingsForm(QWidget):
             self._remote_stt_provider.addItem(text, value)
         self._set_remote_stt_provider(self._config.get("remote_stt_provider"))
         card.add_row("Provider", self._remote_stt_provider,
-                     "'OpenAI-compatible endpoint' (default): the API Base URL and Model "
-                     "below. 'Hosted multimodal model': the vocals go to a hosted "
+                     "'Hosted multimodal model' (default): the vocals go to a hosted "
                      "multimodal model (generativelanguage.googleapis.com), which "
                      "heard sung lyrics clearly better than the local transcriber on "
                      "a benchmark. It gives no times, so the local transcription still "
                      "runs and its words place the lines; the model is only asked when "
                      "no found lyrics could be aligned, and its text then replaces the "
-                     "local transcription's. It has its own API Key (below, while it is chosen). Your audio leaves "
-                     "this machine when the model is asked.",
+                     "local transcription's. It has its own API Key (below, while it is chosen). "
+                     "'OpenAI-compatible endpoint': the API Base URL and Model below; it "
+                     "replaces the local transcription. Your audio leaves this machine when "
+                     "the service is asked.",
                      reset_callback=lambda: self._set_remote_stt_provider(
                          _DEFAULTS["remote_stt_provider"]))
 
