@@ -3,6 +3,7 @@
 import hashlib
 import os
 import shutil
+import unicodedata
 
 from modules.console_colors import ULTRASINGER_HEAD, red_highlighted
 
@@ -109,10 +110,16 @@ def _path_safe(fname: str) -> str:
 MAX_NOTE_NAME_CHARS = MAX_NAME_CHARS // 2
 
 
+# Characters a title note cannot hold, replaced by a space: control characters (e.g. NUL,
+# which no command line can hold), lone surrogates and line or paragraph separators.
+# Format characters (e.g. the zero-width joiner of an emoji sequence) are kept.
+_NOT_IN_A_NOTE = ("Cc", "Cs", "Zl", "Zp")
+
+
 def clean_title_note(note: str | None) -> str:
     """The title note (``--title_note``) as it is added: on one line, without
     control characters (e.g. NUL) and surrounding or repeated spaces; ``""`` for none."""
-    text = "".join(char if char.isprintable() else " " for char in (note or ""))
+    text = "".join(" " if unicodedata.category(char) in _NOT_IN_A_NOTE else char for char in (note or ""))
     return " ".join(text.split())
 
 

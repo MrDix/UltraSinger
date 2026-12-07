@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import unicodedata
 import tempfile
 import time
 from pathlib import Path
@@ -372,13 +373,19 @@ def octave_consistency_choice(value) -> str:
     return value if value in ("all", "off") else "model"
 
 
+# Characters a title note cannot hold, replaced by a space: control characters (e.g. NUL,
+# which no command line can hold), lone surrogates and line or paragraph separators.
+# Format characters (e.g. the zero-width joiner of an emoji sequence) are kept.
+_NOT_IN_A_NOTE = ("Cc", "Cs", "Zl", "Zp")
+
+
 def clean_title_note(value) -> str:
     """The title note of a song as the conversion gets it (as
     modules.os_helper.clean_title_note): on one line, without control characters
     (e.g. NUL, which no command line can hold) and surrounding or repeated spaces."""
     if not isinstance(value, str):
         return ""
-    text = "".join(char if char.isprintable() else " " for char in value)
+    text = "".join(" " if unicodedata.category(char) in _NOT_IN_A_NOTE else char for char in value)
     return " ".join(text.split())
 
 

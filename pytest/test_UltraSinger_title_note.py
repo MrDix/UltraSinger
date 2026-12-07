@@ -307,6 +307,19 @@ class TestControlCharactersOnTheCommandLine:
         assert os_helper.clean_title_note(f"[a{chr(0)}b]{chr(31)}") == "[a b]"
         assert us.init_settings(["-i", "test.mp3", "--title_note", chr(0)]).title_note is None
 
+    def test_invisible_characters_of_a_text_are_kept(self):
+        """Format characters (a zero-width non-joiner in a word, the joiner of an emoji
+        sequence) and characters of any Unicode version stay; line separators do not."""
+        from gui.config import clean_title_note as gui_clean
+
+        zwnj, zwj = chr(0x200C), chr(0x200D)
+        for note in (f"mi{zwnj}xa", f"{chr(0x1F468)}{zwj}{chr(0x1F469)}", f"{chr(0x1FAE9)} [x]"):
+            assert os_helper.clean_title_note(note) == note
+            assert gui_clean(note) == note
+        for separator in (chr(0x2028), chr(0x2029), chr(0xD800)):
+            assert os_helper.clean_title_note(f"a{separator}b") == "a b"
+            assert gui_clean(f"a{separator}b") == "a b"
+
 
 class TestMetadataTagsOfATxtInput:
     def test_the_main_audio_of_the_chart_is_tagged(self, monkeypatch, tmp_path):
