@@ -171,6 +171,25 @@ class TestReferenceRecoveredAfterLanguageCorrection(unittest.TestCase):
         self.assertIn("Reference pipeline recovered after language correction", out)
         self.assertEqual(notes, [("hello ", 1.0, 1.4, "C4"), ("world ", 1.5, 2.0, "D4")])
 
+    def test_remote_speech_to_text_was_asked_before_the_synced_lyrics_aligned(self):
+        """What the texts about remote speech-to-text say: synced lyrics that align only after
+        the fallback transcription corrected the language make the notes, but the OpenAI-
+        compatible provider was asked (the audio sent) after their first alignment failed."""
+        reference = [us.MidiSegment("C4", 1.0, 1.4, "hello "), us.MidiSegment("D4", 1.5, 2.0, "world ")]
+        aligned = iter([[], reference])  # fast-detected language fails, the corrected one works
+        mocks = {}
+        notes, out, _ = _run(
+            _process_data(), _pitch_track([(1.0, 1.4, "C4"), (1.5, 2.0, "D4")], length=2.5),
+            _transcription([("hello ", 1.0, 1.4), ("world ", 1.5, 2.0)], "en"),
+            early_lyrics=SimpleNamespace(duration=None, synced_lyrics="[00:01.00] hello world", plain_lyrics=None),
+            fast_language=("cy", 0.95), align=lambda **kwargs: next(aligned),
+            remote=lambda **kwargs: _HEARD, mocks=mocks, remote_stt=True,
+        )
+        mocks["remote"].assert_called_once()  # asked after the first synced alignment failed
+        mocks["TranscribeAudio"].assert_called_once()  # the fallback that corrected the language
+        self.assertIn("Reference pipeline recovered after language correction", out)
+        self.assertEqual(notes, [("hello ", 1.0, 1.4, "C4"), ("world ", 1.5, 2.0, "D4")])
+
 
 class TestLanguageSourceInInfoFile(unittest.TestCase):
     """The info file names the language the transcription detected, not the metadata it replaced."""

@@ -85,8 +85,10 @@ local CTC alignment. Measured on the 89-song benchmark (share of words that
 start more than 1 s off): remote text 5.5 % -> 3.7 %, LRCLIB plain lyrics
 6.5 % -> 5.0 % (4.8 % with the words of a local transcription). For the
 plain-lyrics anchors the service is now also asked when LRCLIB plain lyrics
-were found; it is asked once per song, and never when synced lyrics made
-the notes. A service that rejects the `verbose_json` request (HTTP 400, or
+were found; it is asked once per song, and not when synced lyrics aligned at
+the first attempt (synced lyrics that align only after the fallback
+transcription corrected the language still make the notes, after the audio
+was sent). A service that rejects the `verbose_json` request (HTTP 400, or
 422 as many self-hosted servers answer) is asked once more for the text
 alone.
 
@@ -428,7 +430,7 @@ transcription; the remote text itself goes from 3.7 % to 5.5 % without line
 anchors. So with this provider the pipeline runs as without remote
 speech-to-text — the local transcription runs, checks synced lyrics and
 places the lines of plain lyrics with its words, and no audio is sent when
-found lyrics make the notes — and only when no found lyrics could be aligned
+found lyrics align at the first attempt — and only when no found lyrics could be aligned
 is the model asked: its lines are aligned like plain lyrics, placed by the
 words of the local transcription (`_align_remote_text` takes them when the
 remote answer has none), and replace the local transcription's text. When the

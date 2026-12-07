@@ -490,8 +490,8 @@ _Not all options working now!_
 
     [remote speech-to-text]
     --remote_stt                 Enable remote (cloud) speech-to-text (disabled by default): a service
-                                  writes down the sung lyrics; never asked when synced lyrics make
-                                  the notes.
+                                  writes down the sung lyrics; not asked when synced lyrics align at
+                                  the first attempt.
                                   The notes are always timed locally.
     --remote_stt_provider        gemini|openai-compatible >> ((default) is gemini)
                                   gemini: a hosted multimodal model transcribes the sung lyrics
@@ -1064,7 +1064,7 @@ UltraSinger.py -i song.mp3 --llm_correct --llm_api_base_url https://api.groq.com
 
 #### Remote Speech-to-Text (`--remote_stt`)
 
-A service on the internet writes down the sung lyrics. It is **off by default**. When synced lyrics (found or your own) make the notes, it is never asked and no audio is sent. Otherwise the separated vocal track (the whole song when the vocals are not separated) is sent: by the hosted multimodal model only when no found lyrics could be aligned at all, by the OpenAI-compatible endpoint whenever no synced lyrics make the notes, also when plain lyrics then do (its words place their lines). There are two kinds of provider:
+A service on the internet writes down the sung lyrics. It is **off by default**. When synced lyrics (found or your own) align at the first attempt, it is not asked and no audio is sent. Otherwise the separated vocal track (the whole song when the vocals are not separated) is sent: by the hosted multimodal model only when no found lyrics could be aligned, by the OpenAI-compatible endpoint whenever synced lyrics do not align at the first attempt, also when plain lyrics then make the notes (its words place their lines). Synced lyrics that align only later (after the local transcription corrected the song's language) still make the notes, but the audio may already have been sent then. There are two kinds of provider:
 
 * **The hosted multimodal model** (`--remote_stt_provider gemini`, **the default**): best results in our tests, see [below](#hosted-multimodal-model). To use it, switch remote speech-to-text on and give its API key (an API key for the provider's Generative Language API): `--remote_stt --remote_stt_gemini_api_key <key>`, or the environment variable `ULTRASINGER_REMOTE_STT_GEMINI_API_KEY`.
 * **An OpenAI-compatible endpoint** (`--remote_stt_provider openai-compatible`), described first below: it replaces the local transcription, for computers without a capable GPU.
@@ -1081,7 +1081,7 @@ In the GUI: Settings → **Remote Speech-to-Text**. The hosted multimodal model 
 3. **Remote STT text + local alignment** (only if enabled and no LRCLIB lyrics were found or could be aligned)
 4. Local transcription, Qwen3-ASR or Whisper (default fallback, and still the default when remote STT is disabled)
 
-With this provider, the local transcription is skipped: it only runs when none of the sources above could be aligned. The remote service is asked once per song, when no synced lyrics made the notes (also when synced lyrics were found but could not be aligned); when synced lyrics make the notes, no audio is sent.
+With this provider, the local transcription is skipped: it only runs when none of the sources above could be aligned. The remote service is asked once per song, when synced lyrics did not make the notes at the first attempt (also when synced lyrics were found but could not be aligned); when synced lyrics align at the first attempt, no audio is sent. Synced lyrics that align only later (after the local transcription corrected the language) still make the notes, but the audio was sent before.
 
 Any remote STT failure (network error, timeout, auth error, oversized file, empty response) fails open to the local transcription — a conversion never aborts because of it.
 
@@ -1120,7 +1120,7 @@ UltraSinger.py -i song.mp3 --remote_stt --remote_stt_provider openai-compatible
 
 **The hosted multimodal model (`--remote_stt_provider gemini`, the default).** Instead of an OpenAI-compatible endpoint, the vocals can go to a hosted multimodal model (Generative Language API, model `--remote_stt_gemini_model`, default `gemini-flash-latest`), which is asked for the sung lyrics verbatim, one sung line per line (lines that are only a section label, a description or an instrument, such as `[Verse 1]`, `(Chorus x2)` or `(Guitar solo)`, are dropped; sung backing vocals in parentheses stay). On 100 benchmark songs (vocal stems, word error rate against the lyrics of hand-made charts) it heard the lyrics clearly better than the local transcriber: 21.3 % against 26.9 % pooled, 12.6 % against 31.3 % for German songs. On the chart benchmark of 100 songs with the lyrics lookup off, the lyrics agreed 5.3 points better with it, 6.0 points more words were found and word starts were 2 points better; the notes stayed the same. It returns no times at all, so with this provider remote speech-to-text works differently:
 
-* The local transcription runs as without `--remote_stt`: synced lyrics are checked by it, the lines of plain lyrics are placed by its words, and nothing is sent when found lyrics make the notes.
+* The local transcription runs as without `--remote_stt`: synced lyrics are checked by it, the lines of plain lyrics are placed by its words, and nothing is sent when found lyrics align at the first attempt (found lyrics that align only after the local transcription corrected the language may come after the model was asked).
 * Only when no found lyrics could be aligned is the model asked; its text then replaces the text of the local transcription, each line it wrote is a line of the chart, and the words of the local transcription place these lines (the words themselves are placed by the local alignment, as always).
 * An answer the provider stops (its filter for reproduced lyrics, `RECITATION`, or its safety filter), an empty answer, an exhausted quota (HTTP 429) or used-up prepaid credit (HTTP 402), and any other HTTP error print one line and keep the local transcription. HTTP 429 and 503 ("overloaded") are tried again with the retry settings above, waiting as long as the provider asks; not when its answer names a daily quota or a quota of zero, or asks for a wait of more than 300 s (another try could not help then).
 * The audio goes inline as 16 kHz mono FLAC. A request takes about 20 MB; a longer recording (more than roughly a quarter of an hour) is sent in pieces of at most six minutes, each cut at the quietest moment of the 20 s before that length, and the transcription fails when one piece fails.

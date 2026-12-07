@@ -321,8 +321,8 @@ def print_help() -> None:
 
     [remote speech-to-text]
     --remote_stt                 Enable remote (cloud) speech-to-text (disabled by default): a service
-                                  writes down the sung lyrics; never asked when synced lyrics make
-                                  the notes (when it is asked, see --remote_stt_provider)
+                                  writes down the sung lyrics; not asked when synced lyrics align at
+                                  the first attempt (when it is asked, see --remote_stt_provider)
                                   (requires an API key of the provider, see --remote_stt_provider).
                                   The notes are always timed locally via wav2vec2 forced alignment.
                                   Falls open to the local transcription on any failure.
@@ -334,7 +334,8 @@ def print_help() -> None:
                                   in our tests). It gives no times, so the local transcription runs
                                   as without --remote_stt (its words place the lines, also those of
                                   plain lyrics); the remote text only replaces its text when no found
-                                  lyrics could be aligned (no audio is sent when they could). Key:
+                                  lyrics could be aligned (no audio is sent when they could at the
+                                  first attempt). Key:
                                   --remote_stt_gemini_api_key.
                                   openai-compatible: the "/audio/transcriptions" endpoint at
                                   --remote_stt_api_base_url (key: --remote_stt_api_key). It replaces

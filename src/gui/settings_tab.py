@@ -123,10 +123,12 @@ _REMOTE_STT_PROVIDER_CHOICES = (
 REMOTE_STT_HELP = (
     "<h3>Remote speech-to-text</h3>"
     "<p>Remote speech-to-text lets a service on the internet write down the sung lyrics. "
-    "When synced lyrics (found or your own) make the notes, it is never asked and no audio "
-    "is sent. When they cannot, the two kinds of provider differ (below): the hosted model "
-    "is only asked when no found lyrics could be aligned at all, the OpenAI-compatible "
-    "endpoint also when plain lyrics then make the notes. The notes are always timed on "
+    "When synced lyrics (found or your own) align at the first attempt, it is not asked and "
+    "no audio is sent. When they do not, the two kinds of provider differ (below): the "
+    "hosted model is only asked when no found lyrics could be aligned, the OpenAI-compatible "
+    "endpoint also when plain lyrics then make the notes. Synced lyrics that align only "
+    "later (after the local transcription corrected the song's language) still make the "
+    "notes, but the audio may already have been sent then. The notes are always timed on "
     "this computer.</p>"
     "<p>When it is asked, the separated vocal track of the song is sent to the provider (the "
     "whole song when the vocals are not separated). A provider charges "
@@ -1377,10 +1379,12 @@ class ConversionSettingsForm(QWidget):
                            "Provider, switching this on and entering its API Key is enough (if "
                            "another provider is shown there, choose it). The notes are always "
                            "timed locally. Your audio (the vocal track) leaves this machine when "
-                           "the service is asked: never when synced lyrics make the notes; the "
-                           "hosted model only when no found lyrics could be aligned, the "
-                           "OpenAI-compatible endpoint whenever no synced lyrics make the notes "
-                           "(also when plain lyrics then do). The ? at the top "
+                           "the service is asked: not when synced lyrics align at the first "
+                           "attempt; the hosted model only when no found lyrics could be "
+                           "aligned, the OpenAI-compatible endpoint whenever synced lyrics do "
+                           "not align at the first attempt (also when plain lyrics then make the "
+                           "notes, or synced lyrics align later after a language correction). "
+                           "The ? at the top "
                            "right explains the providers.",
                            reset_callback=lambda: self._remote_stt.setChecked(
                                _DEFAULTS["remote_stt"]))

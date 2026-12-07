@@ -238,16 +238,17 @@ class TestWhenAudioIsSent:
     only without any aligned lyrics, the endpoint also when plain lyrics make the notes."""
 
     def test_the_help(self):
-        assert "When synced lyrics (found or your own) make the notes, it is never asked" in REMOTE_STT_HELP
-        assert "the OpenAI-compatible endpoint also when plain lyrics then make the notes" in REMOTE_STT_HELP
+        assert "When synced lyrics (found or your own) align at the first attempt, it is not asked" in REMOTE_STT_HELP
+        assert "endpoint also when plain lyrics then make the notes" in REMOTE_STT_HELP
         assert "only asked when no found lyrics could be aligned" in REMOTE_STT_HELP
-        assert "not asked and no audio is sent" not in REMOTE_STT_HELP
+        assert "the audio may already have been sent then" in REMOTE_STT_HELP
+        assert "never asked" not in REMOTE_STT_HELP
 
     def test_the_tooltip(self):
         tip = ConversionSettingsForm(dict(_DEFAULTS))._remote_stt.toolTip()
-        assert "never when synced lyrics make the notes" in tip
-        assert "also when plain lyrics then do" in tip
-        assert "not when found lyrics make the notes" not in tip
+        assert "not when synced lyrics align at the first" in tip
+        assert "synced lyrics align later after a language correction" in tip
+        assert "never when synced" not in tip
 
     def test_the_help_text_and_readme(self):
         from pathlib import Path
@@ -258,5 +259,10 @@ class TestWhenAudioIsSent:
         readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
         for text in (out.getvalue(), readme):
             assert "when no found lyrics make the notes" not in text
-            assert "never asked when synced lyrics make" in text
-        assert "by the OpenAI-compatible endpoint whenever no synced lyrics make the notes" in readme
+            assert "never asked when synced lyrics make" not in text
+            assert "not asked when synced lyrics align at" in text
+        assert "by the OpenAI-compatible endpoint whenever synced lyrics do not align at the first attempt" in readme
+        assert "the audio may already have been sent then" in readme
+        assert "when synced lyrics make the notes, no audio is sent" not in readme
+        doc = (Path(__file__).resolve().parents[2] / "docs" / "remote-stt-design.md").read_text(encoding="utf-8")
+        assert "never when synced lyrics made" not in doc
