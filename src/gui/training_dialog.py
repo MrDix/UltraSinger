@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -41,7 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .ultrasinger_runner import ConversionWorker, _build_command, _find_project_root
+from .ultrasinger_runner import ConversionWorker, _build_command, _find_project_root, child_env
 from .widgets.log_viewer import LogViewer
 from .widgets.settings_card import SettingsCard
 
@@ -222,8 +223,7 @@ class TrainingWorker(QObject):
                 kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
             else:
                 kwargs["start_new_session"] = True
-            env = os.environ.copy()
-            env["PYTHONUNBUFFERED"] = "1"
+            env = child_env(Path(self._cwd))
             try:
                 self._process = subprocess.Popen(
                     cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
@@ -799,8 +799,23 @@ class ChartConfidenceTrainingInfo(QDialog):
     """Read-only window that tells how a chart confidence model is trained and why
     the app has no button that does it (Train... next to the Chart Confidence Model)."""
 
-    COMMAND = ('uv run python tools/train_chart_confidence.py --songs songs.npz --lines lines.npz '
-               '--out "D:\\Models\\chart_confidence.npz"')
+    ARGUMENTS = ('tools/train_chart_confidence.py --songs songs.npz --lines lines.npz'
+                 + (r' --out "D:\Models\chart_confidence.npz"' if _IS_WINDOWS
+                    else ' --out ~/models/chart_confidence.npz'))
+
+    @classmethod
+    def command(cls, project_root: Path | None = None) -> str:
+        """The command line to show, run in the UltraSinger folder: with the Python
+        that the training window would use (see ``_build_command``), written short."""
+        root = Path(project_root) if project_root is not None else _find_project_root()
+        interpreter = _build_command(root)[:-1]
+        if len(interpreter) > 1:  # uv run python
+            prefix = "uv run python"
+        elif Path(interpreter[0]).parent.parent == root / ".venv":
+            prefix = os.path.join(".venv", "Scripts" if _IS_WINDOWS else "bin", Path(interpreter[0]).name)
+        else:  # the Python running the GUI: named in full, as another one may lack the packages
+            prefix = subprocess.list2cmdline(interpreter) if _IS_WINDOWS else shlex.join(interpreter)
+        return f"{prefix} {cls.ARGUMENTS}"
 
     TEXT = (
         "<p>A chart confidence model is trained with <b>tools/train_chart_confidence.py</b> from "
@@ -837,7 +852,7 @@ class ChartConfidenceTrainingInfo(QDialog):
         self._text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self._text)
 
-        self._command = QLineEdit(self.COMMAND)
+        self._command = QLineEdit(self.command())
         self._command.setReadOnly(True)
         self._command.setToolTip("The command line of the training (run in the UltraSinger folder). "
                                  "Select it to copy it.")

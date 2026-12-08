@@ -3,6 +3,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import pytest
@@ -696,6 +697,27 @@ class TestChartConfidenceInfo(unittest.TestCase):
         self.assertIn("docs/chart-confidence.md", info._docs.text())
         from PySide6.QtCore import Qt
         self.assertTrue(info._text.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
+
+    def test_the_command_uses_the_python_of_the_environment(self):
+        root = Path("/project").resolve()
+        python = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        with patch("src.gui.training_dialog._build_command", return_value=[str(python), "UltraSinger.py"]):
+            command = ChartConfidenceTrainingInfo.command(root)
+        self.assertTrue(command.startswith(os.path.join(".venv", python.parent.name, python.name)
+                                           + " tools/train_chart_confidence.py --songs"))
+
+    def test_the_command_keeps_uv_run_without_the_environment(self):
+        with patch("src.gui.training_dialog._build_command",
+                   return_value=["/home/me/.local/bin/uv", "run", "python", "UltraSinger.py"]):
+            command = ChartConfidenceTrainingInfo.command(Path("/project"))
+        self.assertTrue(command.startswith("uv run python tools/train_chart_confidence.py"))
+
+    def test_the_command_names_another_interpreter_in_full(self):
+        python = "C:/Program Files/Python312/python.exe"
+        with patch("src.gui.training_dialog._build_command", return_value=[python, "UltraSinger.py"]):
+            command = ChartConfidenceTrainingInfo.command(Path("/project"))
+        quoted = '"' + python + '"' if sys.platform == "win32" else "'" + python + "'"
+        self.assertTrue(command.startswith(quoted + " tools/train_chart_confidence.py"))
 
     def test_the_main_window_shows_it_for_its_button(self):
         from unittest.mock import MagicMock, patch
