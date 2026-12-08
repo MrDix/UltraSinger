@@ -53,7 +53,7 @@ from modules.Audio.video_platform import (
     strip_unmatched_suffixes,
 )
 from modules.Audio.bpm import get_bpm_from_file
-from modules.name_matching import is_live_video, with_live_mark
+from modules.name_matching import is_special_version, with_cover_mark, with_live_mark
 
 from modules.console_colors import (
     ULTRASINGER_HEAD,
@@ -3276,6 +3276,9 @@ def infos_from_audio_video_input_file(
 
     song_info = search_musicbrainz(title, artist or None,
                                    duration=duration or get_duration(settings.input_file_path))
+    # As for a video URL input (-i): a cover keeps the cover mark of the video
+    # title or the title it was looked up with (see with_cover_mark)
+    song_info.title = with_cover_mark(song_info.title, video_title, title)
     if video_title:
         # As for a video URL input (-i): the song lookup may re-introduce
         # suffixes that the video title does not have; a live recording is
@@ -3319,10 +3322,11 @@ def infos_from_audio_video_input_file(
         )
 
     # Todo: Read ID3 tags
-    # As for a video URL input: a live recording's cover is the video's
-    # thumbnail, the song database's only when there is no thumbnail
+    # As for a video URL input: the cover of a live recording or of a cover
+    # is the video's thumbnail, the song database's only when there is no
+    # thumbnail
     cover_url, cover_from_video, thumbnail_tried = song_info.cover_url, False, False
-    if settings.video_url and video_title and is_live_video(video_title, song_info.title, description):
+    if settings.video_url and video_title and is_special_version(video_title, song_info.title, description):
         from modules.Audio.video_platform import download_thumbnail
         thumbnail_tried = True
         downloaded_url = download_thumbnail(
