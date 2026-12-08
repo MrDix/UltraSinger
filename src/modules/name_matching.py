@@ -260,8 +260,11 @@ def _find_cover_mark(title: str):
         mark = _COVER_BY_RE.fullmatch(part) or _COVER_END_RE.fullmatch(part)
         if mark is not None and _NO_COVER_RE.search(part):
             continue
-        # (a title of one letter, to see whether all that follows the mark is an addition to it)
-        if mark is not None and strip_title_additions("x" + title[brackets.end():]) == "x":
+        # (a title of one letter, to see whether all that follows the mark is an addition to it;
+        # a picture in brackets after it, "[Album Cover]", counts as one)
+        following = _BRACKETS_RE.sub(lambda m: " " if _NO_COVER_RE.search(m.group(0)) else m.group(0),
+                                     title[brackets.end():])
+        if mark is not None and strip_title_additions("x" + following) == "x":
             song = strip_title_additions(title[:brackets.start()])
             return (song, mark) if song else None
     return None

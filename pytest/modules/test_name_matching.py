@@ -563,3 +563,6 @@ class TestNoCoverMark(unittest.TestCase):
         self.assertEqual(cover_of("Title (Somebody Cover)"), ("Title", "Somebody"))
         self.assertEqual(cover_of("Title (Piano Cover)"), ("Title", ""))
         self.assertEqual(cover_of("Title (Album Cover) (Somebody Cover)"), ("Title (Album Cover)", "Somebody"))
+        # a picture after the mark
+        self.assertEqual(cover_of("Title (Somebody Cover) [Album Cover]"), ("Title", "Somebody"))
+        self.assertEqual(cover_of("Title (Somebody Cover) (no cover art)"), ("Title", "Somebody"))
