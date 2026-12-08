@@ -15,6 +15,7 @@ from .config import (
 from .cookie_file import copy_cookie_file, remove_cookie_file
 from .own_lyrics import own_lyrics_path, write_own_lyrics
 from .uv_locator import find_uv
+from .venv_python import venv_python, with_venv
 
 logger = logging.getLogger(__name__)
 
@@ -60,12 +61,31 @@ def redact_secrets(cmd: list[str]) -> list[str]:
 
 
 def _build_command(project_root: Path) -> list[str]:
-    """Determine the best way to invoke UltraSinger."""
+    """Determine the best way to invoke UltraSinger.
+
+    The Python of the project's ``.venv`` first (see ``venv_python``), then
+    ``uv run`` (which creates the environment if there is none yet), then the
+    Python running the GUI.
+    """
     entry = project_root / "src" / "UltraSinger.py"
+    python = venv_python(project_root)
+    if python is not None:
+        return [str(python), str(entry)]
     uv = find_uv()
     if uv:
         return [uv, "run", "python", str(entry)]
     return [sys.executable, str(entry)]
+
+
+def child_env(project_root: Path) -> dict[str, str]:
+    """Environment for a tool run by the GUI: the GUI's own, unbuffered, and with the
+    project's ``.venv`` activated when the tool runs with its Python."""
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    python = venv_python(project_root)
+    if python is not None:
+        with_venv(env, python)
+    return env
 
 
 def _with_private_cookie_copy(args: list[str]) -> tuple[list[str], Path | None]:
@@ -138,8 +158,7 @@ class ConversionWorker(QObject):
             # process is immediately visible in the GUI — without this,
             # Python block-buffers piped stdout and the user sees nothing
             # until the buffer fills (e.g. silence after demucs 100%).
-            env = os.environ.copy()
-            env["PYTHONUNBUFFERED"] = "1"
+            env = child_env(project_root)
             # Apply the GUI's current proxy settings to the child's env.
             # This is deliberately re-applied here (not just relying on the
             # app's own os.environ, set once at startup) so that proxy

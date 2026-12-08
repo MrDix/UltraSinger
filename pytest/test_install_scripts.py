@@ -58,9 +58,17 @@ def test_install_falls_back_to_the_pinned_version(script):
 # The line that puts the uv of the install scripts first on PATH, and the launcher's uv check
 LAUNCHERS = {
     "run_gui_on_windows.bat": ('set "PATH=%USERPROFILE%\\.local\\bin;', "where uv"),
-    "run_gui_on_linux.sh": ('export PATH="$HOME/.local/bin:', "if ! command -v uv"),
-    "run_gui_on_mac.command": ('export PATH="$HOME/.local/bin:', "if ! command -v uv"),
+    "run_gui_on_linux.sh": ('export PATH="$HOME/.local/bin:', "if [ -z \"$USE_VENV\" ] && ! command -v uv"),
+    "run_gui_on_mac.command": ('export PATH="$HOME/.local/bin:', "if [ -z \"$USE_VENV\" ] && ! command -v uv"),
 }
+
+# How each launcher starts the GUI with the environment's Python, and with uv
+VENV_START = {
+    "run_gui_on_windows.bat": (r'".venv\Scripts\python.exe" src\gui_main.py', r'set "PATH=%CD%\.venv\Scripts;'),
+    "run_gui_on_linux.sh": ("exec .venv/bin/python src/gui_main.py", 'export PATH="$VIRTUAL_ENV/bin:'),
+    "run_gui_on_mac.command": ("exec .venv/bin/python src/gui_main.py", 'export PATH="$VIRTUAL_ENV/bin:'),
+}
+UV_START = "uv run --extra gui python src/gui_main.py"
 
 
 @pytest.mark.parametrize("script", sorted(LAUNCHERS))
@@ -68,6 +76,31 @@ def test_gui_launcher_prefers_the_installed_uv(script):
     prefer, check = LAUNCHERS[script]
     lines = [line.strip() for line in (REPO / script).read_text(encoding="utf-8").splitlines()]
     assert _index(lines, lambda l: l.startswith(prefer)) < _index(lines, lambda l: l.startswith(check))
+
+
+@pytest.mark.parametrize("script", sorted(VENV_START))
+def test_gui_launcher_starts_with_the_environments_python(script):
+    """With a .venv the GUI starts without uv run, its scripts first on PATH; uv
+    run stays the way when there is no environment yet."""
+    start, path = VENV_START[script]
+    lines = [line.strip() for line in (REPO / script).read_text(encoding="utf-8").splitlines()]
+    venv = _index(lines, lambda l: l == start)
+    assert _index(lines, lambda l: l.startswith(path)) < venv < _index(lines, lambda l: l == UV_START)
+
+
+def test_windows_gui_launcher_needs_no_uv_with_an_environment():
+    lines = [line.strip() for line in (REPO / "run_gui_on_windows.bat").read_text(encoding="utf-8").splitlines()]
+    probe = _index(lines, lambda l: l == r'".venv\Scripts\python.exe" -c "import PySide6" >nul 2>&1 && set "USE_VENV=1"')
+    skip = _index(lines, lambda l: l == "if defined USE_VENV goto check_ffmpeg")
+    assert probe < skip < _index(lines, lambda l: l.startswith("where uv")) < _index(lines, lambda l: l == ":check_ffmpeg")
+    assert _index(lines, lambda l: l == "if defined UV_PROJECT_ENVIRONMENT goto check_uv") < probe
+
+
+@pytest.mark.parametrize("script", ["run_gui_on_linux.sh", "run_gui_on_mac.command"])
+def test_unix_gui_launcher_uses_the_environment_only_with_the_gui_packages(script):
+    text = (REPO / script).read_text(encoding="utf-8")
+    assert '.venv/bin/python -c "import PySide6" &> /dev/null; then' in text
+    assert '[ -z "$UV_PROJECT_ENVIRONMENT" ]' in text
 
 
 @pytest.mark.parametrize("script", UPDATE_SCRIPTS)

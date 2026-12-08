@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .ultrasinger_runner import ConversionWorker, _build_command, _find_project_root
+from .ultrasinger_runner import ConversionWorker, _build_command, _find_project_root, child_env
 from .widgets.log_viewer import LogViewer
 from .widgets.settings_card import SettingsCard
 
@@ -222,8 +222,7 @@ class TrainingWorker(QObject):
                 kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
             else:
                 kwargs["start_new_session"] = True
-            env = os.environ.copy()
-            env["PYTHONUNBUFFERED"] = "1"
+            env = child_env(Path(self._cwd))
             try:
                 self._process = subprocess.Popen(
                     cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
@@ -799,8 +798,10 @@ class ChartConfidenceTrainingInfo(QDialog):
     """Read-only window that tells how a chart confidence model is trained and why
     the app has no button that does it (Train... next to the Chart Confidence Model)."""
 
-    COMMAND = ('uv run python tools/train_chart_confidence.py --songs songs.npz --lines lines.npz '
-               '--out "D:\\Models\\chart_confidence.npz"')
+    COMMAND = (('.venv\\Scripts\\python.exe' if _IS_WINDOWS else '.venv/bin/python')
+               + ' tools/train_chart_confidence.py --songs songs.npz --lines lines.npz'
+               + (' --out "D:\\Models\\chart_confidence.npz"' if _IS_WINDOWS
+                  else ' --out ~/models/chart_confidence.npz'))
 
     TEXT = (
         "<p>A chart confidence model is trained with <b>tools/train_chart_confidence.py</b> from "

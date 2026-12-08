@@ -8,8 +8,17 @@ cd "$SCRIPT_DIR"
 # earlier on PATH (e.g. one installed with pip) may rewrite uv.lock in an old format
 export PATH="$HOME/.local/bin:$PATH"
 
+# The environment that the install script created is enough to start the GUI
+# when it works and has the GUI packages; uv is only needed otherwise (it then
+# creates or completes the environment)
+USE_VENV=""
+if [ -z "$UV_PROJECT_ENVIRONMENT" ] && [ -x .venv/bin/python ] &&
+        .venv/bin/python -c "import PySide6" &> /dev/null; then
+    USE_VENV=1
+fi
+
 # Check if uv is available
-if ! command -v uv &> /dev/null; then
+if [ -z "$USE_VENV" ] && ! command -v uv &> /dev/null; then
     echo "============================================================"
     echo " ERROR: uv is not installed or not in PATH."
     echo "============================================================"
@@ -51,4 +60,11 @@ fi
 # Suppress compile-time SyntaxWarnings from third-party packages (e.g. pydub)
 export PYTHONWARNINGS="ignore::SyntaxWarning"
 echo "Starting UltraSinger GUI..."
+if [ -n "$USE_VENV" ]; then
+    # Start with the environment's Python, which the install and update
+    # scripts keep up to date: no uv run for each start
+    export VIRTUAL_ENV="$SCRIPT_DIR/.venv"
+    export PATH="$VIRTUAL_ENV/bin:$PATH"
+    exec .venv/bin/python src/gui_main.py
+fi
 uv run --extra gui python src/gui_main.py
