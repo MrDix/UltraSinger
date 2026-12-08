@@ -817,11 +817,10 @@ class TestRequestLimits(unittest.TestCase):
         out = io.StringIO()
         with patch('musicbrainzngs.get_image_front', side_effect=self._overloaded) as front, redirect_stdout(out):
             self.assertEqual(get_image(releases), (None, None))
-        # Not tries for each of the 15 releases, 43 minutes: the first one is not tried again
-        # (musicbrainzngs tried it for a minute), the second one once, then the time for failed
-        # requests is used up
-        self.assertEqual(front.call_count, 2)
-        self.assertEqual(self.clock.now, 2 * 56)
+        # Not tries for each of the 15 releases, 43 minutes: musicbrainzngs tried the first one
+        # for a minute, and the lookup asks nothing more
+        self.assertEqual(front.call_count, 1)
+        self.assertEqual(self.clock.now, 56)
         self.assertEqual(out.getvalue().count("MusicBrainz does not answer"), 1)
 
     def test_quick_failure_is_tried_again(self):
@@ -835,9 +834,9 @@ class TestRequestLimits(unittest.TestCase):
         with patch('musicbrainzngs.search_recordings', side_effect=self._overloaded) as search, \
                 redirect_stdout(io.StringIO()):
             search_musicbrainz('Wanted Title', 'Wanted Artist')
-            self.assertEqual(search.call_count, 2)  # each search once: they fail slowly
+            self.assertEqual(search.call_count, 1)  # the second search of the lookup is not made
             search_musicbrainz('Wanted Title', 'Wanted Artist')
-        self.assertEqual(search.call_count, 4)
+        self.assertEqual(search.call_count, 2)
 
     def test_a_dropped_connection_is_tried_again_after_ever_longer_pauses(self):
         request = musicbrainz_client.__dict__["__musicbrainz_request"]
@@ -932,9 +931,9 @@ class TestRequestLimits(unittest.TestCase):
             return {'recording-count': 0, 'recording-list': []}
         with patch('musicbrainzngs.search_recordings', side_effect=search), redirect_stdout(io.StringIO()):
             search_musicbrainz('Wanted Title', 'Wanted Artist')
-        # Both searches of this lookup are made; the other lookup tried each of its two once
+        # Both searches of this lookup are made; the other lookup gave up after its first
         self.assertEqual(searches.count(this_thread), 2)
-        self.assertEqual(len(searches), 4)
+        self.assertEqual(len(searches), 3)
 
 
 class TestQuickLookup(unittest.TestCase):

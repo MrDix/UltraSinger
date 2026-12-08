@@ -63,7 +63,8 @@ REQUEST_TIMEOUT_SECONDS = 10
 # retrying that again, for each of up to MAX_COVER_RELEASES releases, took 43
 # minutes before "No cover art". All pauses of RETRY_PAUSES_SECONDS (62 s) fit
 # in it. Once a request was given up, the other requests of the lookup are
-# tried once only.
+# tried once only; after a request that failed slowly, none is made. (A
+# request that runs is not broken off: it can take longer than the budget.)
 FAILED_REQUESTS_SECONDS = 90
 # The same for the quick lookup
 QUICK_FAILED_REQUESTS_SECONDS = 15
@@ -136,7 +137,8 @@ def __musicbrainz_request(func, verbose: bool = True):
     (see SLOW_FAILURE_SECONDS), while the failed requests of the lookup took
     less than its budget (see FAILED_REQUESTS_SECONDS); a request that is
     given up marks the lookup as unanswered, and its later requests are tried
-    once only. ``verbose`` reports a failed request."""
+    once only (none after a slow failure). ``verbose`` reports a failed
+    request."""
     budget = getattr(_lookup, "budget", FAILED_REQUESTS_SECONDS)
     pauses = () if getattr(_lookup, "unanswered", False) else getattr(_lookup, "pauses", RETRY_PAUSES_SECONDS)
     error = None
@@ -156,7 +158,10 @@ def __musicbrainz_request(func, verbose: bool = True):
             _lookup.failed_seconds = failed_seconds + asked - started
             error = e
             if asked - started - pause >= SLOW_FAILURE_SECONDS:
-                break  # musicbrainzngs tried it again already
+                # musicbrainzngs tried it again already, for up to a few minutes: the
+                # database is overloaded or silent, and the lookup asks it nothing more
+                _lookup.failed_seconds = max(_lookup.failed_seconds, budget)
+                break
         except musicbrainzngs.musicbrainz.AuthenticationError:
             # Cover Art Archive returns 401 for some releases
             return None

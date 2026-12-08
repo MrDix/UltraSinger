@@ -1259,6 +1259,22 @@ class TestCoverOfLiveVideoUrl(unittest.TestCase):
         self.assertEqual(saved, [b"cover"])
         download.assert_not_called()
 
+    def test_a_suffix_not_in_the_file_name_goes(self):
+        """Without a video, the file name is what a suffix of the song database is checked against."""
+        process_data, _, _, _ = self._init({}, video_url=None, file_name="Artist - Title (Somebody Cover).mp3",
+                                           found_title="Title (Live)")
+        self.assertEqual(process_data.media_info.title, "Title (Somebody Cover)")
+        process_data, _, _, _ = self._init({}, video_url=None, file_name="Artist - Title (Live).mp3",
+                                           found_title="Title (Live)")
+        self.assertEqual(process_data.media_info.title, "Title (Live)")
+
+    def test_the_cover_mark_of_the_file_name_with_a_video(self):
+        """With --video_url, a cover mark of the file name that the video title does not have stays."""
+        process_data, _, download, _ = self._init({"title": "Artist - Title", "duration": 200},
+                                                  file_name="Artist - Title (Somebody Cover).mp3")
+        self.assertEqual(process_data.media_info.title, "Title (Somebody Cover)")
+        download.assert_called_once()
+
     def test_the_cover_from_the_song_database_without_a_thumbnail(self):
         process_data, saved, download, _ = self._init({"title": "Artist - Title (Live)", "duration": 200},
                                                       thumbnail="")
