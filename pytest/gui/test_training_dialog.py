@@ -712,10 +712,12 @@ class TestChartConfidenceInfo(unittest.TestCase):
             command = ChartConfidenceTrainingInfo.command(Path("/project"))
         self.assertTrue(command.startswith("uv run python tools/train_chart_confidence.py"))
 
-    def test_the_command_names_python_for_another_interpreter(self):
-        with patch("src.gui.training_dialog._build_command", return_value=["/usr/bin/python3", "UltraSinger.py"]):
+    def test_the_command_names_another_interpreter_in_full(self):
+        python = "C:/Program Files/Python312/python.exe"
+        with patch("src.gui.training_dialog._build_command", return_value=[python, "UltraSinger.py"]):
             command = ChartConfidenceTrainingInfo.command(Path("/project"))
-        self.assertTrue(command.startswith("python tools/train_chart_confidence.py"))
+        quoted = '"' + python + '"' if sys.platform == "win32" else "'" + python + "'"
+        self.assertTrue(command.startswith(quoted + " tools/train_chart_confidence.py"))
 
     def test_the_main_window_shows_it_for_its_button(self):
         from unittest.mock import MagicMock, patch

@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -812,8 +813,8 @@ class ChartConfidenceTrainingInfo(QDialog):
             prefix = "uv run python"
         elif Path(interpreter[0]).parent.parent == root / ".venv":
             prefix = os.path.join(".venv", "Scripts" if _IS_WINDOWS else "bin", Path(interpreter[0]).name)
-        else:
-            prefix = "python"
+        else:  # the Python running the GUI: named in full, as another one may lack the packages
+            prefix = subprocess.list2cmdline(interpreter) if _IS_WINDOWS else shlex.join(interpreter)
         return f"{prefix} {cls.ARGUMENTS}"
 
     TEXT = (
