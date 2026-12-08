@@ -3281,11 +3281,10 @@ def infos_from_audio_video_input_file(
     # re-introduce suffixes that the video title (without a video: the file
     # name) does not have; a cover keeps the cover mark of the video title, of
     # the title it was looked up with or of the file name; a live recording is
-    # marked as such
+    # marked as such (by the video, or without one by the file name)
     song_info.title = strip_unmatched_suffixes(song_info.title, video_title or file_title)
     song_info.title = with_cover_mark(song_info.title, video_title, title, file_title)
-    if video_title:
-        song_info.title = with_live_mark(song_info.title, video_title, description)
+    song_info.title = with_live_mark(song_info.title, video_title or file_title, description)
     # Metadata titles may contain characters that are invalid in paths (e.g. "?" or "/");
     # the title note only goes into the names (song_info keeps the title for lookups)
     basename_without_ext = os_helper.song_basename(song_info.artist, song_info.title, settings.title_note)

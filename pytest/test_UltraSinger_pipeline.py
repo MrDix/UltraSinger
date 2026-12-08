@@ -1268,6 +1268,13 @@ class TestCoverOfLiveVideoUrl(unittest.TestCase):
                                            found_title="Title (Live)")
         self.assertEqual(process_data.media_info.title, "Title (Live)")
 
+    def test_a_live_file_keeps_its_live_mark(self):
+        """Without a video, a live mark of the file name stays, whatever the song database calls the
+        live recording."""
+        process_data, _, _, _ = self._init({}, video_url=None, file_name="Artist - Title (Live).mp3",
+                                           found_title="Title (Live at Some Hall)")
+        self.assertEqual(process_data.media_info.title, "Title (Live)")
+
     def test_the_cover_mark_of_the_file_name_with_a_video(self):
         """With --video_url, a cover mark of the file name that the video title does not have stays."""
         process_data, _, download, _ = self._init({"title": "Artist - Title", "duration": 200},
