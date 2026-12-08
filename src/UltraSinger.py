@@ -53,7 +53,7 @@ from modules.Audio.video_platform import (
     strip_unmatched_suffixes,
 )
 from modules.Audio.bpm import get_bpm_from_file
-from modules.name_matching import is_live_video, with_live_mark
+from modules.name_matching import is_special_version, with_cover_mark, with_live_mark
 
 from modules.console_colors import (
     ULTRASINGER_HEAD,
@@ -3266,22 +3266,25 @@ def infos_from_audio_video_input_file(
     """
     basename = os.path.basename(settings.input_file_path)
     basename_without_ext = os.path.splitext(basename)[0]
+    # The title in the file name ("Artist - Title.ext")
+    file_title = basename_without_ext.split(" - ", 1)[1] if " - " in basename_without_ext else basename_without_ext
 
     if not title:
         artist, title = None, None
         if " - " in basename_without_ext:
-            artist, title = basename_without_ext.split(" - ", 1)
-        else:
-            title = basename_without_ext
+            artist = basename_without_ext.split(" - ", 1)[0]
+        title = file_title
 
     song_info = search_musicbrainz(title, artist or None,
                                    duration=duration or get_duration(settings.input_file_path))
-    if video_title:
-        # As for a video URL input (-i): the song lookup may re-introduce
-        # suffixes that the video title does not have; a live recording is
-        # marked as such
-        song_info.title = with_live_mark(strip_unmatched_suffixes(song_info.title, video_title), video_title,
-                                         description)
+    # As for a video URL input (-i, see find_song): the song lookup may
+    # re-introduce suffixes that the video title (without a video: the file
+    # name) does not have; a cover keeps the cover mark of the video title, of
+    # the title it was looked up with or of the file name; a live recording is
+    # marked as such (by the video, or without one by the file name)
+    song_info.title = strip_unmatched_suffixes(song_info.title, video_title or file_title)
+    song_info.title = with_cover_mark(song_info.title, video_title, title, file_title)
+    song_info.title = with_live_mark(song_info.title, video_title or file_title, description)
     # Metadata titles may contain characters that are invalid in paths (e.g. "?" or "/");
     # the title note only goes into the names (song_info keeps the title for lookups)
     basename_without_ext = os_helper.song_basename(song_info.artist, song_info.title, settings.title_note)
@@ -3319,10 +3322,11 @@ def infos_from_audio_video_input_file(
         )
 
     # Todo: Read ID3 tags
-    # As for a video URL input: a live recording's cover is the video's
-    # thumbnail, the song database's only when there is no thumbnail
+    # As for a video URL input: the cover of a live recording or of a cover
+    # is the video's thumbnail, the song database's only when there is no
+    # thumbnail (without the video's metadata, the file name tells)
     cover_url, cover_from_video, thumbnail_tried = song_info.cover_url, False, False
-    if settings.video_url and video_title and is_live_video(video_title, song_info.title, description):
+    if settings.video_url and is_special_version(video_title or file_title, song_info.title, description):
         from modules.Audio.video_platform import download_thumbnail
         thumbnail_tried = True
         downloaded_url = download_thumbnail(

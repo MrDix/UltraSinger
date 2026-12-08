@@ -41,22 +41,41 @@ title_filter = [
 ]
 
 
-MAX_RETRIES = 3
+# The pauses before the next try of a request that failed at once: each one
+# twice as long. A dropped connection (a reset, a name that could not be
+# resolved) fails at once, and musicbrainzngs does not try such a request
+# again: two lookups of the same song a few minutes apart found it once and
+# once not, and the song was named after the video title. A request that
+# failed slowly (an overloaded or silent server) was tried again by
+# musicbrainzngs already, for a minute or two: it is not tried again.
+RETRY_PAUSES_SECONDS = (2, 4, 8, 16, 32)
+# The same for the quick lookup of the GUI's lyrics badge, which waits for it
+QUICK_RETRY_PAUSES_SECONDS = (1, 2, 4)
+# A failed request that took at least this long failed slowly
+SLOW_FAILURE_SECONDS = 5
 # Seconds a connection to MusicBrainz or the Cover Art Archive may stay silent.
 # musicbrainzngs sets no timeout: a server that never answered blocked the
 # conversion for good.
 REQUEST_TIMEOUT_SECONDS = 10
 # A lookup (search, year and cover) makes no more requests once its failed ones
-# took this long. musicbrainzngs already retries a request up to 8 times, for
-# about a minute when the server is overloaded; retrying that again, for each of
-# up to MAX_COVER_RELEASES releases, took 43 minutes before "No cover art".
-FAILED_REQUESTS_SECONDS = 30
+# took this long, their pauses included. musicbrainzngs already retries a
+# request up to 8 times, for about a minute when the server is overloaded;
+# retrying that again, for each of up to MAX_COVER_RELEASES releases, took 43
+# minutes before "No cover art". All pauses of RETRY_PAUSES_SECONDS (62 s) fit
+# in it. Once a request was given up, the other requests of the lookup are
+# tried once only; after a request that failed slowly, none is made. (A
+# request that runs is not broken off: it can take longer than the budget.)
+FAILED_REQUESTS_SECONDS = 90
+# The same for the quick lookup
+QUICK_FAILED_REQUESTS_SECONDS = 15
 # Recordings asked for per artist+title search. A well-known song has dozens
 # of recordings with the same title (album, single, live, demos, videos) that
 # the search ranks alike, and the year and cover come from all that match.
 RECORDINGS_PER_SEARCH = 100
 # At most this many releases are asked for a cover, the preferred ones first
 MAX_COVER_RELEASES = 15
+# The artist of a song without one
+_UNKNOWN_ARTIST = "Unknown Artist"
 # A part or volume number ("Part 2", "Vol. 3"), not a year
 _NUMBER_RE = re.compile(r"(?<!\d)\d{1,3}(?!\d)")
 
@@ -66,8 +85,10 @@ def __clean_string(s: str) -> str:
 
 
 # Lookups can run in several threads at a time (the GUI's lyrics badge looks
-# songs up in the background). Per thread: failed_seconds, the seconds that
-# the failed requests of its current lookup took.
+# songs up in the background). Per thread, for its current lookup:
+# failed_seconds, the seconds that its failed requests took; budget, how long
+# they may take (see FAILED_REQUESTS_SECONDS); unanswered, whether a request
+# got no answer at all (then "nothing found" is not known).
 _lookup = threading.local()
 # The requests running with the socket timeout, and the default timeout
 # before the first of them
@@ -111,24 +132,36 @@ def _http_status(error) -> Optional[int]:
 
 def __musicbrainz_request(func, verbose: bool = True):
     """The answer of a request to the song database, or None when there is
-    none: nothing found, or the database does not answer (see
-    FAILED_REQUESTS_SECONDS). ``verbose`` reports a failed request."""
-    for attempt in range(MAX_RETRIES):
+    none: nothing found, or the database does not answer. A request that
+    failed at once is tried again after each pause of RETRY_PAUSES_SECONDS
+    (see SLOW_FAILURE_SECONDS), while the failed requests of the lookup took
+    less than its budget (see FAILED_REQUESTS_SECONDS); a request that is
+    given up marks the lookup as unanswered, and its later requests are tried
+    once only (none after a slow failure). ``verbose`` reports a failed
+    request."""
+    budget = getattr(_lookup, "budget", FAILED_REQUESTS_SECONDS)
+    pauses = () if getattr(_lookup, "unanswered", False) else getattr(_lookup, "pauses", RETRY_PAUSES_SECONDS)
+    error = None
+    for attempt in range(len(pauses) + 1):
         failed_seconds = getattr(_lookup, "failed_seconds", 0.0)
-        if failed_seconds >= FAILED_REQUESTS_SECONDS:
-            return None
+        pause = pauses[attempt - 1] if attempt else 0
+        if failed_seconds + pause >= budget:
+            break
         started = time.monotonic()
-        if attempt:
-            time.sleep(1)
+        time.sleep(pause)
         try:
             with _socket_timeout(REQUEST_TIMEOUT_SECONDS):
                 return func()
         except musicbrainzngs.musicbrainz.NetworkError as e:
             # Unreachable, overloaded or silent
-            _lookup.failed_seconds = failed_seconds + time.monotonic() - started
-            if _lookup.failed_seconds >= FAILED_REQUESTS_SECONDS and verbose:
-                print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} MusicBrainz does not answer ({e}) "
-                      f"- going on without it")
+            asked = time.monotonic()
+            _lookup.failed_seconds = failed_seconds + asked - started
+            error = e
+            if asked - started - pause >= SLOW_FAILURE_SECONDS:
+                # musicbrainzngs tried it again already, for up to a few minutes: the
+                # database is overloaded or silent, and the lookup asks it nothing more
+                _lookup.failed_seconds = max(_lookup.failed_seconds, budget)
+                break
         except musicbrainzngs.musicbrainz.AuthenticationError:
             # Cover Art Archive returns 401 for some releases
             return None
@@ -139,6 +172,11 @@ def __musicbrainz_request(func, verbose: bool = True):
             if _http_status(e) != 404 and verbose:
                 print(f"{ULTRASINGER_HEAD} MusicBrainz request failed: {e}")
             return None
+    # Given up, or not asked at all: the failed requests of the lookup used up its budget
+    if verbose and not getattr(_lookup, "unanswered", False):
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} MusicBrainz does not answer"
+              f"{f' ({error})' if error is not None else ''} - going on without it")
+    _lookup.unanswered = True
     return None
 
 
@@ -159,6 +197,9 @@ def search_musicbrainz(title: str, artist, quick: bool = False, duration: float 
     # https://python-musicbrainzngs.readthedocs.io/en/latest/api/
 
     _lookup.failed_seconds = 0.0
+    _lookup.budget = QUICK_FAILED_REQUESTS_SECONDS if quick else FAILED_REQUESTS_SECONDS
+    _lookup.pauses = QUICK_RETRY_PAUSES_SECONDS if quick else RETRY_PAUSES_SECONDS
+    _lookup.unanswered = False
     musicbrainzngs.set_useragent("UltraSinger", Settings.APP_VERSION, "https://github.com/rakuri255/UltraSinger")
 
     # remove from search_string "official video"
@@ -177,7 +218,7 @@ def search_musicbrainz(title: str, artist, quick: bool = False, duration: float 
         searched = {_search_key(title)}
         # "Title - Singer Name live in the studio": the song is "Title"
         shorter = title_before_dash(origin_title)
-        if not recordings and shorter:
+        if not recordings and shorter and not _lookup.unanswered:
             if not quick:
                 print(f"{ULTRASINGER_HEAD} Searching again with the title before the dash: "
                       f"{blue_highlighted(shorter)}")
@@ -187,20 +228,25 @@ def search_musicbrainz(title: str, artist, quick: bool = False, duration: float 
         # "Title", so only a recording of the length of the audio shows that
         # the song is "Title"
         before_dash = title_before_dash(origin_title, any_rest=True) if duration else ""
-        if not recordings and before_dash and _search_key(before_dash) not in searched:
+        if (not recordings and before_dash and _search_key(before_dash) not in searched
+                and not _lookup.unanswered):
             if not quick:
                 print(f"{ULTRASINGER_HEAD} Searching again with the title before the dash, for a recording "
                       f"of the length of the audio: {blue_highlighted(before_dash)}")
             recordings = __multi_line_search(artist, before_dash, not quick, length=duration)
 
     if not recordings:
-        if not quick:
+        if quick:
+            pass  # reports nothing
+        elif _lookup.unanswered:
+            # Not "nothing found": the song database did not answer
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the song could not be looked up - "
+                  f"it is named as given: {blue_highlighted(f'{origin_artist or _UNKNOWN_ARTIST} - {origin_title}')}")
+        else:
             print(f"{ULTRASINGER_HEAD} {red_highlighted('No match found')}")
         # Keep what we were given: a known artist is better than "Unknown Artist"
         # (the lyrics lookup and the output name depend on it).
-        if origin_artist:
-            return SongInfo(title=origin_title, artist=origin_artist)
-        return SongInfo(title=origin_title, artist="Unknown Artist")
+        return SongInfo(title=origin_title, artist=origin_artist or _UNKNOWN_ARTIST)
 
     recording = recordings[0]
     artist = recording['artist-credit-phrase']

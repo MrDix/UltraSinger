@@ -1427,6 +1427,37 @@ class TestLiveMark(unittest.TestCase):
                                                       description="See me live on tour!").title, "Title")
 
 
+class TestCoverMarkOfTheSong(unittest.TestCase):
+    """The song of a video that is a cover keeps the cover mark of the video title, whether the
+    song database knows the song or not: two conversions of the same video were named once after
+    the song database and once after the video title."""
+
+    def _find(self, found_title, quick=False):
+        out = io.StringIO()
+        with patch.object(video_platform, "search_musicbrainz",
+                          return_value=SongInfo(title=found_title, artist="Artist")), redirect_stdout(out):
+            song = video_platform.find_song("Artist", "Title (Somebody Vocal Cover)",
+                                            "Artist - Title (Somebody Vocal Cover)", quick=quick)
+        return song.title, out.getvalue()
+
+    def test_found_and_not_found_name_the_cover_alike(self):
+        found, out = self._find("Title")
+        self.assertEqual(found, "Title (Somebody Vocal Cover)")
+        self.assertIn("The video is a cover", out)
+        # not found: the title as given, which has the mark
+        self.assertEqual(self._find("Title (Somebody Vocal Cover)")[0], found)
+
+    def test_quick_lookup_is_silent(self):
+        self.assertEqual(self._find("Title", quick=True), ("Title (Somebody Vocal Cover)", ""))
+
+    def test_a_live_cover(self):
+        found = SongInfo(title="Title", artist="Artist")
+        with patch.object(video_platform, "search_musicbrainz", return_value=found), redirect_stdout(io.StringIO()):
+            song = video_platform.find_song("Artist", "Title (Somebody Cover)",
+                                            "Artist - Title (Somebody Cover) (Live at Some Arena)")
+        self.assertEqual(song.title, "Title (Somebody Cover) (Live)")
+
+
 class TestCoverOfLiveRecording(unittest.TestCase):
     """The cover from the song database shows the studio release: a live recording gets the
     video's thumbnail, and the cover from the song database only when there is no thumbnail."""
@@ -1473,6 +1504,16 @@ class TestCoverOfLiveRecording(unittest.TestCase):
         self.assertEqual(media_info.title, "Title (Live)")
         self.assertEqual((media_info.cover_url, media_info.cover_from_video), (self._THUMBNAIL, True))
         self.assertEqual(saved, [])
+
+    def test_a_cover_gets_the_thumbnail(self):
+        media_info, saved, _, _ = self._download({"title": "Artist - Title (Somebody Vocal Cover)"})
+        self.assertEqual(media_info.title, "Title (Somebody Vocal Cover)")
+        self.assertEqual((media_info.cover_url, media_info.cover_from_video), (self._THUMBNAIL, True))
+        self.assertEqual(saved, [])
+        # the year still comes from the song database
+        media_info, _, _, _ = self._download({"title": "Artist - Title (Somebody Vocal Cover)"},
+                                             song=SongInfo(title="Title", artist="Artist", year="2025"))
+        self.assertEqual(media_info.year, "2025")
 
     def test_the_cover_from_the_song_database_without_a_thumbnail(self):
         for thumbnail in ("", OSError("HTTP Error 404: Not Found")):

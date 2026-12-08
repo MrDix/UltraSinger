@@ -7,6 +7,7 @@ from src.modules.name_matching import (
     is_live_description,
     is_live_title,
     is_live_video,
+    is_special_version,
     similarity,
     strip_title_additions,
     title_before_dash,
@@ -14,6 +15,7 @@ from src.modules.name_matching import (
     title_without_part,
     title_without_stripped,
     titles_match,
+    with_cover_mark,
     with_live_mark,
 )
 
@@ -492,3 +494,75 @@ class TestLiveDescription(unittest.TestCase):
                          "Song (Live)")
         self.assertEqual(with_live_mark("Song", "Artist - Song", "Get tickets for the live show"), "Song")
         self.assertEqual(with_live_mark("", "Artist - Song", "Recorded live at Some Hall"), "")
+
+
+class TestCoverMark(unittest.TestCase):
+    """A cover keeps the cover mark of the video title or of the title it was looked up with:
+    someone else sings it, and its song folder is another one."""
+
+    def test_the_mark_of_the_video_title(self):
+        self.assertEqual(with_cover_mark("Title", "Artist - Title (Somebody Vocal Cover)"),
+                         "Title (Somebody Vocal Cover)")
+        self.assertEqual(with_cover_mark("Title", "Artist - Title [Cover by Somebody] (Official Video)"),
+                         "Title (Cover by Somebody)")
+        self.assertEqual(with_cover_mark("Title", "Artist - Title (Cover)"), "Title (Cover)")
+
+    def test_the_first_given_title_with_a_mark(self):
+        self.assertEqual(with_cover_mark("Title", "", "Title (Somebody Cover)"), "Title (Somebody Cover)")
+        self.assertEqual(with_cover_mark("Title", "Artist - Title", "Title (Somebody Cover)"),
+                         "Title (Somebody Cover)")
+        self.assertEqual(with_cover_mark("Title", "Artist - Title (One Cover)", "Title (Other Cover)"),
+                         "Title (One Cover)")
+
+    def test_no_mark(self):
+        for given in ("Artist - Title (Official Video)", "Artist - Cover Me", "Artist - Title (Undercover)",
+                      "(Cover)", "", None, "Artist - Title (Official Video) [Album Cover]",
+                      "Artist - Title [Single Cover]", "Artist - Title (no cover)", "Artist - Title (Not a Cover)",
+                      "Artist - Title (with album cover)"):
+            with self.subTest(given=given):
+                self.assertEqual(with_cover_mark("Title", given), "Title")
+
+    def test_a_title_with_its_own_mark_keeps_it(self):
+        self.assertEqual(with_cover_mark("Title (Somebody Cover)", "Artist - Title (Somebody Vocal Cover)"),
+                         "Title (Somebody Cover)")
+        # the title as given, when the song database did not know the song
+        self.assertEqual(with_cover_mark("Title (Somebody Vocal Cover)", "", "Title (Somebody Vocal Cover)"),
+                         "Title (Somebody Vocal Cover)")
+        self.assertEqual(with_cover_mark("", "Artist - Title (Cover)"), "")
+
+    def test_the_marked_title_reads_as_a_cover(self):
+        title = with_cover_mark("Title (feat. Guest)", "Artist - Title (Somebody Vocal Cover)")
+        self.assertEqual(title, "Title (feat. Guest) (Somebody Vocal Cover)")
+        self.assertEqual(cover_of(title), ("Title", "Somebody"))
+
+
+class TestSpecialVersion(unittest.TestCase):
+    """The cover from the song database shows neither a live recording nor a cover."""
+
+    def test_special_versions(self):
+        self.assertTrue(is_special_version("Artist - Title (Live)", "Title (Live)"))
+        self.assertTrue(is_special_version("Artist - Title", "Title", "Recorded live at Some Hall"))
+        self.assertTrue(is_special_version("Artist - Title (Somebody Cover)", "Title (Somebody Cover)"))
+        self.assertTrue(is_special_version("", "Title (Somebody Cover)"))
+
+    def test_studio_recording(self):
+        self.assertFalse(is_special_version("Artist - Title (Official Video)", "Title"))
+        self.assertFalse(is_special_version("Artist - Cover Me", "Cover Me"))
+
+
+class TestNoCoverMark(unittest.TestCase):
+    """A picture or a "no cover" in brackets marks no cover version."""
+
+    def test_no_cover_version(self):
+        for title in ("Title (Album Cover)", "Title [Single Cover]", "Title (no cover)", "Title (Not a Cover)",
+                      "Title (Front Cover)"):
+            with self.subTest(title=title):
+                self.assertIsNone(cover_of(title))
+
+    def test_cover_versions_still(self):
+        self.assertEqual(cover_of("Title (Somebody Cover)"), ("Title", "Somebody"))
+        self.assertEqual(cover_of("Title (Piano Cover)"), ("Title", ""))
+        self.assertEqual(cover_of("Title (Album Cover) (Somebody Cover)"), ("Title (Album Cover)", "Somebody"))
+        # a picture after the mark
+        self.assertEqual(cover_of("Title (Somebody Cover) [Album Cover]"), ("Title", "Somebody"))
+        self.assertEqual(cover_of("Title (Somebody Cover) (no cover art)"), ("Title", "Somebody"))

@@ -168,6 +168,12 @@ _COVER_END_RE = re.compile(r"(?:(\S.*?)\s+)?cover(?:\s+version)?", re.IGNORECASE
 # ... and "Cover by Somebody", "Covered by Somebody", "Acoustic Cover Version
 # by Somebody" (group 1: who it is by)
 _COVER_BY_RE = re.compile(r"(?:\S.*\s)?cover(?:ed)?(?:\s+version)?\s+by\s+(\S.*)", re.IGNORECASE | re.DOTALL)
+# What tells of a picture or says that there is no cover: "(Album Cover)",
+# "[Single Cover]", "(Cover Art)", "(no cover)", "(Not a Cover)"
+_NO_COVER_RE = re.compile(
+    r"\b(?:album|single|ep|record|vinyl|cd|front|back|book|magazine)\s+cover\b|\bcover\s+(?:art|artwork|photo|"
+    r"picture|image|shoot|reveal|design)\b|\b(?:no|not(?:\s+an?)?)\s+cover\b",
+    re.IGNORECASE)
 # Words that tell the kind of a cover and no artist: what is played or sung,
 # how, by whom, in which language ("Somebody Vocal Cover" names Somebody,
 # "Female Cover" nobody)
@@ -238,15 +244,58 @@ def cover_of(title: str) -> tuple[str, str] | None:
     Cover)" reads as a mark too; a title like "Cover Me" or "Title
     (Undercover)" has none.
     """
+    found = _find_cover_mark(title)
+    if found is None:
+        return None
+    song, mark = found
+    return song, _named_in_cover_mark(mark.group(1) or "")
+
+
+def _find_cover_mark(title: str):
+    """The song before the cover mark of a title (see cover_of) and the
+    match of the mark, of the text in its brackets; None without a mark."""
     title = title or ""
     for brackets in reversed(list(_BRACKETS_RE.finditer(title))):
         part = brackets.group(0)[1:-1].strip()
         mark = _COVER_BY_RE.fullmatch(part) or _COVER_END_RE.fullmatch(part)
-        # (a title of one letter, to see whether all that follows the mark is an addition to it)
-        if mark is not None and strip_title_additions("x" + title[brackets.end():]) == "x":
+        if mark is not None and _NO_COVER_RE.search(part):
+            continue
+        # (a title of one letter, to see whether all that follows the mark is an addition to it;
+        # a picture in brackets after it, "[Album Cover]", counts as one)
+        following = _BRACKETS_RE.sub(lambda m: " " if _NO_COVER_RE.search(m.group(0)) else m.group(0),
+                                     title[brackets.end():])
+        if mark is not None and strip_title_additions("x" + following) == "x":
             song = strip_title_additions(title[:brackets.start()])
-            return (song, _named_in_cover_mark(mark.group(1) or "")) if song else None
+            return (song, mark) if song else None
     return None
+
+
+def _cover_mark(title: str) -> str:
+    """The bracketed part of a title that marks it as a cover (see cover_of),
+    without its brackets: "Somebody Vocal Cover" of "Title (Somebody Vocal
+    Cover) [Official Video]"; "" when there is none."""
+    found = _find_cover_mark(title)
+    return found[1].group(0) if found else ""
+
+
+def with_cover_mark(title: str, *given: str) -> str:
+    """The song ``title`` (as the song database names it) with the cover mark
+    of the first of the ``given`` titles (the video title, the title from the
+    file name) that has one: "Title (Somebody Vocal Cover)". Someone else
+    sings a cover, its notes and lyrics are not those of the song, and its
+    song folder is another one, as for a live recording (see
+    with_live_mark). A title with a cover mark of its own keeps it."""
+    if not title or cover_of(title) is not None:
+        return title
+    mark = next((mark for mark in map(_cover_mark, given) if mark), "")
+    return f"{title} ({mark})" if mark else title
+
+
+def is_special_version(video_title: str, title: str = "", description: str = "") -> bool:
+    """Whether a video is a version of the song that the cover from the song
+    database does not show: a live recording (see is_live_video) or a cover
+    (the song ``title`` has a cover mark, see with_cover_mark)."""
+    return is_live_video(video_title, title, description) or cover_of(title) is not None
 
 
 def _named_in_cover_mark(name: str) -> str:
