@@ -360,6 +360,49 @@ class TestMetadataTagsOfATxtInput:
         us._write_metadata_tags(process_data)
         assert tagged == []
 
+    @pytest.mark.parametrize("cover", ["../private.jpg", "sub/../../private.jpg", "."])
+    def test_a_chart_cover_outside_the_song_folder_is_never_embedded(self, monkeypatch, tmp_path, cover):
+        (tmp_path / "private.jpg").write_bytes(b"secret")
+        folder = tmp_path / "out"
+        folder.mkdir()
+        audio = folder / "song.mp3"
+        audio.write_bytes(b"ID3")
+        monkeypatch.setattr(us.settings, "output_folder_path", str(folder))
+        process_data = ProcessData()
+        process_data.basename = "Artist - Title [x]"
+        process_data.media_info = MediaInfo(title="Title", artist="Artist", audio_extension="mp3")
+        process_data.process_data_paths.audio_output_file_path = str(audio)
+        chart = UltrastarTxtValue()
+        chart.cover = cover
+        process_data.parsed_file = chart
+        tagged = []
+        monkeypatch.setattr("modules.Audio.metadata_writer.write_metadata_to_audio",
+                            lambda path, **kwargs: tagged.append(kwargs) or True)
+        us._write_metadata_tags(process_data)
+        assert len(tagged) == 1
+        assert all("private" not in str(value) for value in tagged[0].values())
+        assert tagged[0].get("cover_image_path") is None
+
+    def test_a_chart_cover_in_a_subfolder_is_embedded(self, monkeypatch, tmp_path):
+        folder = tmp_path / "out"
+        (folder / "covers").mkdir(parents=True)
+        (folder / "covers" / "front.jpg").write_bytes(b"jpg")
+        audio = folder / "song.mp3"
+        audio.write_bytes(b"ID3")
+        monkeypatch.setattr(us.settings, "output_folder_path", str(folder))
+        process_data = ProcessData()
+        process_data.basename = "Artist - Title [x]"
+        process_data.media_info = MediaInfo(title="Title", artist="Artist", audio_extension="mp3")
+        process_data.process_data_paths.audio_output_file_path = str(audio)
+        chart = UltrastarTxtValue()
+        chart.cover = "covers/front.jpg"
+        process_data.parsed_file = chart
+        tagged = []
+        monkeypatch.setattr("modules.Audio.metadata_writer.write_metadata_to_audio",
+                            lambda path, **kwargs: tagged.append(kwargs) or True)
+        us._write_metadata_tags(process_data)
+        assert os.path.samefile(tagged[0]["cover_image_path"], folder / "covers" / "front.jpg")
+
 
 class TestKaraokeChart:
     def test_the_karaoke_title_has_the_whole_note(self, tmp_path):

@@ -135,3 +135,27 @@ class TestControlCharacters:
         for value in (f"a{self.NUL}b", f"a{chr(27)}b", f"a{chr(0x85)}b"):
             assert queue_file._checked_setting("title_note", value, imported=True)[0] is None
         assert queue_file._checked_setting("title_note", "(live, 1999)", imported=True) == ("(live, 1999)", None)
+
+
+class TestLengthInCharacters:
+    def test_a_note_with_emoji_that_the_import_takes_is_kept_whole(self):
+        """The import counts characters; the field must not cut such a note in UTF-16 units."""
+        note = "x" * 119 + chr(0x1F600)
+        assert queue_file._checked_setting("title_note", note, imported=True) == (note, None)
+        form = ConversionSettingsForm({"title_note": note}, per_song=True)
+        assert form.collect_config()["title_note"] == note
+
+    def test_typing_stops_at_the_limit_in_characters(self):
+        form = ConversionSettingsForm({}, per_song=True)
+        validator = form._title_note.validator()
+        from PySide6.QtGui import QValidator
+        assert validator.validate("x" * 119 + chr(0x1F600), 0)[0] == QValidator.State.Acceptable
+        state, text, pos = validator.validate("x" * 120 + chr(0x1F600), 121)
+        assert (state, text, pos) == (QValidator.State.Acceptable, "x" * 120, 120)
+
+    def test_a_long_paste_is_cut_at_the_limit(self):
+        form = ConversionSettingsForm({}, per_song=True)
+        form._title_note.setText("x" * 115)
+        form._title_note.end(False)
+        form._title_note.insert("y" * 10)
+        assert form._title_note.text() == "x" * 115 + "y" * 5

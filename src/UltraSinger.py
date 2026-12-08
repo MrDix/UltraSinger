@@ -1550,8 +1550,15 @@ def _write_metadata_tags(process_data: ProcessData) -> None:
     # The cover of an UltraStar txt input keeps the name its chart refers to
     chart = getattr(process_data, "parsed_file", None)
     if cover_path is None and chart is not None and getattr(chart, "cover", None):
-        chart_cover = os.path.join(settings.output_folder_path, chart.cover)
-        if os.path.isfile(chart_cover):
+        # (only a file inside the song folder: the name comes from the chart, which
+        # may point anywhere, e.g. with "..", and the file is embedded in the audio)
+        song_folder = os.path.realpath(settings.output_folder_path)
+        chart_cover = os.path.realpath(os.path.join(song_folder, chart.cover))
+        try:
+            inside = os.path.commonpath([song_folder, chart_cover]) == song_folder
+        except ValueError:  # another drive
+            inside = False
+        if inside and chart_cover != song_folder and os.path.isfile(chart_cover):
             cover_path = chart_cover
 
     # Collect all output audio files

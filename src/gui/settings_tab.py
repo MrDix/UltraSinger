@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 
 from PySide6.QtCore import QLocale, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QDoubleValidator, QIntValidator
+from PySide6.QtGui import QDesktopServices, QDoubleValidator, QIntValidator, QValidator
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -205,6 +205,20 @@ _MAX_VIDEO_FPS_CHOICES = (
 _LIMIT_UNITS = {"download_rate_limit": " KiB/s", "max_video_resolution": "p", "max_video_fps": " fps"}
 
 
+class _MaxCharsValidator(QValidator):
+    """Keeps input to ``max_chars`` characters (Unicode code points): longer input,
+    e.g. a paste, is cut at the limit."""
+
+    def __init__(self, max_chars: int, parent=None):
+        super().__init__(parent)
+        self._max_chars = max_chars
+
+    def validate(self, text: str, pos: int):
+        if len(text) > self._max_chars:
+            text, pos = text[:self._max_chars], min(pos, self._max_chars)
+        return QValidator.State.Acceptable, text, pos
+
+
 class ConversionSettingsForm(QWidget):
     """Reusable conversion settings form.
 
@@ -263,7 +277,9 @@ class ConversionSettingsForm(QWidget):
             "when converting an earlier output again, clear or change the note."
         )
         self._title_note = QLineEdit(clean_title_note(self._config.get("title_note")))
-        self._title_note.setMaxLength(self.TITLE_NOTE_MAX)
+        # (counted in characters, as the queue file's import counts them: a maximum
+        # length would count UTF-16 units and cut a note with emoji when the form opens)
+        self._title_note.setValidator(_MaxCharsValidator(self.TITLE_NOTE_MAX, self._title_note))
         self._title_note.setPlaceholderText("Optional, e.g. [confidence on] or (live, 1999 tour)")
         card.add_row("Title Note", self._title_note, tooltip,
                      reset_callback=lambda: self._title_note.setText(_DEFAULTS["title_note"]))
