@@ -262,6 +262,12 @@ scikit-learn predicts (to six decimal places, checked on every training row).
   `--max-target-mismatch` (1 point) is left out: its hand-made chart did not
   line up with the audio the same way both times.
 
+**In the GUI**, **Train...** next to the Chart Confidence Model field
+(Settings → Experimental Features) does not train: it explains this section in
+short, with the command line. The app cannot make the two tables, so it offers
+no training of this model; the model meant for everyone is
+`chart_confidence.npz` of the model repository, used when the field is empty.
+
 **The charts to learn from.** A generated chart must come from a conversion
 whose segmentation model never saw the song, or the estimator learns what the
 chart of a known song looks like and is far too confident on new ones: train

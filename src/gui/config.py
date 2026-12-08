@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import unicodedata
 import tempfile
 import time
 from pathlib import Path
@@ -87,6 +88,8 @@ _DEFAULTS = {
     "disable_lyrics_lookup": False,
     # The user's own lyrics of one song (per-song setting; no song gets a global value)
     "lyrics_text": "",
+    # Text added after the title of one song in its folder name and #TITLE (per-song setting)
+    "title_note": "",
     "disable_reference_lyrics": False,
     "disable_synced_lyrics_check": False,
     # Freestyle detection
@@ -107,9 +110,10 @@ _DEFAULTS = {
     "llm_retry_max": 3,
     # Remote speech-to-text (Whisper alternative; the notes are timed locally)
     "remote_stt": False,
-    # "openai-compatible" (base URL + model below) or "gemini" (a hosted
-    # multimodal model; text only, the local transcription still runs)
-    "remote_stt_provider": "openai-compatible",
+    # "gemini" (a hosted multimodal model; text only, the local transcription
+    # still runs; the default: it heard sung lyrics best) or "openai-compatible"
+    # (base URL + model below). A saved value is kept (see load_config).
+    "remote_stt_provider": "gemini",
     "remote_stt_gemini_model": "gemini-flash-latest",
     "remote_stt_api_base_url": "https://api.groq.com/openai/v1",
     "remote_stt_api_key": "",  # stored in system keyring, never written to config.json
@@ -369,6 +373,33 @@ def octave_consistency_choice(value) -> str:
     return value if value in ("all", "off") else "model"
 
 
+# Characters a title note cannot hold, replaced by a space: control characters (e.g. NUL,
+# which no command line can hold), lone surrogates and line or paragraph separators.
+# Format characters (e.g. the zero-width joiner of an emoji sequence) are kept.
+_NOT_IN_A_NOTE = ("Cc", "Cs", "Zl", "Zp")
+
+
+def clean_title_note(value) -> str:
+    """The title note of a song as the conversion gets it (as
+    modules.os_helper.clean_title_note): on one line, without control characters
+    (e.g. NUL, which no command line can hold) and surrounding or repeated spaces."""
+    if not isinstance(value, str):
+        return ""
+    text = "".join(" " if unicodedata.category(char) in _NOT_IN_A_NOTE else char for char in value)
+    return " ".join(text.split())
+
+
+# The remote speech-to-text providers (as modules.Speech_Recognition.remote_stt.PROVIDERS)
+REMOTE_STT_PROVIDERS = ("gemini", "openai-compatible")
+
+
+def remote_stt_provider_choice(value) -> str:
+    """The remote speech-to-text provider of a setting: "gemini" or
+    "openai-compatible"; any other value (e.g. hand-edited) is the default,
+    so that what the settings show and what a conversion uses agree."""
+    return value if value in REMOTE_STT_PROVIDERS else _DEFAULTS["remote_stt_provider"]
+
+
 # The download limits of a video link: whole numbers, 0 = no limit
 LIMIT_SETTINGS = ("download_rate_limit", "max_video_resolution", "max_video_fps")
 
@@ -521,6 +552,12 @@ def load_config() -> dict:
     # provider list gets one: a list the user has emptied stays empty.
     if "llm_providers" not in stored:
         _migrate_single_llm_to_provider(config)
+
+    # Remote speech-to-text switched on before there was a choice of provider used
+    # the OpenAI-compatible endpoint: it keeps it (the default is the hosted model now)
+    if stored.get("remote_stt") is True and "remote_stt_provider" not in stored:
+        config["remote_stt_provider"] = "openai-compatible"
+    config["remote_stt_provider"] = remote_stt_provider_choice(config.get("remote_stt_provider"))
 
     # Migrate the legacy on/off "octave_consistency" switch
     config["octave_consistency"] = octave_consistency_choice(config.get("octave_consistency"))

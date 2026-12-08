@@ -61,6 +61,7 @@ class Settings:
     chart_confidence_model = None  # Path to a trained chart confidence model (.npz, see tools/train_chart_confidence.py); None = chart_confidence.npz of the model repository, if one is set
     lyrics_lookup = True  # Look up reference lyrics from LRCLIB and correct Whisper transcription
     lyrics_file = None  # Text file with the lyrics of the song (plain lines or LRC), used instead of a lookup; None = the file next to the input file under its name (.lrc, .txt), if there is one
+    title_note = None  # Text added after the title (one space between) in the song folder name, its file names and the chart's #TITLE only, e.g. "[confidence on]"; every lookup, the audio tags and the other outputs keep the title without it
     lyrics_sources_dir = None  # Folder of the user's own lyrics sources (Python files with find_lyrics); None = lyrics_sources in the settings folder
     disable_reference_lyrics = False  # Disable reference-lyrics-first pipeline (forced alignment with LRCLIB synced lyrics)
     keep_audio_in_video = False  # Keep full audio (vocals+instrumental) embedded in the output video
@@ -159,10 +160,14 @@ class Settings:
     # forced-alignment model; the remote times only place the lines (see
     # docs/remote-stt-design.md).
     remote_stt = False  # Enable remote STT as a lyrics-source fallback
-    # "openai-compatible" (/audio/transcriptions at remote_stt_api_base_url) or
-    # "gemini" (a hosted multimodal model: text only, its lines placed by the
-    # words of the local transcription, which then runs as without remote STT)
-    remote_stt_provider: str = "openai-compatible"
+    # "gemini" (the default: a hosted multimodal model, text only, its lines
+    # placed by the words of the local transcription, which then runs as without
+    # remote STT) or "openai-compatible" (/audio/transcriptions at remote_stt_api_base_url)
+    remote_stt_provider: str = "gemini"
+    remote_stt_provider_given = False  # --remote_stt_provider was on the command line
+    # The provider was not given and only a key of the OpenAI-compatible endpoint is set:
+    # remote STT kept that endpoint (the default provider before) instead of the hosted model
+    remote_stt_provider_kept_for_key = False
     remote_stt_gemini_model: str = "gemini-flash-latest"  # model id for the "gemini" provider
     # its own key (never the one of the other provider), or set the
     # ULTRASINGER_REMOTE_STT_GEMINI_API_KEY env var

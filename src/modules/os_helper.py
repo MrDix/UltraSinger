@@ -3,6 +3,7 @@
 import hashlib
 import os
 import shutil
+import unicodedata
 
 from modules.console_colors import ULTRASINGER_HEAD, red_highlighted
 
@@ -91,12 +92,68 @@ def utf16_prefix(text: str, units: int) -> str:
 def sanitize_filename(fname: str) -> str:
     """Sanitize filename: without the characters that paths cannot hold, and
     shortened to ``MAX_NAME_CHARS`` characters (see ``cap_name_length``)"""
+    return cap_name_length(_path_safe(fname))
+
+
+def _path_safe(fname: str) -> str:
+    """``fname`` without the characters that paths cannot hold (not shortened)."""
     for old, new in FILENAME_REPLACEMENTS:
         for char in old:
             fname = fname.replace(char, new)
     # Windows silently drops trailing periods and spaces from folder names,
     # which would make the created path differ from the one used later on
-    return cap_name_length(fname.rstrip(" ."))
+    return fname.rstrip(" .")
+
+
+# The most characters of a name the title note takes (see song_basename): the rest
+# is left for "Artist - Title"
+MAX_NOTE_NAME_CHARS = MAX_NAME_CHARS // 2
+
+
+# Characters a title note cannot hold, replaced by a space: control characters (e.g. NUL,
+# which no command line can hold), lone surrogates and line or paragraph separators.
+# Format characters (e.g. the zero-width joiner of an emoji sequence) are kept.
+_NOT_IN_A_NOTE = ("Cc", "Cs", "Zl", "Zp")
+
+
+def clean_title_note(note: str | None) -> str:
+    """The title note (``--title_note``) as it is added: on one line, without
+    control characters (e.g. NUL) and surrounding or repeated spaces; ``""`` for none."""
+    text = "".join(" " if unicodedata.category(char) in _NOT_IN_A_NOTE else char for char in (note or ""))
+    return " ".join(text.split())
+
+
+def noted_title(title: str, note: str | None) -> str:
+    """``title`` with the title note after it (one space between), or ``title``
+    itself without a note. Only the song folder, its file names and the chart's
+    #TITLE get the note: lookups by the title use the title without it."""
+    note = clean_title_note(note)
+    return f"{title} {note}" if note else title
+
+
+def title_note_for_names(note: str | None) -> str:
+    """The title note as ``song_basename`` puts it into names: valid in a file name
+    and at most ``MAX_NOTE_NAME_CHARS`` characters; ``""`` for none."""
+    safe_note = _path_safe(clean_title_note(note))
+    if utf16_len(safe_note) > MAX_NOTE_NAME_CHARS:
+        safe_note = utf16_prefix(safe_note, MAX_NOTE_NAME_CHARS).rstrip(" .")
+    return safe_note
+
+
+def song_basename(artist: str, title: str, note: str | None = None) -> str:
+    """The name of a song folder and of the files in it, "Artist - Title" (with
+    the title note, see ``noted_title``), valid as a file name (see
+    ``sanitize_filename``).
+
+    A name that is too long is shortened before the note, so that the note stays
+    whole at its end; a note itself takes at most ``MAX_NOTE_NAME_CHARS`` characters
+    of the name (a longer one is cut there). Without a note the name is that of
+    ``sanitize_filename``."""
+    safe_note = title_note_for_names(note)
+    if not safe_note:
+        return sanitize_filename(f"{artist} - {title}")
+    head = cap_name_length(_path_safe(f"{artist} - {title}"), MAX_NAME_CHARS - utf16_len(safe_note) - 1)
+    return f"{head} {safe_note}"
 
 
 def cap_name_length(name: str, max_chars: int = MAX_NAME_CHARS) -> str:

@@ -107,6 +107,7 @@ from modules.Speech_Recognition.text_language import CONFIDENT_AUDIO_LANGUAGE, c
 from modules.Speech_Recognition.remote_stt import (
     GEMINI_API_BASE_URL,
     PROVIDER_GEMINI,
+    PROVIDER_OPENAI_COMPATIBLE,
     PROVIDERS as REMOTE_STT_PROVIDERS,
     gemini_model_id,
     gives_word_times,
@@ -230,8 +231,7 @@ def run() -> tuple[str, Score, Score]:
     if settings.llm_correct_lyrics:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'LLM lyric correction enabled (model: {settings.llm_model})')}")
     if settings.remote_stt:
-        remote_url, remote_model = _remote_stt_endpoint()
-        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Remote speech-to-text enabled ({settings.remote_stt_provider}, model: {remote_model}) — audio will be sent to {remote_url}')}")
+        _print_remote_stt_option()
     if settings.syllable_split:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Syllable-level note splitting enabled')}")
     if settings.vocal_gap_fill:
@@ -1547,16 +1547,35 @@ def _write_metadata_tags(process_data: ProcessData) -> None:
         )
         if os.path.exists(cover_candidate):
             cover_path = cover_candidate
+    # The cover of an UltraStar txt input keeps the name its chart refers to
+    chart = getattr(process_data, "parsed_file", None)
+    if cover_path is None and chart is not None and getattr(chart, "cover", None):
+        # (only a file inside the song folder: the name comes from the chart, which
+        # may point anywhere, e.g. with "..", and the file is embedded in the audio)
+        song_folder = os.path.realpath(settings.output_folder_path)
+        chart_cover = os.path.realpath(os.path.join(song_folder, chart.cover))
+        try:
+            inside = os.path.commonpath([song_folder, chart_cover]) == song_folder
+        except ValueError:  # another drive
+            inside = False
+        if inside and chart_cover != song_folder and os.path.isfile(chart_cover):
+            cover_path = chart_cover
 
     # Collect all output audio files
     audio_ext = media.audio_extension or "ogg"
     output_files = []
 
-    # Main audio
+    # Main audio: the file in the song folder (for an UltraStar txt input it keeps
+    # the name its chart refers to, not the song folder's name)
     main_audio = os.path.join(
         settings.output_folder_path,
         process_data.basename + "." + audio_ext,
     )
+    copied_audio = process_data.process_data_paths.audio_output_file_path
+    if copied_audio and os.path.isfile(copied_audio) and os.path.normcase(
+            os.path.dirname(os.path.abspath(copied_audio))) == os.path.normcase(
+            os.path.abspath(settings.output_folder_path)):
+        main_audio = copied_audio
     if os.path.exists(main_audio):
         output_files.append(main_audio)
 
@@ -1689,6 +1708,8 @@ def _write_settings_info_file(
             f.write("[Input / Output]\n")
             f.write(f"  Input:                    {settings.input_file_path}\n")
             f.write(f"  Output folder:            {settings.output_folder_path}\n")
+            if settings.title_note:
+                f.write(f"  Title note:               {settings.title_note}\n")
             f.write(f"  Format version:           {settings.format_version.value}\n")
             f.write(f"  Line break timing:        {settings.linebreak_timing}\n")
             f.write(f"  Line splitting:           {settings.split_lines}\n")
@@ -2461,7 +2482,8 @@ def InitProcessData():
             audio_file_path,
             ultrastar_class,
             audio_extension,
-        ) = parse_ultrastar_txt(settings.input_file_path, settings.output_folder_path)
+        ) = parse_ultrastar_txt(settings.input_file_path, settings.output_folder_path,
+                                title_note=settings.title_note)
         process_data = from_ultrastar_txt(ultrastar_class)
         process_data.basename = basename
         process_data.process_data_paths.audio_output_file_path = audio_file_path
@@ -2492,6 +2514,7 @@ def InitProcessData():
             po_token=settings.yt_po_token,
             limits=DownloadLimits(settings.download_rate_limit, settings.max_video_resolution,
                                   settings.max_video_fps),
+            title_note=settings.title_note,
         )
     else:
         # Audio/Video File
@@ -3037,6 +3060,7 @@ def CreateUltraStarTxt(process_data: ProcessData):
             settings.APP_VERSION,
             linebreak_timing=settings.linebreak_timing,
             split_lines=settings.split_lines,
+            title_note=settings.title_note,
         )
     else:
         # The cover in the song folder: the original's, or one found online when it was missing
@@ -3046,6 +3070,9 @@ def CreateUltraStarTxt(process_data: ProcessData):
             process_data.midi_segments,
             cover=chart.cover if chart else None,
             cover_url=chart.coverUrl if chart else None,
+            # (the chart's own title, with the title note)
+            title=(os_helper.noted_title(chart.title, settings.title_note)
+                   if chart and os_helper.clean_title_note(settings.title_note) else None),
         )
 
     # Calc Points
@@ -3255,8 +3282,9 @@ def infos_from_audio_video_input_file(
         # marked as such
         song_info.title = with_live_mark(strip_unmatched_suffixes(song_info.title, video_title), video_title,
                                          description)
-    # Metadata titles may contain characters that are invalid in paths (e.g. "?" or "/")
-    basename_without_ext = os_helper.sanitize_filename(f"{song_info.artist} - {song_info.title}")
+    # Metadata titles may contain characters that are invalid in paths (e.g. "?" or "/");
+    # the title note only goes into the names (song_info keeps the title for lookups)
+    basename_without_ext = os_helper.song_basename(song_info.artist, song_info.title, settings.title_note)
 
     song_folder_output_path = os.path.join(settings.output_folder_path, basename_without_ext)
     song_folder_output_path = get_unused_song_output_dir(song_folder_output_path)
@@ -3721,6 +3749,8 @@ def init_settings(argv: list[str]) -> Settings:
             settings.lyrics_lookup = False
         elif opt == "--lyrics_file":
             settings.lyrics_file = arg or None
+        elif opt == "--title_note":
+            settings.title_note = os_helper.clean_title_note(arg) or None
         elif opt == "--lyrics_sources_dir":
             settings.lyrics_sources_dir = arg or None
         elif opt in ("--disable_reference_lyrics"):
@@ -3779,6 +3809,7 @@ def init_settings(argv: list[str]) -> Settings:
                       f"Use: {blue_highlighted(', '.join(REMOTE_STT_PROVIDERS))}")
                 sys.exit(1)
             settings.remote_stt_provider = arg.strip().lower()
+            settings.remote_stt_provider_given = True
         elif opt == "--remote_stt_gemini_model":
             model_id = gemini_model_id(arg)
             if model_id is None:
@@ -3874,6 +3905,7 @@ def init_settings(argv: list[str]) -> Settings:
         settings.chart_style = "singable"
     if not settings.ptakf_refit_explicit:
         settings.ptakf_refit = settings.chart_style == "score"
+    _keep_the_endpoint_of_its_key()
 
     # The interactive mode asks for the input itself
     if not settings.input_file_path and not settings.interactive_mode:
@@ -3889,6 +3921,36 @@ def init_settings(argv: list[str]) -> Settings:
         settings.output_folder_path = os.path.join(dirname, "output")
 
     return settings
+
+
+def _print_remote_stt_option() -> None:
+    """The option line of remote speech-to-text, with a note when it kept the
+    OpenAI-compatible endpoint for its key (see ``_keep_the_endpoint_of_its_key``)."""
+    remote_url, remote_model = _remote_stt_endpoint()
+    print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Remote speech-to-text enabled ({settings.remote_stt_provider}, model: {remote_model}) — audio will be sent to {remote_url}')}")
+    if settings.remote_stt_provider_kept_for_key:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} no --remote_stt_provider is given and only a "
+              f"key of the OpenAI-compatible endpoint is set, so that endpoint is used (the default "
+              f"provider is the hosted multimodal model, gemini, with its own key). Choose explicitly with "
+              f"{blue_highlighted('--remote_stt_provider openai-compatible')} or "
+              f"{blue_highlighted('--remote_stt_provider gemini')} (key: --remote_stt_gemini_api_key)")
+
+
+def _keep_the_endpoint_of_its_key() -> None:
+    """Remote STT without --remote_stt_provider, without a key of the hosted model
+    (the default provider) but with one of the OpenAI-compatible endpoint (the default
+    before): keep that endpoint, so such a command line goes on as it did (the
+    option line at the start says so)."""
+    settings.remote_stt_provider_kept_for_key = False
+    if not settings.remote_stt or settings.remote_stt_provider_given:
+        return
+    if settings.remote_stt_provider != PROVIDER_GEMINI:
+        return
+    gemini_key = settings.remote_stt_gemini_api_key or os.environ.get("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY")
+    endpoint_key = settings.remote_stt_api_key or os.environ.get("ULTRASINGER_REMOTE_STT_API_KEY")
+    if not gemini_key and endpoint_key:
+        settings.remote_stt_provider = PROVIDER_OPENAI_COMPATIBLE
+        settings.remote_stt_provider_kept_for_key = True
 
 
 #For convenience, made True/False options into noargs
@@ -3955,6 +4017,7 @@ def arg_options():
         "chart_confidence_model=",
         "disable_lyrics_lookup",
         "lyrics_file=",
+        "title_note=",
         "lyrics_sources_dir=",
         "disable_reference_lyrics",
         "no_metadata_tags",

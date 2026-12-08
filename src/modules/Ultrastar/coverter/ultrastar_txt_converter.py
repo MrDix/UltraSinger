@@ -41,10 +41,12 @@ def create_ultrastar_txt_from_midi_segments(
         midi_segments: list[MidiSegment],
         cover: str | None = None,
         cover_url: str | None = None,
+        title: str | None = None,
 ) -> str:
     """Create Ultrastar txt from Ultrastar data, as ``<basename>.txt`` (a name
     that is valid as a file name, like the song folder's); ``cover`` and
-    ``cover_url`` (the cover in the song folder) are written into its header"""
+    ``cover_url`` (the cover in the song folder) are written into its header,
+    and ``title`` (the title with a title note) as its #TITLE"""
     output_repitched_ultrastar = os.path.join(song_folder_output_path, basename + ".txt")
     ultrastar_note_numbers = convert_midi_notes_to_ultrastar_notes(midi_segments)
 
@@ -54,6 +56,7 @@ def create_ultrastar_txt_from_midi_segments(
         output_repitched_ultrastar,
         cover,
         cover_url,
+        title,
     )
     return output_repitched_ultrastar
 
@@ -68,8 +71,10 @@ def create_ultrastar_txt_from_automation(
         app_version: str,
         linebreak_timing: str = DEFAULT_LINEBREAK_TIMING,
         split_lines: bool = False,
+        title_note: str | None = None,
 ):
-    """Create Ultrastar txt from automation"""
+    """Create Ultrastar txt from automation. Its #TITLE is the title of
+    ``media_info`` with ``title_note`` after it (see ``os_helper.noted_title``)."""
     print(f"{ULTRASINGER_HEAD} Using UltraStar {blue_highlighted(f'Format Version {format_version.value}')}")
 
     ultrastar_txt = UltrastarTxtValue()
@@ -97,7 +102,7 @@ def create_ultrastar_txt_from_automation(
     ultrastar_txt.creator = f"{ultrastar_txt.creator} {app_version}"
 
     # Additional data
-    ultrastar_txt.title = media_info.title
+    ultrastar_txt.title = os_helper.noted_title(media_info.title, title_note)
     ultrastar_txt.artist = media_info.artist
     if media_info.year is not None:
         ultrastar_txt.year = extract_year(media_info.year)
@@ -122,7 +127,9 @@ def create_ultrastar_txt_from_automation(
     )
     if create_karaoke and version.parse(format_version.value) < version.parse(FormatVersion.V1_1_0.value):
         title = basename + " [Karaoke]"
-        ultrastar_txt.title = title
+        # (with a title note: the whole note, which the file name may have cut)
+        ultrastar_txt.title = (f"{media_info.artist} - {ultrastar_txt.title} [Karaoke]"
+                               if os_helper.clean_title_note(title_note) else title)
         ultrastar_txt.mp3 = title + "." + media_info.audio_extension
         karaoke_output_path = os.path.join(song_folder_output_path, title)
         karaoke_txt_output_path = karaoke_output_path + ".txt"

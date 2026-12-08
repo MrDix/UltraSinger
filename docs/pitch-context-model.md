@@ -62,11 +62,14 @@ the file `pitch_context.npz` in the root of that repository is used.
 repository. This option is for the command line only; the GUI has no field
 for it.
 
-In the GUI, steps 1 to 3 can be done in the training window (**Train...** next to
-the Segmentation Model setting): **Start Training** extracts the examples and trains
-the segmentation model, **Train Pitch Context Model** then trains this model from the
-same work folder and sets it as Pitch Context Model. Choose where to save it under
-**Model File** first (for example `pitch_context.npz` in the work folder); the field
+In the GUI, steps 1 to 3 can be done in two training windows. **Train...** next to
+the Segmentation Model setting opens the segmentation training: its **Start Training**
+extracts the examples to the work folder and trains the segmentation model.
+**Train...** next to the Pitch Context Model setting opens the window **Train Pitch
+Context Model**, which shows only what this model needs: the same **Work Folder** (with
+the extracted examples), **Exclude Songs** and its own **Model File**. Its **Train Pitch
+Context Model** trains this model and sets it as Pitch Context Model. Only one training
+runs at a time. Choose where to save it under **Model File** first (for example `pitch_context.npz` in the work folder); the field
 starts empty on purpose. Settings → Experimental Features → **Pitch Context Model**
 (the file) and **Pitch Context** (Off / Balanced / Strong) use the model. Both are
 also in the settings of a single song, so one song can be converted with and

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 
 from PySide6.QtCore import QLocale, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QDoubleValidator, QIntValidator
+from PySide6.QtGui import QDesktopServices, QDoubleValidator, QIntValidator, QValidator
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -30,10 +30,13 @@ from PySide6.QtWidgets import (
 import importlib.metadata
 from pathlib import Path
 
-from .config import _DEFAULTS, limit_setting, octave_consistency_choice
+from .config import (
+    _DEFAULTS, clean_title_note, limit_setting, octave_consistency_choice, remote_stt_provider_choice,
+)
 from .models import LLMProvider
 from .own_lyrics import lyrics_sources_folder, read_lyrics_text
 from .widgets import SettingsCard, ToggleSwitch
+from .widgets.help_button import HelpButton
 from .widgets.llm_provider_list import _ModelFetcher, filter_stt_models, start_model_fetch
 
 logger = logging.getLogger(__name__)
@@ -112,8 +115,54 @@ _OCTAVE_CONSISTENCY_CHOICES = (
 
 # "Remote Speech-to-Text" providers: (shown text, config value)
 _REMOTE_STT_PROVIDER_CHOICES = (
-    ("OpenAI-compatible endpoint", "openai-compatible"),
     ("Hosted multimodal model (gemini)", "gemini"),
+    ("OpenAI-compatible endpoint", "openai-compatible"),
+)
+
+# The explanation behind the "?" of the Remote Speech-to-Text card
+REMOTE_STT_HELP = (
+    "<h3>Remote speech-to-text</h3>"
+    "<p>Remote speech-to-text lets a service on the internet write down the sung lyrics. "
+    "When synced lyrics (found or your own) align at the first attempt, it is not asked and "
+    "no audio is sent. When they do not, the two kinds of provider differ (below): the "
+    "hosted model is only asked when no found lyrics could be aligned, the OpenAI-compatible "
+    "endpoint also when plain lyrics then make the notes. Synced lyrics that align only "
+    "later (after the local transcription corrected the song's language) still make the "
+    "notes, but the audio may already have been sent then. The notes are always timed on "
+    "this computer.</p>"
+    "<p>When it is asked, the separated vocal track of the song is sent to the provider (the "
+    "whole song when the vocals are not separated). A provider charges "
+    "per use (depending on your plan there) and needs an API key, which is stored in the "
+    "system keyring, never in the settings file.</p>"
+    "<h3>The two kinds of provider</h3>"
+    "<ul>"
+    "<li><b>Hosted multimodal model</b> (default): a hosted model that hears the vocals and "
+    "writes the sung lines. It gives no times, so the local transcription still runs and "
+    "places the lines; the model is only asked when no found lyrics could be aligned, and "
+    "its text then replaces the text of the local transcription.</li>"
+    "<li><b>OpenAI-compatible endpoint</b>: a speech-to-text service with the OpenAI-style "
+    "interface (API Base URL and Model below). It replaces the local transcription and gives "
+    "rough word times that place its lines, also those of plain lyrics: so it is asked "
+    "whenever no synced lyrics make the notes. Useful on a computer without a capable "
+    "GPU.</li>"
+    "</ul>"
+    "<h3>What we measured</h3>"
+    "<p>The hosted multimodal model gave the best results in our tests. Word error rate "
+    "against the lyrics of hand-made reference charts: <b>21.3 %</b> against 26.9 % for the "
+    "local transcription over all test songs, and <b>12.6 %</b> against 31.3 % on German "
+    "songs. On the chart benchmark of 100 songs with Lyrics Lookup switched off, the lyrics "
+    "agreed 5.3 points better and 6.0 points more words were found, word starts were 2 points "
+    "better, and the notes stayed the same.</p>"
+    "<p>So the hosted multimodal model is the recommended first choice.</p>"
+    "<h3>Getting started</h3>"
+    "<ol>"
+    "<li>Switch on <b>Enable Remote Speech-to-Text</b>. The default provider is the "
+    "<b>Hosted multimodal model (gemini)</b>; if another provider is shown under "
+    "<b>Provider</b> (e.g. one you chose before), choose it there.</li>"
+    "<li>Enter its <b>API Key</b>: an API key for the provider's Generative Language API, "
+    "which you create in the provider's developer console.</li>"
+    "<li>Save the settings.</li>"
+    "</ol>"
 )
 
 # The key of each remote speech-to-text provider (its own secret in the keyring)
@@ -156,6 +205,20 @@ _MAX_VIDEO_FPS_CHOICES = (
 _LIMIT_UNITS = {"download_rate_limit": " KiB/s", "max_video_resolution": "p", "max_video_fps": " fps"}
 
 
+class _MaxCharsValidator(QValidator):
+    """Keeps input to ``max_chars`` characters (Unicode code points): longer input,
+    e.g. a paste, is cut at the limit."""
+
+    def __init__(self, max_chars: int, parent=None):
+        super().__init__(parent)
+        self._max_chars = max_chars
+
+    def validate(self, text: str, pos: int):
+        if len(text) > self._max_chars:
+            text, pos = text[:self._max_chars], min(pos, self._max_chars)
+        return QValidator.State.Acceptable, text, pos
+
+
 class ConversionSettingsForm(QWidget):
     """Reusable conversion settings form.
 
@@ -166,9 +229,11 @@ class ConversionSettingsForm(QWidget):
     # Emitted when the user clicks "Manage..." next to the LLM provider
     # selector; the host (PreferencesTab) scrolls to its provider section.
     manage_providers_requested = Signal()
-    # Emitted by "Train..." next to the Segmentation Model (only shown with
-    # allow_training, i.e. on the Settings page, not in per-song dialogs).
-    training_requested = Signal()
+    # Emitted by "Train..." next to the Segmentation Model, the Pitch Context
+    # Model and the Chart Confidence Model, with what to train ("segmentation",
+    # "pitch_context" or "chart_confidence"). Only shown with allow_training,
+    # i.e. on the Settings page, not in per-song dialogs.
+    training_requested = Signal(str)
 
     def __init__(self, config: dict, parent=None, *, allow_training: bool = False, per_song: bool = False):
         super().__init__(parent)
@@ -181,6 +246,9 @@ class ConversionSettingsForm(QWidget):
         self._main_layout.setContentsMargins(0, 0, 0, 0)
         self._main_layout.setSpacing(4)
 
+        self._title_note: QLineEdit | None = None
+        if self._per_song:
+            self._build_song_section()
         self._build_transcription_section()
         self._build_pipeline_section()
         self._build_language_section()
@@ -188,6 +256,34 @@ class ConversionSettingsForm(QWidget):
         self._build_output_section()
         self._build_device_section()
         self._build_paths_section()
+
+    # ─── This song (only in the settings of one song) ─────────────────────
+
+    # The longest title note (queue_file allows no longer one in an imported file)
+    TITLE_NOTE_MAX = 120
+
+    def _build_song_section(self):
+        card = SettingsCard("This Song")
+        tooltip = (
+            "Text added after the title of this song, with one space between: in the name of "
+            "its song folder, the names of the files in it and the chart's #TITLE. So the same "
+            "song converted several times with other settings can be told apart in the game's "
+            "song selection, e.g. \"[confidence on]\", or details of a live performance noted. "
+            "Nothing else changes: the song database and cover lookup, the lyrics lookups and "
+            "sources, the LLM correction and the audio file tags use the title without it. "
+            "Line breaks are removed. In the folder and file names the note takes at most "
+            "30 characters (a longer one is cut there; #TITLE keeps all of it). Empty: the "
+            "title stays as it is. For an UltraStar txt the chart's title is kept as it is: "
+            "when converting an earlier output again, clear or change the note."
+        )
+        self._title_note = QLineEdit(clean_title_note(self._config.get("title_note")))
+        # (counted in characters, as the queue file's import counts them: a maximum
+        # length would count UTF-16 units and cut a note with emoji when the form opens)
+        self._title_note.setValidator(_MaxCharsValidator(self.TITLE_NOTE_MAX, self._title_note))
+        self._title_note.setPlaceholderText("Optional, e.g. [confidence on] or (live, 1999 tour)")
+        card.add_row("Title Note", self._title_note, tooltip,
+                     reset_callback=lambda: self._title_note.setText(_DEFAULTS["title_note"]))
+        self._main_layout.addWidget(card)
 
     # ─── Transcription ────────────────────────────────────────────────────
 
@@ -846,12 +942,9 @@ class ConversionSettingsForm(QWidget):
             lambda: self._browse_file(self._segmentation_model, "Segmentation model (*.pt)")
         )
         seg_row.addWidget(seg_browse)
-        self._train_button: QPushButton | None = None
-        if self._allow_training:
-            self._train_button = QPushButton("Train...")
-            self._train_button.clicked.connect(self.training_requested.emit)
-            seg_row.addWidget(self._train_button)
-            self.set_training_running(False)
+        # "Train..." buttons by what they train (only on the Settings page)
+        self._train_buttons: dict[str, QPushButton] = {}
+        self._add_train_button(seg_row, "segmentation")
         seg_container = QWidget()
         seg_container.setLayout(seg_row)
         card.add_row("Segmentation Model", seg_container, seg_tooltip,
@@ -924,9 +1017,9 @@ class ConversionSettingsForm(QWidget):
         pitch_context_model_tooltip = (
             "Trained pitch context model (.npz) for the Pitch Context setting below. "
             "No model is shipped: train your own on your UltraStar song library with "
-            "Train Pitch Context Model in the training window (Train... next to the "
-            "Segmentation Model) or with tools/train_pitch_context.py, from the same "
-            "extracted examples as the segmentation model (see "
+            "Train... next to this field on the Settings page or with "
+            "tools/train_pitch_context.py, from the examples a segmentation model "
+            "training has extracted to its work folder (see "
             "docs/pitch-context-model.md). Leave empty to use the file "
             "pitch_context.npz of the Model Repository, if one is set. Only used when "
             "Pitch Context is set to Balanced or Strong."
@@ -944,6 +1037,7 @@ class ConversionSettingsForm(QWidget):
             lambda: self._browse_file(self._pitch_context_model, "Pitch context model (*.npz)")
         )
         pitch_context_row.addWidget(pitch_context_browse)
+        self._add_train_button(pitch_context_row, "pitch_context")
         pitch_context_container = QWidget()
         pitch_context_container.setLayout(pitch_context_row)
         card.add_row("Pitch Context Model", pitch_context_container, pitch_context_model_tooltip,
@@ -989,9 +1083,9 @@ class ConversionSettingsForm(QWidget):
         chart_confidence_model_tooltip = (
             "Trained chart confidence model (.npz) for the Chart Confidence setting above. "
             "No model is shipped: it is trained with tools/train_chart_confidence.py from "
-            "charts generated for songs that have a hand-made chart (see "
-            "docs/chart-confidence.md). Leave empty to use the file chart_confidence.npz "
-            "of the Model Repository, if one is set."
+            "charts generated for songs that have a hand-made chart (Train... next to this "
+            "field on the Settings page tells how; see docs/chart-confidence.md). Leave "
+            "empty to use the file chart_confidence.npz of the Model Repository, if one is set."
         )
         self._chart_confidence_model = QLineEdit()
         self._chart_confidence_model.setPlaceholderText(
@@ -1006,6 +1100,7 @@ class ConversionSettingsForm(QWidget):
             lambda: self._browse_file(self._chart_confidence_model, "Chart confidence model (*.npz)")
         )
         chart_confidence_row.addWidget(chart_confidence_browse)
+        self._add_train_button(chart_confidence_row, "chart_confidence")
         chart_confidence_container = QWidget()
         chart_confidence_container.setLayout(chart_confidence_row)
         card.add_row("Chart Confidence Model", chart_confidence_container, chart_confidence_model_tooltip,
@@ -1285,18 +1380,28 @@ class ConversionSettingsForm(QWidget):
         ``filter_stt_models``.
         """
         card = SettingsCard("Remote Speech-to-Text")
+        self._remote_stt_help = HelpButton(
+            "Remote Speech-to-Text", REMOTE_STT_HELP,
+            "What remote speech-to-text does, which provider to choose and how to start.")
+        card.add_header_widget(self._remote_stt_help)
 
         self._remote_stt = ToggleSwitch(
             checked=self._config.get("remote_stt", False)
         )
         card.add_toggle_row("Enable Remote Speech-to-Text", self._remote_stt,
-                           "Send audio to an external OpenAI-compatible speech-to-text "
-                           "API (e.g. Groq's Whisper endpoint) instead of running local "
-                           "Whisper. Useful on machines without a capable GPU. The notes are "
-                           "always timed locally — the remote service gives the transcript "
-                           "text, and rough word times that only place its lines and those "
-                           "of plain lyrics. Your audio leaves this machine when enabled "
-                           "(not when synced lyrics make the notes).",
+                           "Let a speech-to-text service on the internet write down the sung "
+                           "lyrics. Off by default. The "
+                           "default provider is the hosted multimodal model: with it chosen under "
+                           "Provider, switching this on and entering its API Key is enough (if "
+                           "another provider is shown there, choose it). The notes are always "
+                           "timed locally. Your audio (the vocal track) leaves this machine when "
+                           "the service is asked: not when synced lyrics align at the first "
+                           "attempt; the hosted model only when no found lyrics could be "
+                           "aligned, the OpenAI-compatible endpoint whenever synced lyrics do "
+                           "not align at the first attempt (also when plain lyrics then make the "
+                           "notes, or synced lyrics align later after a language correction). "
+                           "The ? at the top "
+                           "right explains the providers.",
                            reset_callback=lambda: self._remote_stt.setChecked(
                                _DEFAULTS["remote_stt"]))
 
@@ -1305,15 +1410,16 @@ class ConversionSettingsForm(QWidget):
             self._remote_stt_provider.addItem(text, value)
         self._set_remote_stt_provider(self._config.get("remote_stt_provider"))
         card.add_row("Provider", self._remote_stt_provider,
-                     "'OpenAI-compatible endpoint' (default): the API Base URL and Model "
-                     "below. 'Hosted multimodal model': the vocals go to a hosted "
+                     "'Hosted multimodal model' (default): the vocals go to a hosted "
                      "multimodal model (generativelanguage.googleapis.com), which "
                      "heard sung lyrics clearly better than the local transcriber on "
                      "a benchmark. It gives no times, so the local transcription still "
                      "runs and its words place the lines; the model is only asked when "
                      "no found lyrics could be aligned, and its text then replaces the "
-                     "local transcription's. It has its own API Key (below, while it is chosen). Your audio leaves "
-                     "this machine when the model is asked.",
+                     "local transcription's. It has its own API Key (below, while it is chosen). "
+                     "'OpenAI-compatible endpoint': the API Base URL and Model below; it "
+                     "replaces the local transcription. Your audio leaves this machine when "
+                     "the service is asked.",
                      reset_callback=lambda: self._set_remote_stt_provider(
                          _DEFAULTS["remote_stt_provider"]))
 
@@ -1915,6 +2021,16 @@ class ConversionSettingsForm(QWidget):
 
     # ─── Public API ───────────────────────────────────────────────────────
 
+    def set_read_only(self) -> None:
+        """Disable every input of the form, but not the help buttons: a form shown
+        read-only (the settings a conversion used) can still explain its settings."""
+        from PySide6.QtWidgets import QAbstractButton, QAbstractSlider, QAbstractSpinBox, QTextEdit
+        inputs = (QAbstractButton, QLineEdit, QComboBox, QAbstractSpinBox, QPlainTextEdit, QTextEdit,
+                  QAbstractSlider)
+        for widget in self.findChildren(QWidget):
+            if isinstance(widget, inputs) and not isinstance(widget, HelpButton):
+                widget.setEnabled(False)
+
     def set_segmentation_model(self, path: str):
         """Set the Segmentation Model file (e.g. after training one)."""
         self._segmentation_model.setText(path or "")
@@ -1923,20 +2039,44 @@ class ConversionSettingsForm(QWidget):
         """Set the Pitch Context Model file (e.g. after training one)."""
         self._pitch_context_model.setText(path or "")
 
-    def set_training_running(self, running: bool):
-        """Show on the Train button whether a model training is running."""
-        if self._train_button is None:
+    # The tooltip of each "Train..." button while nothing of its kind is trained
+    _TRAIN_TOOLTIPS = {
+        "segmentation": "Train a segmentation model on your own UltraStar song library. The "
+                        "finished model is set as Segmentation Model automatically.",
+        "pitch_context": "Train a pitch context model from the examples a segmentation model "
+                         "training has extracted to its work folder. The finished model is set "
+                         "as Pitch Context Model automatically.",
+        "chart_confidence": "How a chart confidence model is trained, and why the app has no "
+                            "training for it.",
+    }
+
+    def _add_train_button(self, row: QHBoxLayout, kind: str) -> None:
+        """Add the "Train..." button of ``kind`` to ``row`` (only on the Settings page)."""
+        if not self._allow_training:
+            return
+        button = QPushButton("Train...")
+        button.clicked.connect(lambda: self.training_requested.emit(kind))
+        row.addWidget(button)
+        self._train_buttons[kind] = button
+        self.set_training_running(kind, False)
+
+    def train_button(self, kind: str) -> QPushButton | None:
+        """The "Train..." button of ``kind``, or ``None`` (not on the Settings page)."""
+        return self._train_buttons.get(kind)
+
+    def set_training_running(self, kind: str, running: bool):
+        """Show on the Train button of ``kind`` whether a training of that kind is running."""
+        button = self._train_buttons.get(kind)
+        if button is None:
             return
         if running:
-            self._train_button.setText("Training...")
-            self._train_button.setToolTip(
+            button.setText("Training...")
+            button.setToolTip(
                 "A model is being trained. Click to show its progress; "
                 "the finished model is set in the settings automatically.")
         else:
-            self._train_button.setText("Train...")
-            self._train_button.setToolTip(
-                "Train a segmentation model, and a pitch context model, on your own UltraStar "
-                "song library. The finished models are set in the settings automatically.")
+            button.setText("Train...")
+            button.setToolTip(self._TRAIN_TOOLTIPS[kind])
 
     def _select_text(self, combo: QComboBox, key: str, value=None, *, default=None) -> None:
         """Select the configured value of ``key`` (or ``value``) in ``combo``.
@@ -2002,9 +2142,10 @@ class ConversionSettingsForm(QWidget):
         self._remote_stt_api_key.setText(self._remote_stt_keys[setting])
 
     def _set_remote_stt_provider(self, value) -> None:
-        # A value the setting does not offer (e.g. from a hand-edited config) shows the default
-        index = self._remote_stt_provider.findData(value)
-        self._remote_stt_provider.setCurrentIndex(index if index >= 0 else 0)
+        # A value the setting does not offer (e.g. from a hand-edited config) shows the
+        # default, which a conversion uses for it as well (remote_stt_provider_choice)
+        self._remote_stt_provider.setCurrentIndex(
+            self._remote_stt_provider.findData(remote_stt_provider_choice(value)))
 
     def _set_pitch_context(self, value) -> None:
         # A value the setting does not offer (e.g. from a hand-edited config) shows as Off
@@ -2042,6 +2183,9 @@ class ConversionSettingsForm(QWidget):
             # (the lyrics of one song: only its own settings have the field)
             "lyrics_text": (self._lyrics_text.toPlainText().strip() if self._lyrics_text is not None
                             else self._config.get("lyrics_text") or ""),
+            # (the note after the title of one song: only its own settings have the field)
+            "title_note": (clean_title_note(self._title_note.text()) if self._title_note is not None
+                           else self._config.get("title_note") or ""),
             "whisper_model": self._whisper_model.currentText(),
             "whisper_batch_size": self._whisper_batch_size.value(),
             "whisper_compute_type": "" if self._whisper_compute.currentText() == "auto"

@@ -70,7 +70,7 @@ _REJECTED = (400, 422)
 # model through its ``generateContent`` API
 PROVIDER_OPENAI_COMPATIBLE = "openai-compatible"
 PROVIDER_GEMINI = "gemini"
-PROVIDERS = (PROVIDER_OPENAI_COMPATIBLE, PROVIDER_GEMINI)
+PROVIDERS = (PROVIDER_GEMINI, PROVIDER_OPENAI_COMPATIBLE)  # the first is the default (Settings)
 
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_DEFAULT_MODEL = "gemini-flash-latest"

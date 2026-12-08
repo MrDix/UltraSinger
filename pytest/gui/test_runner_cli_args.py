@@ -103,6 +103,7 @@ class TestApiKeysGoThroughTheEnvironment:
                                "default_model": "m", "is_default": True}],
             "llm_api_key_p1": "llm-secret",
             "remote_stt": True,
+            "remote_stt_provider": "openai-compatible",
             "remote_stt_api_base_url": "https://stt.invalid/v1",
             "remote_stt_api_key": "stt-secret",
         }

@@ -273,12 +273,12 @@ case "$BUILD" in
         echo "can take several minutes per song."
         echo ""
         echo "Cost-saving tip: get a free API key at https://console.groq.com and run"
-        echo "UltraSinger with --remote_stt (plus --remote_stt_api_key, or the"
+        echo "UltraSinger with --remote_stt --remote_stt_provider openai-compatible (plus --remote_stt_api_key, or the"
         echo "ULTRASINGER_REMOTE_STT_API_KEY env var) to offload the slow transcription"
         echo "step to the cloud (a few seconds, free tier available); everything else"
         echo "still runs locally."
         echo "GUI users: enable this under Settings -> 'Remote Speech-to-Text'"
-        echo "(paste the API key there; 'Fetch' lists the available models)."
+        echo "(Provider 'OpenAI-compatible endpoint', paste the API key there; 'Fetch' lists the models)."
         ;;
     cuda)
         if [ -z "$GPU_VRAM" ]; then
@@ -296,9 +296,10 @@ case "$BUILD" in
             echo "GUI users: Settings -> 'Transcription (Whisper)' -> lower"
             echo "'Batch Size' first, then set 'Compute Type' to int8 if needed."
             echo ""
-            echo "Alternative: a free API key at https://console.groq.com plus --remote_stt"
+            echo "Alternative: a free API key at https://console.groq.com plus --remote_stt --remote_stt_provider openai-compatible"
             echo "runs transcription in the cloud instead of on your GPU."
-            echo "GUI users: enable this under Settings -> 'Remote Speech-to-Text'."
+            echo "GUI users: enable this under Settings -> 'Remote Speech-to-Text'"
+            echo "(Provider 'OpenAI-compatible endpoint')."
         elif [ "$GPU_VRAM" -lt 8192 ]; then
             echo "Your GPU has less than 8 GB VRAM. UltraSinger scales the"
             echo "Whisper batch size automatically to the GPU memory (16 on"
@@ -314,9 +315,10 @@ case "$BUILD" in
             echo "GUI users: Settings -> 'Transcription (Whisper)' -> lower"
             echo "'Batch Size' first, then set 'Compute Type' to int8 if needed."
             echo ""
-            echo "Alternative: a free API key at https://console.groq.com plus --remote_stt"
+            echo "Alternative: a free API key at https://console.groq.com plus --remote_stt --remote_stt_provider openai-compatible"
             echo "runs transcription in the cloud instead of on your GPU (also saves VRAM)."
-            echo "GUI users: enable this under Settings -> 'Remote Speech-to-Text'."
+            echo "GUI users: enable this under Settings -> 'Remote Speech-to-Text'"
+            echo "(Provider 'OpenAI-compatible endpoint')."
         else
             echo "All set, defaults are fine."
         fi

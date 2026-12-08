@@ -64,6 +64,7 @@ This will help me a lot to keep this project alive and improve it.
     - [Line Break Timing](#line-break-timing)
     - [Line Splitting](#line-splitting)
     - [Cache Folder](#cache-folder)
+    - [Title Note](#title-note)
     - [Your Own Lyrics](#your-own-lyrics)
     - [Lyrics Sources of Your Own](#lyrics-sources-of-your-own)
     - [Freestyle Detection](#freestyle-detection)
@@ -112,7 +113,7 @@ This will help me a lot to keep this project alive and improve it.
    * installs the newest `yt-dlp` release — video platforms change their internals often, so the version pinned in `uv.lock` soon fails to download; it is only used when the upgrade is not possible (e.g. offline),
    * builds the local PO-token provider when Node.js is available,
    * detects proxy environment variables and enables OS-store TLS for uv automatically,
-   * and prints tailored advice when your GPU has little VRAM (< 8 GB) or none was found — including how a free cloud key can replace the slowest local step (`--remote_stt`).
+   * and prints tailored advice when your GPU has little VRAM (< 8 GB) or none was found — including how a free cloud key can replace the slowest local step (`--remote_stt --remote_stt_provider openai-compatible`).
 
    An existing installation keeps working if the install fails (e.g. offline): the previous environment is only replaced once the new one is complete.
 
@@ -203,7 +204,7 @@ groups onto the pinned icon.
   - Per-song settings are kept, API keys and tokens never. An imported file may come from someone else, so it does not set per-song settings that name a program, folder, web address or model, and takes the other settings only with values the per-song settings dialog offers; your own settings apply there.
   - The queue is stored in `~/.ultrasinger/queue.json`. A queue file is read up to its 1000th song. If the GUI cannot read the file, or has to leave songs or settings in it out, it first keeps a copy as `queue.json.<date>-<time>.bak`; a file it cannot read starts an empty queue. If even the copy fails, the GUI tells you and saves the queue only once the copy works: it tries again with every change and when it closes.
 - **Preferences** — Default output folder, LLM/Groq API configuration, the video platform sign-in switch and cookie management.
-- **Model training** — **Train...** next to the Segmentation Model setting trains a [segmentation model](#model-based-note-segmentation---segmentation_model) on your own song library: pick the library, a work folder and the model file and follow the progress; the finished model is set for your conversions automatically. **Train Pitch Context Model** in the same window trains a [pitch context model](#note-pitches-from-their-musical-context---pitch_context) from the data already extracted to the work folder and sets it as Pitch Context Model. Both models learn only from hand-made charts: charts that UltraSinger made are skipped, and a library with too few usable songs is refused (see [Which songs to train on](#which-songs-to-train-on)).
+- **Model training** — **Train...** next to the Segmentation Model setting trains a [segmentation model](#model-based-note-segmentation---segmentation_model) on your own song library: pick the library, a work folder and the model file and follow the progress; the finished model is set for your conversions automatically. **Train...** next to the Pitch Context Model setting opens a window of its own that trains a [pitch context model](#note-pitches-from-their-musical-context---pitch_context) from the data the segmentation training extracted to the work folder and sets it as Pitch Context Model. One training runs at a time. **Train...** next to the Chart Confidence Model only explains how that model is trained (the app cannot make its training data; see [docs/chart-confidence.md](docs/chart-confidence.md)). Both models learn only from hand-made charts: charts that UltraSinger made are skipped, and a library with too few usable songs is refused (see [Which songs to train on](#which-songs-to-train-on)).
 
 > **Note:** The GUI is a native desktop application (Qt). It requires a display and cannot run inside a Docker container. Use the [CLI](#run-cli) for containerized workflows.
 
@@ -298,9 +299,9 @@ _Not all options working now!_
                             and the hyphenation. Without it the language is detected: by the
                             transcription when it runs (this replaces any earlier guess), else quickly
                             via Whisper tiny (~2-3s). Only when found synced lyrics let the
-                            transcription be skipped (without --remote_stt, or with --remote_stt_provider
-                            gemini, which keeps the local transcription), the language metadata of
-                            a video URL is used instead.
+                            transcription be skipped (without remote speech-to-text of the
+                            OpenAI-compatible provider, which replaces the local transcription), the
+                            language metadata of a video URL is used instead.
                             WARNING: setting this for non-matching songs will degrade
                             alignment quality (e.g. --language en for German songs).
     --whisper_batch_size    Segments processed in parallel. 'auto' (default) scales to GPU VRAM: 16 (~8GB and larger) / 8 (5-7GB) / 4 (smaller). Lower manually if still low on GPU mem: slower, but transcription is UNCHANGED (the safe lever)
@@ -406,8 +407,9 @@ _Not all options working now!_
                             song is transcribed too (also when synced lyrics were found), and its words
                             check the lines: a line sung far from its time moves there, and a sung part
                             the lyrics lack (incomplete lyrics) gets the transcribed words. Not with
-                            --remote_stt (it runs with --remote_stt_provider gemini, which keeps the
-                            local transcription); turning it off saves the time of the transcription.
+                            --remote_stt --remote_stt_provider openai-compatible (it runs with the
+                            default provider gemini, which keeps the local transcription); turning it
+                            off saves the time of the transcription.
 
     [freestyle detection]
     --disable_freestyle_detection   Chart every note with a pitch. Enabled by default: notes that are sung
@@ -487,13 +489,16 @@ _Not all options working now!_
     --llm_retry_max         Maximum retries per text chunk >> ((default) is 3)
 
     [remote speech-to-text]
-    --remote_stt                 Enable remote (cloud) speech-to-text as a Whisper alternative
-                                  for GPU-less machines (disabled by default). Its rough word
-                                  times only place the lines -- the notes are timed locally.
-    --remote_stt_provider        openai-compatible|gemini >> ((default) is openai-compatible)
+    --remote_stt                 Enable remote (cloud) speech-to-text (disabled by default): a service
+                                  writes down the sung lyrics; not asked when synced lyrics align at
+                                  the first attempt.
+                                  The notes are always timed locally.
+    --remote_stt_provider        gemini|openai-compatible >> ((default) is gemini)
                                   gemini: a hosted multimodal model transcribes the sung lyrics
                                   (text only, its lines placed by the words of the local
                                   transcription, which then still runs; its own API key)
+                                  openai-compatible: an "/audio/transcriptions" endpoint that
+                                  replaces the local transcription (useful without a capable GPU)
     --remote_stt_gemini_model    Model id for --remote_stt_provider gemini >> ((default) is gemini-flash-latest)
     --remote_stt_gemini_api_key  API key for --remote_stt_provider gemini, its own key (or set the
                                   ULTRASINGER_REMOTE_STT_GEMINI_API_KEY env var)
@@ -509,6 +514,14 @@ _Not all options working now!_
     --remote_stt_retry_max       Maximum retries >> ((default) is 3)
 
     [output]
+    --title_note            Text added after the song title, e.g. "[confidence on]" or "(live, 1999 tour)":
+                            only in the song folder name, its file names and the chart's #TITLE, so that
+                            conversions of one song with other settings can be told apart. Every lookup
+                            (song database, cover, lyrics, second lyrics database, LLM correction) and the
+                            audio tags keep the title without it. Line breaks are removed. In the folder
+                            and file names the note takes at most 30 characters (#TITLE keeps all of
+                            it). For an UltraStar txt input the chart's title is kept as it is; when
+                            converting an earlier output again, clear or change the note. Off by default
     --format_version        0.3.0|1.0.0|1.1.0|1.2.0 >> ((default) is 1.2.0)
     --linebreak_timing      yass|usdx|after_last_note: when the view changes to the next line >> ((default) is yass)
                             yass: in a pause of 2 s or more the sung line stays 1-2 s after its last note,
@@ -845,7 +858,7 @@ When LRCLIB provides **synced (timestamped) lyrics** for a song, UltraSinger use
 - **~2 minutes faster** — the expensive Whisper transcription step is skipped entirely
 - **Automatic language detection** — language is resolved in this order:
   1. `--language` CLI flag (highest priority, manual override)
-  2. Video platform metadata (yt-dlp extracts the video's language automatically; not used with `--remote_stt` unless `--remote_stt_provider gemini`, which keeps the local transcription)
+  2. Video platform metadata (yt-dlp extracts the video's language automatically; not used with remote speech-to-text of the OpenAI-compatible provider, `--remote_stt --remote_stt_provider openai-compatible`, which replaces the local transcription)
   3. Whisper tiny fast-detect (~2-3 seconds)
   4. Full transcription, when the pipeline falls back to it: its detection then replaces 2. and 3.
 
@@ -861,7 +874,7 @@ The pipeline is **enabled by default** and falls back to the standard transcript
 
 **A second lyrics database:** When LRCLIB has no lyrics of the song (and does not know it as instrumental), far too few for the length of the audio (fewer than 20 words per minute: some songs there have a few lines of each chorus only, for the whole song), or only plain ones, the lyrics database of the music service at music.163.com is searched as well, by artist and title (and again without the additions to the title, and without a cover or stripped mark). It has synced lyrics of many songs; only a version whose artist and title match is taken, the one closest in length to the audio, and its credit lines (writers, producers, players) are left out. Its lyrics are used when LRCLIB has none, and instead of far too few only when they have at least 1.5 times their words and are of a recording of about the length of the audio. Instead of plain lyrics, only its synced lyrics are used, when they are the same text and of the same recording: they have at least 75 % of the words of the plain ones (in a sure pair, see below), and their version is not much longer or shorter than the audio (than the version of the plain lyrics, when the length of the audio is not known) and at most 5 s further off its length than the plain ones (as among the versions on LRCLIB, plain lyrics of the length of the audio beat synced ones of another version). When the version closest in length does not fit, the next ones are looked at. Of 30 songs that both databases have, its text had at least 78 % of the words of LRCLIB's in all but one (median: 95 %), the text of another song never more than 6 %. The console and the settings info file name where the lyrics come from. Its synced lyrics are checked and aligned like those of LRCLIB.
 
-It is also asked when the lyrics of LRCLIB have few of the words a transcription hears (another song under the same name, a few lines of the song only): of a transcription of at least 30 words, fewer than 40 % in a sure pair with a word of the lyrics (two words in a row that both have). Its lyrics then replace them when they have at least 25 percentage points more of these words; a transcription that misheard the song has few words of any lyrics, and the lyrics of LRCLIB are kept. In place of plain lyrics, the text of its lyrics is taken (placed by the words of the transcription). Lyrics in languages written without spaces are not compared. On a benchmark of 89 songs, the lyrics of the song had at least half of the transcribed words in all but a few songs (median: 86 %), the lyrics of another song in the same language never more than 8 %. The transcription runs for this anyway: it checks the times of synced lyrics and places the lines of plain ones (synced lyrics are not compared with --disable_synced_lyrics_check or --remote_stt, as they are not checked then; with `--remote_stt_provider gemini` the transcription runs and compares them, unless the check is turned off). The settings info file names both shares ("Lyrics heard").
+It is also asked when the lyrics of LRCLIB have few of the words a transcription hears (another song under the same name, a few lines of the song only): of a transcription of at least 30 words, fewer than 40 % in a sure pair with a word of the lyrics (two words in a row that both have). Its lyrics then replace them when they have at least 25 percentage points more of these words; a transcription that misheard the song has few words of any lyrics, and the lyrics of LRCLIB are kept. In place of plain lyrics, the text of its lyrics is taken (placed by the words of the transcription). Lyrics in languages written without spaces are not compared. On a benchmark of 89 songs, the lyrics of the song had at least half of the transcribed words in all but a few songs (median: 86 %), the lyrics of another song in the same language never more than 8 %. The transcription runs for this anyway: it checks the times of synced lyrics and places the lines of plain ones (synced lyrics are not compared with --disable_synced_lyrics_check or with remote speech-to-text of the OpenAI-compatible provider, as they are not checked then; with the default provider `gemini` the transcription runs and compares them, unless the check is turned off). The settings info file names both shares ("Lyrics heard").
 
 **Lyrics in another language are ignored:** LRCLIB sometimes returns another language version of a song (e.g. the English lyrics of a song sung in German). UltraSinger identifies the language of the found lyrics text and ignores them when it clearly differs from a reliably known sung language — set with `--language`, detected by the full transcription, or detected by the fast detection with at least 80 % confidence. Video platform metadata alone does not count, since it reflects upload settings and is often a default. When the language comes from the metadata or from a less certain detection, the lyrics are kept (and used for the alignment) and a note suggests setting `--language`.
 
@@ -871,15 +884,27 @@ It is also asked when the lyrics of LRCLIB have few of the words a transcription
 
 **Placing the lines:** The words are placed with wav2vec2 forced alignment over the whole vocal track, and the LRC times of the lines check the result. Four alignments are made: with the model run over the whole song or over 30-s pieces, each with two ways of ending the path after the last word. The one with the most lines at their LRC times is used. A line that lands in a poor place moves to a clearly better place near its LRC time, and lines at the end that the recording does not have (lyrics of a longer version) are left out. On a benchmark of 89 songs, the share of words that start more than 1 s off went from 6.5 % to 4.9 %. When the free GPU memory does not hold the run over the whole song at once (about 2 GB for each 100 s of audio with the English model; it is measured on 40 s of the song first), or the memory runs out, the 30-s pieces are used alone. On Windows such a run would not run out of memory but go on in the shared system memory, many times slower and taking the memory from the rest of the system.
 
-**Checking synced lyrics by a transcription:** Synced lyrics on LRCLIB are made by hand and can be wrong: a line at the wrong time, a chorus written where the singer sings something else, or only part of the song (some songs have only the chorus, at times that do not fit). The forced alignment puts every word somewhere, also onto whatever is sung there instead. So the song is also transcribed (Qwen3-ASR or Whisper, see [Transcriber](#-transcriber); this takes about half a minute on a GPU, several minutes on the CPU), and its words check the lines. A line is confirmed where the transcription heard two of its words in a row; with at least 5 confirmed lines, their median offset to the LRC times is the common offset. A confirmed line more than 5 s off its LRC time (after this offset) moves to where it is sung, and a line without such words that then stands out of order is spread anew between the confirmed lines around it. Passages of the transcription that the lyrics do not have are sung with the transcribed words, as for plain lyrics (below), and lines whose time falls into such a passage and that it does not have are left out. On the benchmark (89 songs), the share of words that start more than 1 s off went from 4.9 % to 4.4 % (more than 3 s off: from 3.1 % to 2.5 %); 11 songs got better, 3 worse (by at most 1.5 points). With fewer confirmed lines (another language than the transcriber's, a song the transcription hears badly), the lyrics keep their own times. The settings info file tells what the check changed. Turn it off with `--disable_synced_lyrics_check` (GUI: Settings → "Check Synced Lyrics") to save the time of the transcription; with remote speech-to-text (`--remote_stt`) it does not run (it does with `--remote_stt_provider gemini`, see below).
+**Checking synced lyrics by a transcription:** Synced lyrics on LRCLIB are made by hand and can be wrong: a line at the wrong time, a chorus written where the singer sings something else, or only part of the song (some songs have only the chorus, at times that do not fit). The forced alignment puts every word somewhere, also onto whatever is sung there instead. So the song is also transcribed (Qwen3-ASR or Whisper, see [Transcriber](#-transcriber); this takes about half a minute on a GPU, several minutes on the CPU), and its words check the lines. A line is confirmed where the transcription heard two of its words in a row; with at least 5 confirmed lines, their median offset to the LRC times is the common offset. A confirmed line more than 5 s off its LRC time (after this offset) moves to where it is sung, and a line without such words that then stands out of order is spread anew between the confirmed lines around it. Passages of the transcription that the lyrics do not have are sung with the transcribed words, as for plain lyrics (below), and lines whose time falls into such a passage and that it does not have are left out. On the benchmark (89 songs), the share of words that start more than 1 s off went from 4.9 % to 4.4 % (more than 3 s off: from 3.1 % to 2.5 %); 11 songs got better, 3 worse (by at most 1.5 points). With fewer confirmed lines (another language than the transcriber's, a song the transcription hears badly), the lyrics keep their own times. The settings info file tells what the check changed. Turn it off with `--disable_synced_lyrics_check` (GUI: Settings → "Check Synced Lyrics") to save the time of the transcription; with remote speech-to-text of the OpenAI-compatible provider (`--remote_stt --remote_stt_provider openai-compatible`) it does not run (it does with the default provider `gemini`, see below).
 
-**Plain lyrics** from LRCLIB (without timestamps) make the notes when no synced lyrics were found or the synced ones could not be aligned. Their lines are read as above, and each one becomes a line of the chart (split further where the singer pauses, see [Line Splitting](#line-splitting)). The words of the transcription give the lines their times: a line starts where the transcription heard the first of its words (counted back by the words before it in the line), and lines without a heard word are spread between the others by their number of words. When at least half of the lines (and at least 8) get a time this way, the lines are placed as synced lyrics are. Otherwise all lines are placed on one path over the whole vocal track; that is also the case when the transcription was skipped for synced lyrics found before it (and did not run to check them). With remote speech-to-text (`--remote_stt`) of the OpenAI-compatible provider, which replaces the transcription, the words the remote service heard give the lines their times in the same way; the hosted model (`--remote_stt_provider gemini`) gives no word times, so the transcription runs and its words place the lines. On the benchmark, with the LRC lines without their times as plain lyrics, the share of words that start more than 1 s off went from 6.5 % to 4.8 % with the words of a local transcription, and to 5.0 % with those of remote speech-to-text. The settings info file (`--write_settings_info`) tells which way the lines were placed. Only when the plain lyrics cannot be aligned either do the words come from remote speech-to-text (`--remote_stt`) or the transcription. When the transcription runs, the plain lyrics also **post-correct** its words by comparing them against the verified lyrics text, improving recall by ~5 percentage points.
+**Plain lyrics** from LRCLIB (without timestamps) make the notes when no synced lyrics were found or the synced ones could not be aligned. Their lines are read as above, and each one becomes a line of the chart (split further where the singer pauses, see [Line Splitting](#line-splitting)). The words of the transcription give the lines their times: a line starts where the transcription heard the first of its words (counted back by the words before it in the line), and lines without a heard word are spread between the others by their number of words. When at least half of the lines (and at least 8) get a time this way, the lines are placed as synced lyrics are. Otherwise all lines are placed on one path over the whole vocal track; that is also the case when the transcription was skipped for synced lyrics found before it (and did not run to check them). With remote speech-to-text of the OpenAI-compatible provider (`--remote_stt --remote_stt_provider openai-compatible`), which replaces the transcription, the words the remote service heard give the lines their times in the same way; the hosted model (`--remote_stt_provider gemini`, the default) gives no word times, so the transcription runs and its words place the lines. On the benchmark, with the LRC lines without their times as plain lyrics, the share of words that start more than 1 s off went from 6.5 % to 4.8 % with the words of a local transcription, and to 5.0 % with those of remote speech-to-text. The settings info file (`--write_settings_info`) tells which way the lines were placed. Only when the plain lyrics cannot be aligned either do the words come from remote speech-to-text (`--remote_stt`) or the transcription. When the transcription runs, the plain lyrics also **post-correct** its words by comparing them against the verified lyrics text, improving recall by ~5 percentage points.
 
 **Words sung on a held vowel:** A singer often changes the word on a held note: "your" for a moment, then "eyes" held for seconds on the same vowel. The alignment listens for the letters of the words and keeps such a note with the first word, so the next word starts only at its end. After the lyrics are placed, a phoneme recognizer (wav2vec2, many languages) aligns the sounds of the words of each line, as eSpeak NG spells them, accepting vowels that a singer colors differently. A word whose sounds clearly start at least 0.25 s earlier, inside the word before, starts there: the notes of the word before from that time on become its notes. On 100 benchmark songs with hand-made charts in five languages, 202 of the 233 word starts it moved came closer to the reference chart, and the share of them within 0.25 s of it went from 24 % to 87 %; over whole songs, the median share of word starts within 0.1 s of the reference rose from 83.2 % to 84.6 % (61 songs better, 4 worse). It needs the separated vocal and downloads the phoneme model (about 1.3 GB) on first use; languages without phonemes are left as they are. Turn it off with `--disable_phoneme_word_starts` (GUI: Settings → "Phoneme Word Starts").
 
-**Word starts the transcription heard:** The alignment puts every word of the lyrics somewhere along one path of their letters, and on a held note the letters fit about as well anywhere, so a word often starts late there. The transcription that checks the lyrics hears each word by itself, and the notes of a [segmentation model](#model-based-note-segmentation---segmentation_model) tell where a sound begins. Where the alignment starts a word at a time at which no note of the model begins, and the transcription heard the same word start 0.1 to 3 seconds from there at a time at which one does, the word starts there, and the lyrics placement puts it onto that note. A word with a note at both starts stays where the alignment put it: there the alignment is right about as often as the transcription. On 100 songs with hand-made reference charts about one word in ninety starts elsewhere with it, and the share of words that start within 100 ms of the reference rises by 0.4 points (it rises in 40 songs and falls a little in 5); songs with many vocal runs gain the most (+0.5, none of them loses). It needs a segmentation model, found lyrics and the words of the transcription (there are none when the transcription is skipped: with `--remote_stt` (not with `--remote_stt_provider gemini`), or with `--disable_synced_lyrics_check` for synced lyrics that were found before it). Turn it off with `--disable_heard_word_starts` (GUI: Settings → "Heard Word Starts").
+**Word starts the transcription heard:** The alignment puts every word of the lyrics somewhere along one path of their letters, and on a held note the letters fit about as well anywhere, so a word often starts late there. The transcription that checks the lyrics hears each word by itself, and the notes of a [segmentation model](#model-based-note-segmentation---segmentation_model) tell where a sound begins. Where the alignment starts a word at a time at which no note of the model begins, and the transcription heard the same word start 0.1 to 3 seconds from there at a time at which one does, the word starts there, and the lyrics placement puts it onto that note. A word with a note at both starts stays where the alignment put it: there the alignment is right about as often as the transcription. On 100 songs with hand-made reference charts about one word in ninety starts elsewhere with it, and the share of words that start within 100 ms of the reference rises by 0.4 points (it rises in 40 songs and falls a little in 5); songs with many vocal runs gain the most (+0.5, none of them loses). It needs a segmentation model, found lyrics and the words of the transcription (there are none when the transcription is skipped: with `--remote_stt --remote_stt_provider openai-compatible` (not with the default provider `gemini`), or with `--disable_synced_lyrics_check` for synced lyrics that were found before it). Turn it off with `--disable_heard_word_starts` (GUI: Settings → "Heard Word Starts").
 
 The GUI's quality badge shows LRCLIB lyrics availability (✅ Synced lyrics / ⚠️ Plain lyrics only / 📝 No lyrics) so you can see at a glance whether the reference-lyrics-first pipeline will be used. It searches as a conversion of the video does: with the artist and title that the conversion takes from the video and looks up in the song database, and with the length of the video.
+
+### Title Note
+
+To convert the same song several times with different settings and tell the charts apart in the game's song selection, or to note details of a live performance, add a **title note**: a short text that is put after the title, with one space between.
+
+```commandline
+-i "Artist - Title.mp3" --title_note "[confidence on]"
+```
+
+makes the folder `Artist - Title [confidence on]` with the files `Artist - Title [confidence on].txt`, `.mp3`, ` [CO].jpg` and so on, and the chart's header `#TITLE:Title [confidence on]` (also for a link). The re-pitch of an UltraStar txt puts the note into the folder name, the name of the new txt and its `#TITLE`; the audio and the other files keep the names the chart refers to. For an UltraStar txt input the chart's title is kept as it is and gets the note once ("Song (Live)" with the note "(Live)" becomes "Song (Live) (Live)"); when converting an earlier output again, clear or change the note, or it is added a second time. A long name is shortened before the note, so the note stays whole; a note takes at most 30 characters of the folder and file names (the folder name has at most 60), a longer one is cut there; `#TITLE` keeps the whole note. Nothing else changes: the song database and cover lookup, the lyrics lookups and your lyrics sources, the second lyrics database and the LLM correction all get the title without the note (remote speech-to-text gets no title), and so do the metadata tags written into the audio files and the sheet music. Line breaks in the note are removed. The settings info file has a line `Title note:`.
+
+- **In the GUI:** the settings of a song in the queue (the gear on its row) have the field **Title Note** at the top. It belongs to that song only (a note in the global settings is never used), and a saved queue file keeps it.
 
 ### Your Own Lyrics
 
@@ -1039,7 +1064,14 @@ UltraSinger.py -i song.mp3 --llm_correct --llm_api_base_url https://api.groq.com
 
 #### Remote Speech-to-Text (`--remote_stt`)
 
-Sends the song's audio to an external OpenAI-compatible speech-to-text API (e.g. Groq's Whisper endpoint) instead of running local Whisper transcription. This is meant for machines without a capable GPU, where local Whisper large-v2 can take several minutes per song.
+A service on the internet writes down the sung lyrics. It is **off by default**. When synced lyrics (found or your own) align at the first attempt, it is not asked and no audio is sent. Otherwise the separated vocal track (the whole song when the vocals are not separated) is sent: by the hosted multimodal model only when no found lyrics could be aligned, by the OpenAI-compatible endpoint whenever synced lyrics do not align at the first attempt, also when plain lyrics then make the notes (its words place their lines). Synced lyrics that align only later (after the local transcription corrected the song's language) still make the notes, but the audio may already have been sent then. There are two kinds of provider:
+
+* **The hosted multimodal model** (`--remote_stt_provider gemini`, **the default**): best results in our tests, see [below](#hosted-multimodal-model). To use it, switch remote speech-to-text on and give its API key (an API key for the provider's Generative Language API): `--remote_stt --remote_stt_gemini_api_key <key>`, or the environment variable `ULTRASINGER_REMOTE_STT_GEMINI_API_KEY`.
+* **An OpenAI-compatible endpoint** (`--remote_stt_provider openai-compatible`), described first below: it replaces the local transcription, for computers without a capable GPU.
+
+In the GUI: Settings → **Remote Speech-to-Text**. The hosted multimodal model is preselected, so switching it on and entering the API Key is enough; the **?** at the top right of the card explains the providers and our measurements. A saved choice of provider stays as it is. A run with remote speech-to-text on but without a key for the chosen provider says which key is missing and goes on with the local transcription. On the command line, `--remote_stt` without `--remote_stt_provider`, without a key of the hosted model but with one of the OpenAI-compatible endpoint (`--remote_stt_api_key` or `ULTRASINGER_REMOTE_STT_API_KEY`) keeps using that endpoint, as before the default changed, and says so at the start; name the provider to choose explicitly.
+
+**The OpenAI-compatible endpoint** sends the song's audio to an external OpenAI-compatible speech-to-text API (e.g. a hosted Whisper endpoint) instead of running local Whisper transcription. This is meant for machines without a capable GPU, where local Whisper large-v2 can take several minutes per song.
 
 **Text and rough times; the notes are timed locally.** The remote service supplies the transcript *text* and, when it returns them, the rough times of its words and segments. The notes never take these times: the words are placed afterward by the same local wav2vec2 CTC forced-alignment model the reference-lyrics-first pipeline already uses for LRCLIB plain-text lyrics. This matters because prior testing (see the Groq API evaluation in project history) showed remote Whisper timestamps are roughly 3x worse than local wav2vec2 alignment. The remote times only tell that alignment where each line is sung: each remote segment becomes a line, and the remote words give the lines their times as the words of a local transcription give them to plain lyrics (see *Plain lyrics* above) — the lines of the remote text, and those of LRCLIB plain lyrics. On the benchmark of 89 songs, the share of words that start more than 1 s off went from 5.5 % to 3.7 % for the remote text, and from 6.5 % to 5.0 % for plain lyrics. A service that does not return times is asked for the text alone, which is then placed on one path over the whole song.
 
@@ -1049,7 +1081,7 @@ Sends the song's audio to an external OpenAI-compatible speech-to-text API (e.g.
 3. **Remote STT text + local alignment** (only if enabled and no LRCLIB lyrics were found or could be aligned)
 4. Local transcription, Qwen3-ASR or Whisper (default fallback, and still the default when remote STT is disabled)
 
-With remote STT enabled, the local transcription is skipped: it only runs when none of the sources above could be aligned. The remote service is asked once per song, when no synced lyrics made the notes (also when synced lyrics were found but could not be aligned); when synced lyrics make the notes, no audio is sent.
+With this provider, the local transcription is skipped: it only runs when none of the sources above could be aligned. The remote service is asked once per song, when synced lyrics did not make the notes at the first attempt (also when synced lyrics were found but could not be aligned); when synced lyrics align at the first attempt, no audio is sent. Synced lyrics that align only later (after the local transcription corrected the language) still make the notes, but the audio was sent before.
 
 Any remote STT failure (network error, timeout, auth error, oversized file, empty response) fails open to the local transcription — a conversion never aborts because of it.
 
@@ -1058,6 +1090,7 @@ Any remote STT failure (network error, timeout, auth error, oversized file, empt
 **Cost/size note:** the audio is uploaded as 16 kHz mono FLAC (about 1 MB per minute of song). Most OpenAI-compatible providers cap uploads around 25 MB; UltraSinger checks the file size before uploading and falls back to local Whisper if it's too large rather than attempting to chunk it.
 
 Related flags:
+* `--remote_stt_provider` -- `gemini` (default) or `openai-compatible`; the flags below up to the model are those of `openai-compatible`
 * `--remote_stt_api_base_url` -- Base URL of the API (default: `https://api.groq.com/openai/v1`)
 * `--remote_stt_api_key` -- API key (can also be set via `ULTRASINGER_REMOTE_STT_API_KEY` environment variable)
 * `--remote_stt_model` -- Model name (default: `whisper-large-v3`)
@@ -1072,20 +1105,22 @@ users who would otherwise want to skip a multi-minute local Whisper fallback. Th
 console and recorded in the `ultrasinger_parameter.info` file (if `--write_settings_info` is enabled).
 
 ```bash
-# With Groq (reference provider, whisper-large-v3)
-UltraSinger.py -i song.mp3 --remote_stt \
+# With a hosted Whisper endpoint (the reference provider, whisper-large-v3)
+UltraSinger.py -i song.mp3 --remote_stt --remote_stt_provider openai-compatible \
   --remote_stt_api_base_url https://api.groq.com/openai/v1 \
   --remote_stt_api_key gsk_xxx \
   --remote_stt_model whisper-large-v3
 
 # API key via environment variable
 export ULTRASINGER_REMOTE_STT_API_KEY=gsk_xxx
-UltraSinger.py -i song.mp3 --remote_stt
+UltraSinger.py -i song.mp3 --remote_stt --remote_stt_provider openai-compatible
 ```
 
-**A hosted multimodal model as the provider (`--remote_stt_provider gemini`).** Instead of an OpenAI-compatible endpoint, the vocals can go to a hosted multimodal model (Generative Language API, model `--remote_stt_gemini_model`, default `gemini-flash-latest`), which is asked for the sung lyrics verbatim, one sung line per line (lines that are only a section label, a description or an instrument, such as `[Verse 1]`, `(Chorus x2)` or `(Guitar solo)`, are dropped; sung backing vocals in parentheses stay). On 100 benchmark songs (vocal stems, word error rate against the lyrics of hand-made charts) it heard the lyrics clearly better than the local transcriber: 21.3 % against 26.9 % pooled, 12.6 % against 31.3 % for German songs. It returns no times at all, so with this provider remote speech-to-text works differently:
+<a id="hosted-multimodal-model"></a>
 
-* The local transcription runs as without `--remote_stt`: synced lyrics are checked by it, the lines of plain lyrics are placed by its words, and nothing is sent when found lyrics make the notes.
+**The hosted multimodal model (`--remote_stt_provider gemini`, the default).** Instead of an OpenAI-compatible endpoint, the vocals can go to a hosted multimodal model (Generative Language API, model `--remote_stt_gemini_model`, default `gemini-flash-latest`), which is asked for the sung lyrics verbatim, one sung line per line (lines that are only a section label, a description or an instrument, such as `[Verse 1]`, `(Chorus x2)` or `(Guitar solo)`, are dropped; sung backing vocals in parentheses stay). On 100 benchmark songs (vocal stems, word error rate against the lyrics of hand-made charts) it heard the lyrics clearly better than the local transcriber: 21.3 % against 26.9 % pooled, 12.6 % against 31.3 % for German songs. On the chart benchmark of 100 songs with the lyrics lookup off, the lyrics agreed 5.3 points better with it, 6.0 points more words were found and word starts were 2 points better; the notes stayed the same. It returns no times at all, so with this provider remote speech-to-text works differently:
+
+* The local transcription runs as without `--remote_stt`: synced lyrics are checked by it, the lines of plain lyrics are placed by its words, and nothing is sent when found lyrics align at the first attempt (found lyrics that align only after the local transcription corrected the language may come after the model was asked).
 * Only when no found lyrics could be aligned is the model asked; its text then replaces the text of the local transcription, each line it wrote is a line of the chart, and the words of the local transcription place these lines (the words themselves are placed by the local alignment, as always).
 * An answer the provider stops (its filter for reproduced lyrics, `RECITATION`, or its safety filter), an empty answer, an exhausted quota (HTTP 429) or used-up prepaid credit (HTTP 402), and any other HTTP error print one line and keep the local transcription. HTTP 429 and 503 ("overloaded") are tried again with the retry settings above, waiting as long as the provider asks; not when its answer names a daily quota or a quota of zero, or asks for a wait of more than 300 s (another try could not help then).
 * The audio goes inline as 16 kHz mono FLAC. A request takes about 20 MB; a longer recording (more than roughly a quarter of an hour) is sent in pieces of at most six minutes, each cut at the quietest moment of the 20 s before that length, and the transcription fails when one piece fails.
@@ -1094,7 +1129,9 @@ UltraSinger.py -i song.mp3 --remote_stt
 **Privacy note:** with this provider too, the song's vocals leave your machine (when the model is asked); review the provider's terms on how it uses uploaded data.
 
 ```bash
-UltraSinger.py -i song.mp3 --remote_stt --remote_stt_provider gemini
+# the default provider; its key can also be given with --remote_stt_gemini_api_key
+export ULTRASINGER_REMOTE_STT_GEMINI_API_KEY=xxx
+UltraSinger.py -i song.mp3 --remote_stt
 ```
 
 #### Syllable-Level Note Splitting (`--syllable_split`)
@@ -1196,7 +1233,7 @@ Measured on 100 songs with hand-made reference charts, with a model trained on 1
 
 So the step is a trade, not a pure gain: the chart reads more like a hand-made one, while a moved note leaves the pitch that was actually sung, and the original singing scores a little less on it. The game score is the one UltraSinger prints (the games' own pitch detection on the separated vocal). On 25 other songs it drops by 0.1 (Easy), 0.2 (Medium) and 0.1 (Hard) points with `balanced` and by 0.1, 0.4 and 0.2 with `strong`. Convert a song with and without the step and compare.
 
-No model is shipped. Train your own with **Train Pitch Context Model** in the training window (**Train...** next to the Segmentation Model setting) or with `tools/train_pitch_context.py` from the same extracted examples as the segmentation model; it needs no audio and no GPU and takes a few minutes. In the training window, choose where to save the model file under **Model File** (for example `pitch_context.npz` in the work folder). It learns from hand-made charts only, as the segmentation model does (see [Which songs to train on](#which-songs-to-train-on)). Keep the model private.
+No model is shipped. Train your own with **Train...** next to the Pitch Context Model setting (it needs the work folder of a segmentation training, whose **Start Training** extracts the examples) or with `tools/train_pitch_context.py` from the same extracted examples as the segmentation model; it needs no audio and no GPU and takes a few minutes. In the training window, choose where to save the model file under **Model File** (for example `pitch_context.npz` in the work folder). It learns from hand-made charts only, as the segmentation model does (see [Which songs to train on](#which-songs-to-train-on)). Keep the model private.
 
 * 📄 **[Pitch context model documentation](docs/pitch-context-model.md)**
 
@@ -1353,7 +1390,7 @@ levers, in order of preference:
    memory at a small accuracy cost — add it only if lowering the batch size
    alone is not enough.
 
-You can also offload transcription to the cloud with `--remote_stt` (frees the
+You can also offload transcription to the cloud with `--remote_stt --remote_stt_provider openai-compatible` (frees the
 GPU entirely; see [Remote Speech-to-Text](#remote-speech-to-text---remote_stt)),
 use a smaller Whisper model, or force CPU with `--force_cpu`.
 

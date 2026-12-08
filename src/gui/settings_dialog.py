@@ -15,7 +15,7 @@ from .models import LLMProvider
 from .settings_tab import ConversionSettingsForm
 
 # The settings that only a song has (see QueueManager._run_next)
-PER_SONG_ONLY = ("lyrics_text",)
+PER_SONG_ONLY = ("lyrics_text", "title_note")
 
 
 class PerSongSettingsDialog(QDialog):
@@ -148,7 +148,7 @@ class ReadOnlySettingsDialog(QDialog):
             llm_providers,
             selected_id=resolved_config.get("llm_provider_id", ""),
         )
-        form.setEnabled(False)
+        form.set_read_only()  # (its help buttons stay usable)
 
         scroll.setWidget(form)
         layout.addWidget(scroll, 1)

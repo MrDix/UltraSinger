@@ -80,8 +80,8 @@ class PreferencesTab(QWidget):
     # Emitted so MainWindow can forward yt-dlp update messages to the
     # Console tab (this widget has no direct reference to it).
     log_message = Signal(str)
-    # "Train..." next to the Segmentation Model; MainWindow opens the training window.
-    training_requested = Signal()
+    # "Train..." next to a model setting, with what to train; MainWindow opens its window.
+    training_requested = Signal(str)
     # "Allow signing in to the video platform" was switched (and saved); MainWindow applies it
     signin_allowed_changed = Signal(bool)
     # The settings were saved (with "Save Settings"); MainWindow updates what follows them
@@ -625,9 +625,9 @@ class PreferencesTab(QWidget):
         self._save()
         self.log_message.emit(f"[GUI] Pitch context model set to {path}")
 
-    def set_training_running(self, running: bool):
-        """Show on the Train button whether a model training is running."""
-        self._conversion_form.set_training_running(running)
+    def set_training_running(self, kind: str, running: bool):
+        """Show on the Train button of ``kind`` whether a training of that kind is running."""
+        self._conversion_form.set_training_running(kind, running)
 
     def _save(self):
         """Save current settings to config."""

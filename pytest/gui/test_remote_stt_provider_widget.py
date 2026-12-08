@@ -51,15 +51,22 @@ class TestRemoteSttProviderSetting(unittest.TestCase):
         settings = init_settings(_cli(args))
         return config, args, (settings.remote_stt, settings.remote_stt_provider, settings.remote_stt_gemini_model)
 
-    def test_defaults_keep_existing_configs_unchanged(self):
-        self.assertEqual((_DEFAULTS["remote_stt_provider"], _DEFAULTS["remote_stt_gemini_model"]),
-                         ("openai-compatible", "gemini-flash-latest"))
-        self.assertEqual((Settings().remote_stt_provider, Settings().remote_stt_gemini_model),
-                         ("openai-compatible", "gemini-flash-latest"))
-        # a config of an earlier version, without the new keys
-        config, args, settings = self._round_trip({"remote_stt": True, "remote_stt_model": "whisper-large-v3"})
+    def test_the_hosted_model_is_the_default_provider_and_remote_stt_stays_off(self):
+        self.assertEqual((_DEFAULTS["remote_stt"], _DEFAULTS["remote_stt_provider"],
+                          _DEFAULTS["remote_stt_gemini_model"]), (False, "gemini", "gemini-flash-latest"))
+        self.assertEqual((Settings().remote_stt, Settings().remote_stt_provider, Settings().remote_stt_gemini_model),
+                         (False, "gemini", "gemini-flash-latest"))
+        self.assertEqual(PROVIDERS[0], Settings().remote_stt_provider)
+        config, args, settings = self._round_trip(dict(_DEFAULTS, remote_stt=True))
+        self.assertEqual(args[args.index("--remote_stt_provider") + 1], "gemini")
+        self.assertEqual(settings, (True, "gemini", "gemini-flash-latest"))
+
+    def test_the_openai_compatible_provider_is_always_named(self):
+        """The command line's default is the hosted model: the endpoint has to be named."""
+        config, args, settings = self._round_trip(dict(_DEFAULTS, remote_stt=True,
+                                                       remote_stt_provider="openai-compatible"))
         self.assertEqual(config["remote_stt_provider"], "openai-compatible")
-        self.assertNotIn("--remote_stt_provider", args)
+        self.assertEqual(args[args.index("--remote_stt_provider") + 1], "openai-compatible")
         self.assertNotIn("--remote_stt_gemini_model", args)
         self.assertEqual(settings, (True, "openai-compatible", "gemini-flash-latest"))
 
@@ -75,7 +82,7 @@ class TestRemoteSttProviderSetting(unittest.TestCase):
     def test_nothing_is_passed_without_remote_stt(self):
         config, args, settings = self._round_trip({"remote_stt": False, "remote_stt_provider": "gemini"})
         self.assertNotIn("--remote_stt_provider", args)
-        self.assertEqual(settings[:2], (False, "openai-compatible"))
+        self.assertEqual(settings[:2], (False, "gemini"))
 
     def test_only_the_key_of_the_chosen_provider_goes_into_the_environment(self):
         keys = {"remote_stt_api_key": "openai-key", "remote_stt_gemini_api_key": "gemini-key"}
@@ -90,9 +97,9 @@ class TestRemoteSttProviderSetting(unittest.TestCase):
         # a stored key of the other provider is never used for this one
         config = {"remote_stt": True, "remote_stt_provider": "gemini", "remote_stt_api_key": "openai-key"}
         self.assertEqual(runner.build_env(config), {})
-        # an existing config without the provider keeps its key
-        self.assertEqual(runner.build_env({"remote_stt": True, "remote_stt_api_key": "openai-key"}),
-                         {"ULTRASINGER_REMOTE_STT_API_KEY": "openai-key"})
+        # a config without the provider is one of the default provider (load_config gives an
+        # older config that had remote speech-to-text on the OpenAI-compatible endpoint)
+        self.assertEqual(runner.build_env({"remote_stt": True, "remote_stt_api_key": "openai-key"}), {})
         self.assertEqual(redact_secrets(["--remote_stt_gemini_api_key", "gemini-key"]),
                          ["--remote_stt_gemini_api_key", "***"])
 
@@ -108,7 +115,8 @@ class TestRemoteSttProviderSetting(unittest.TestCase):
         self.assertFalse(_is_secret_key("remote_stt_provider"))
 
     def test_the_key_field_shows_the_key_of_the_chosen_provider(self):
-        form = ConversionSettingsForm({"remote_stt": True, "remote_stt_api_key": "openai-key",
+        form = ConversionSettingsForm({"remote_stt": True, "remote_stt_provider": "openai-compatible",
+                                       "remote_stt_api_key": "openai-key",
                                        "remote_stt_gemini_api_key": "gemini-key"})
         self.assertEqual(form._remote_stt_api_key.text(), "openai-key")
         form._set_remote_stt_provider("gemini")
@@ -136,10 +144,15 @@ class TestRemoteSttProviderSetting(unittest.TestCase):
         for value in ("other", "", None, 3):
             with self.subTest(value=value):
                 config = ConversionSettingsForm({"remote_stt_provider": value}).collect_config()
-                self.assertEqual(config["remote_stt_provider"], "openai-compatible")
-                args = UltraSingerRunner().build_args({"remote_stt": True, "remote_stt_provider": value},
-                                                      "test.mp3")
-                self.assertNotIn("--remote_stt_provider", args)
+                self.assertEqual(config["remote_stt_provider"], "gemini")
+                # the runner takes it for the default too (remote_stt_provider_choice): the
+                # provider it names and the key it sends are those the settings show
+                config = {"remote_stt": True, "remote_stt_provider": value,
+                          "remote_stt_api_key": "openai-key", "remote_stt_gemini_api_key": "gemini-key"}
+                args = UltraSingerRunner().build_args(config, "test.mp3")
+                self.assertEqual(args[args.index("--remote_stt_provider") + 1], "gemini")
+                self.assertEqual(UltraSingerRunner().build_env(config),
+                                 {"ULTRASINGER_REMOTE_STT_GEMINI_API_KEY": "gemini-key"})
 
     def test_fields_of_the_other_provider_are_disabled(self):
         form = ConversionSettingsForm({"remote_stt": True, "remote_stt_provider": "gemini"})
@@ -192,6 +205,8 @@ class TestRemoteSttProviderCommandLine(unittest.TestCase):
                          ("gemini", "gemini-2.5-flash"))
         # no option of an earlier run carries over
         settings = init_settings(["-i", "test.mp3"])
+        self.assertEqual(settings.remote_stt_provider, "gemini")
+        settings = init_settings(["-i", "test.mp3", "--remote_stt", "--remote_stt_provider", "openai-compatible"])
         self.assertEqual(settings.remote_stt_provider, "openai-compatible")
 
     def test_its_own_key_option(self):
@@ -218,7 +233,7 @@ class TestRemoteSttProviderCommandLine(unittest.TestCase):
             init_settings(["-i", "test.mp3", "--remote_stt_provider", "other"])
         self.assertEqual(stop.exception.code, 1)
         self.assertIn("Unknown remote STT provider 'other'", out.getvalue())
-        self.assertIn("openai-compatible, gemini", out.getvalue())
+        self.assertIn("gemini, openai-compatible", out.getvalue())
 
     def test_help_readme_and_docs(self):
         out = io.StringIO()
@@ -226,7 +241,7 @@ class TestRemoteSttProviderCommandLine(unittest.TestCase):
             us.print_help()
         readme = (REPO / "README.md").read_text(encoding="utf-8")
         for text in (out.getvalue(), readme):
-            self.assertIn("--remote_stt_provider        openai-compatible|gemini >> ((default) is openai-compatible)",
+            self.assertIn("--remote_stt_provider        gemini|openai-compatible >> ((default) is gemini)",
                           text)
             self.assertIn("--remote_stt_gemini_model    Model id for --remote_stt_provider gemini >> ((default) is "
                           "gemini-flash-latest)", text)
@@ -234,7 +249,7 @@ class TestRemoteSttProviderCommandLine(unittest.TestCase):
         for text in (out.getvalue(), readme):
             self.assertIn("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY", text)
             self.assertIn("gemini also on 503", text)
-        self.assertIn("A hosted multimodal model as the provider (`--remote_stt_provider gemini`)", readme)
+        self.assertIn("The hosted multimodal model (`--remote_stt_provider gemini`, the default)", readme)
         doc = (REPO / "docs" / "remote-stt-design.md").read_text(encoding="utf-8")
         self.assertIn("## 8. A Hosted Multimodal Model as the Provider", doc)
 
