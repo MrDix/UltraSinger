@@ -1191,7 +1191,7 @@ class TestCoverOfLiveVideoUrl(unittest.TestCase):
     _URL = "https://example.invalid/watch?v=abc"
     _THUMBNAIL = "https://thumb.example/t.jpg"
 
-    def _init(self, info, thumbnail=_THUMBNAIL, video_url=_URL, file_name="_intercepted_abc.mp3"):
+    def _init(self, info, thumbnail=_THUMBNAIL, video_url=_URL, file_name="_intercepted_abc.mp3", found_title="Title"):
         """InitProcessData for a local file (``file_name``) and the --video_url video of ``info``
         (none without ``video_url``), whose song has a cover in the song database; ``thumbnail``:
         what the thumbnail download gives. Returns the process data, the covers saved from the song
@@ -1210,7 +1210,7 @@ class TestCoverOfLiveVideoUrl(unittest.TestCase):
                     patch.object(us.settings, "video_url", video_url), \
                     patch("modules.Audio.video_platform.get_video_info", return_value=info), \
                     patch.object(us, "search_musicbrainz", return_value=SongInfo(
-                        title="Title", artist="Artist", cover_url="https://cover.example/c.jpg",
+                        title=found_title, artist="Artist", cover_url="https://cover.example/c.jpg",
                         cover_image_data=b"cover")), \
                     patch.object(us, "save_image", side_effect=lambda data, name, folder: saved.append(data)), \
                     patch("modules.Audio.video_platform.download_thumbnail", return_value=thumbnail) as download, \
@@ -1243,6 +1243,12 @@ class TestCoverOfLiveVideoUrl(unittest.TestCase):
         self.assertEqual(saved, [])
         self.assertEqual(download.call_args.args[:3],
                          (self._URL, "Artist - Title (Somebody Vocal Cover)", song_folder))
+
+    def test_a_suffix_of_the_song_database_goes_before_the_cover_mark_is_added(self):
+        """As for a download of the video: a "(Live)" that the video title does not have goes."""
+        process_data, _, _, _ = self._init({"title": "Artist - Title (Somebody Vocal Cover)", "duration": 200},
+                                           found_title="Title (Live)")
+        self.assertEqual(process_data.media_info.title, "Title (Somebody Vocal Cover)")
 
     def test_a_cover_by_the_file_name(self):
         """Without a video: the cover mark of the file name stays, and the cover from the song

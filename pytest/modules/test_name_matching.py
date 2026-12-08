@@ -516,7 +516,9 @@ class TestCoverMark(unittest.TestCase):
 
     def test_no_mark(self):
         for given in ("Artist - Title (Official Video)", "Artist - Cover Me", "Artist - Title (Undercover)",
-                      "(Cover)", "", None):
+                      "(Cover)", "", None, "Artist - Title (Official Video) [Album Cover]",
+                      "Artist - Title [Single Cover]", "Artist - Title (no cover)", "Artist - Title (Not a Cover)",
+                      "Artist - Title (with album cover)"):
             with self.subTest(given=given):
                 self.assertEqual(with_cover_mark("Title", given), "Title")
 
@@ -546,3 +548,18 @@ class TestSpecialVersion(unittest.TestCase):
     def test_studio_recording(self):
         self.assertFalse(is_special_version("Artist - Title (Official Video)", "Title"))
         self.assertFalse(is_special_version("Artist - Cover Me", "Cover Me"))
+
+
+class TestNoCoverMark(unittest.TestCase):
+    """A picture or a "no cover" in brackets marks no cover version."""
+
+    def test_no_cover_version(self):
+        for title in ("Title (Album Cover)", "Title [Single Cover]", "Title (no cover)", "Title (Not a Cover)",
+                      "Title (Front Cover)"):
+            with self.subTest(title=title):
+                self.assertIsNone(cover_of(title))
+
+    def test_cover_versions_still(self):
+        self.assertEqual(cover_of("Title (Somebody Cover)"), ("Title", "Somebody"))
+        self.assertEqual(cover_of("Title (Piano Cover)"), ("Title", ""))
+        self.assertEqual(cover_of("Title (Album Cover) (Somebody Cover)"), ("Title (Album Cover)", "Somebody"))

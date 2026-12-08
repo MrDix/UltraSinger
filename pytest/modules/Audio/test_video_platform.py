@@ -1451,7 +1451,8 @@ class TestCoverMarkOfTheSong(unittest.TestCase):
         self.assertEqual(self._find("Title", quick=True), ("Title (Somebody Vocal Cover)", ""))
 
     def test_a_live_cover(self):
-        with patch.object(video_platform, "search_musicbrainz", return_value=SongInfo(title="Title", artist="Artist")),                 redirect_stdout(io.StringIO()):
+        found = SongInfo(title="Title", artist="Artist")
+        with patch.object(video_platform, "search_musicbrainz", return_value=found), redirect_stdout(io.StringIO()):
             song = video_platform.find_song("Artist", "Title (Somebody Cover)",
                                             "Artist - Title (Somebody Cover) (Live at Some Arena)")
         self.assertEqual(song.title, "Title (Somebody Cover) (Live)")

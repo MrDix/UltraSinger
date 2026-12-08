@@ -168,6 +168,12 @@ _COVER_END_RE = re.compile(r"(?:(\S.*?)\s+)?cover(?:\s+version)?", re.IGNORECASE
 # ... and "Cover by Somebody", "Covered by Somebody", "Acoustic Cover Version
 # by Somebody" (group 1: who it is by)
 _COVER_BY_RE = re.compile(r"(?:\S.*\s)?cover(?:ed)?(?:\s+version)?\s+by\s+(\S.*)", re.IGNORECASE | re.DOTALL)
+# What tells of a picture or says that there is no cover: "(Album Cover)",
+# "[Single Cover]", "(Cover Art)", "(no cover)", "(Not a Cover)"
+_NO_COVER_RE = re.compile(
+    r"\b(?:album|single|ep|record|vinyl|cd|front|back|book|magazine)\s+cover\b|\bcover\s+(?:art|artwork|photo|"
+    r"picture|image|shoot|reveal|design)\b|\b(?:no|not(?:\s+an?)?)\s+cover\b",
+    re.IGNORECASE)
 # Words that tell the kind of a cover and no artist: what is played or sung,
 # how, by whom, in which language ("Somebody Vocal Cover" names Somebody,
 # "Female Cover" nobody)
@@ -252,6 +258,8 @@ def _find_cover_mark(title: str):
     for brackets in reversed(list(_BRACKETS_RE.finditer(title))):
         part = brackets.group(0)[1:-1].strip()
         mark = _COVER_BY_RE.fullmatch(part) or _COVER_END_RE.fullmatch(part)
+        if mark is not None and _NO_COVER_RE.search(part):
+            continue
         # (a title of one letter, to see whether all that follows the mark is an addition to it)
         if mark is not None and strip_title_additions("x" + title[brackets.end():]) == "x":
             song = strip_title_additions(title[:brackets.start()])

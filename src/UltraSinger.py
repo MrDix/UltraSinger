@@ -3276,15 +3276,15 @@ def infos_from_audio_video_input_file(
 
     song_info = search_musicbrainz(title, artist or None,
                                    duration=duration or get_duration(settings.input_file_path))
-    # As for a video URL input (-i): a cover keeps the cover mark of the video
-    # title or the title it was looked up with (see with_cover_mark)
+    # As for a video URL input (-i, see find_song): the song lookup may
+    # re-introduce suffixes that the video title does not have; a cover keeps
+    # the cover mark of the video title or of the title it was looked up with;
+    # a live recording is marked as such
+    if video_title:
+        song_info.title = strip_unmatched_suffixes(song_info.title, video_title)
     song_info.title = with_cover_mark(song_info.title, video_title, title)
     if video_title:
-        # As for a video URL input (-i): the song lookup may re-introduce
-        # suffixes that the video title does not have; a live recording is
-        # marked as such
-        song_info.title = with_live_mark(strip_unmatched_suffixes(song_info.title, video_title), video_title,
-                                         description)
+        song_info.title = with_live_mark(song_info.title, video_title, description)
     # Metadata titles may contain characters that are invalid in paths (e.g. "?" or "/");
     # the title note only goes into the names (song_info keeps the title for lookups)
     basename_without_ext = os_helper.song_basename(song_info.artist, song_info.title, settings.title_note)
