@@ -9,11 +9,11 @@ cd "$SCRIPT_DIR"
 export PATH="$HOME/.local/bin:$PATH"
 
 # The environment that the install script created is enough to start the GUI
-# when it works and has the GUI packages; uv is only needed otherwise (it then
+# when it works and has the GUI packages (Qt with WebEngine); uv is only needed otherwise (it then
 # creates or completes the environment)
 USE_VENV=""
 if [ -z "$UV_PROJECT_ENVIRONMENT" ] && [ -x .venv/bin/python ] &&
-        .venv/bin/python -c "import PySide6" &> /dev/null; then
+        .venv/bin/python -c "import PySide6.QtWebEngineWidgets" &> /dev/null; then
     USE_VENV=1
 fi
 

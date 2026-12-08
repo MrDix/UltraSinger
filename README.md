@@ -170,8 +170,8 @@ Or use the platform-specific launcher scripts:
 The launchers start the GUI with the Python of the virtual environment (`.venv`) that the install
 script created, and the GUI runs conversions and trainings with the same Python. uv is not started
 for this, so security software that holds or reports the uv executable does not get in the way.
-uv is only used when there is no working `.venv` with the GUI packages yet (it then creates or
-completes it), when `UV_PROJECT_ENVIRONMENT` names another environment, by the install and update
+Before that they check that the environment's Python starts and can load Qt with WebEngine.
+uv is only used when there is no such `.venv` yet (it then creates or completes it), when `UV_PROJECT_ENVIRONMENT` names another environment, by the install and update
 scripts, which keep the environment up to date, and by the *Update yt-dlp* button. After pulling a new version by hand, run the update script (or
 `uv sync` with all extras, see above) before starting the GUI.
 

@@ -798,10 +798,23 @@ class ChartConfidenceTrainingInfo(QDialog):
     """Read-only window that tells how a chart confidence model is trained and why
     the app has no button that does it (Train... next to the Chart Confidence Model)."""
 
-    COMMAND = (('.venv\\Scripts\\python.exe' if _IS_WINDOWS else '.venv/bin/python')
-               + ' tools/train_chart_confidence.py --songs songs.npz --lines lines.npz'
-               + (' --out "D:\\Models\\chart_confidence.npz"' if _IS_WINDOWS
-                  else ' --out ~/models/chart_confidence.npz'))
+    ARGUMENTS = ('tools/train_chart_confidence.py --songs songs.npz --lines lines.npz'
+                 + (r' --out "D:\Models\chart_confidence.npz"' if _IS_WINDOWS
+                    else ' --out ~/models/chart_confidence.npz'))
+
+    @classmethod
+    def command(cls, project_root: Path | None = None) -> str:
+        """The command line to show, run in the UltraSinger folder: with the Python
+        that the training window would use (see ``_build_command``), written short."""
+        root = Path(project_root) if project_root is not None else _find_project_root()
+        interpreter = _build_command(root)[:-1]
+        if len(interpreter) > 1:  # uv run python
+            prefix = "uv run python"
+        elif Path(interpreter[0]).parent.parent == root / ".venv":
+            prefix = os.path.join(".venv", "Scripts" if _IS_WINDOWS else "bin", Path(interpreter[0]).name)
+        else:
+            prefix = "python"
+        return f"{prefix} {cls.ARGUMENTS}"
 
     TEXT = (
         "<p>A chart confidence model is trained with <b>tools/train_chart_confidence.py</b> from "
@@ -838,7 +851,7 @@ class ChartConfidenceTrainingInfo(QDialog):
         self._text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self._text)
 
-        self._command = QLineEdit(self.COMMAND)
+        self._command = QLineEdit(self.command())
         self._command.setReadOnly(True)
         self._command.setToolTip("The command line of the training (run in the UltraSinger folder). "
                                  "Select it to copy it.")

@@ -1,5 +1,8 @@
 @echo off
 :: Launch UltraSinger GUI on Windows
+:: The folder and variable changes below stay inside this launcher; a Command
+:: Prompt that runs it keeps its own after the GUI closes
+setlocal
 cd /d "%~dp0"
 
 :: Prefer the uv that the install and update scripts install: an older uv found
@@ -7,12 +10,12 @@ cd /d "%~dp0"
 set "PATH=%USERPROFILE%\.local\bin;%PATH%"
 
 :: The environment that the install script created is enough to start the GUI
-:: when it works and has the GUI packages; uv is only needed otherwise (it
+:: when it works and has the GUI packages (Qt with WebEngine); uv is only needed otherwise (it
 :: then creates or completes the environment)
 set "USE_VENV="
 if defined UV_PROJECT_ENVIRONMENT goto check_uv
 if not exist ".venv\Scripts\python.exe" goto check_uv
-".venv\Scripts\python.exe" -c "import PySide6" >nul 2>&1 && set "USE_VENV=1"
+".venv\Scripts\python.exe" -c "import PySide6.QtWebEngineWidgets" >nul 2>&1 && set "USE_VENV=1"
 if defined USE_VENV goto check_ffmpeg
 
 :check_uv

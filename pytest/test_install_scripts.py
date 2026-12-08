@@ -90,16 +90,18 @@ def test_gui_launcher_starts_with_the_environments_python(script):
 
 def test_windows_gui_launcher_needs_no_uv_with_an_environment():
     lines = [line.strip() for line in (REPO / "run_gui_on_windows.bat").read_text(encoding="utf-8").splitlines()]
-    probe = _index(lines, lambda l: l == r'".venv\Scripts\python.exe" -c "import PySide6" >nul 2>&1 && set "USE_VENV=1"')
+    probe = _index(lines, lambda l: l == r'".venv\Scripts\python.exe" -c "import PySide6.QtWebEngineWidgets" >nul 2>&1 && set "USE_VENV=1"')
     skip = _index(lines, lambda l: l == "if defined USE_VENV goto check_ffmpeg")
     assert probe < skip < _index(lines, lambda l: l.startswith("where uv")) < _index(lines, lambda l: l == ":check_ffmpeg")
     assert _index(lines, lambda l: l == "if defined UV_PROJECT_ENVIRONMENT goto check_uv") < probe
+    # the activation does not outlive the launcher in the caller's Command Prompt
+    assert _index(lines, lambda l: l == "setlocal") < _index(lines, lambda l: l.startswith('set "PATH='))
 
 
 @pytest.mark.parametrize("script", ["run_gui_on_linux.sh", "run_gui_on_mac.command"])
 def test_unix_gui_launcher_uses_the_environment_only_with_the_gui_packages(script):
     text = (REPO / script).read_text(encoding="utf-8")
-    assert '.venv/bin/python -c "import PySide6" &> /dev/null; then' in text
+    assert '.venv/bin/python -c "import PySide6.QtWebEngineWidgets" &> /dev/null; then' in text
     assert '[ -z "$UV_PROJECT_ENVIRONMENT" ]' in text
 
 
