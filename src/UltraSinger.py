@@ -3324,9 +3324,9 @@ def infos_from_audio_video_input_file(
     # Todo: Read ID3 tags
     # As for a video URL input: the cover of a live recording or of a cover
     # is the video's thumbnail, the song database's only when there is no
-    # thumbnail
+    # thumbnail (without the video's metadata, the file name tells)
     cover_url, cover_from_video, thumbnail_tried = song_info.cover_url, False, False
-    if settings.video_url and video_title and is_special_version(video_title, song_info.title, description):
+    if settings.video_url and is_special_version(video_title or file_title, song_info.title, description):
         from modules.Audio.video_platform import download_thumbnail
         thumbnail_tried = True
         downloaded_url = download_thumbnail(

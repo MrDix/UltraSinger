@@ -1208,7 +1208,8 @@ class TestCoverOfLiveVideoUrl(unittest.TestCase):
                     patch.object(us.settings, "ignore_audio", False), \
                     patch.object(us.settings, "input_file_is_ultrastar_txt", False), \
                     patch.object(us.settings, "video_url", video_url), \
-                    patch("modules.Audio.video_platform.get_video_info", return_value=info), \
+                    patch("modules.Audio.video_platform.get_video_info",
+                          **({"side_effect": info} if isinstance(info, Exception) else {"return_value": info})), \
                     patch.object(us, "search_musicbrainz", return_value=SongInfo(
                         title=found_title, artist="Artist", cover_url="https://cover.example/c.jpg",
                         cover_image_data=b"cover")), \
@@ -1274,6 +1275,17 @@ class TestCoverOfLiveVideoUrl(unittest.TestCase):
         process_data, _, _, _ = self._init({}, video_url=None, file_name="Artist - Title (Live).mp3",
                                            found_title="Title (Live at Some Hall)")
         self.assertEqual(process_data.media_info.title, "Title (Live)")
+
+    def test_a_cover_by_the_file_name_without_the_video_metadata(self):
+        """--video_url whose metadata could not be had: the cover mark of the file name still gets
+        the video's thumbnail."""
+        process_data, saved, download, _ = self._init(OSError("no metadata"),
+                                                      file_name="Artist - Title (Somebody Cover).mp3")
+        media = process_data.media_info
+        self.assertEqual(media.title, "Title (Somebody Cover)")
+        self.assertEqual((media.cover_url, media.cover_from_video), (self._THUMBNAIL, True))
+        self.assertEqual(saved, [])
+        download.assert_called_once()
 
     def test_the_cover_mark_of_the_file_name_with_a_video(self):
         """With --video_url, a cover mark of the file name that the video title does not have stays."""
