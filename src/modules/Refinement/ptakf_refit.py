@@ -59,13 +59,15 @@ _TOL = 0.0
 _MIN_SEG_BEATS = 2
 _SPLIT_PENALTY = 0.25
 _PTAKF_TONE_OFFSET = 36  # ptAKF tone 0 = C2 = MIDI 36
-# Pieces shorter than min_note_ms that the score-neutral smoothing kept: "merge"
-# joins one to a contiguous neighbour when that loses no beat at the Medium
-# tolerance (+-1 semitone), "drop" leaves out one that hits fewer than
-# _SHORT_PIECE_MIN_HITS beats exactly, "merge+drop" does both, "keep" neither
-SHORT_PIECES = "keep"
+# A piece shorter than min_note_ms that the score-neutral smoothing kept, and
+# that hits fewer than _SHORT_PIECE_MIN_HITS beats exactly, is left out (the
+# first piece of a note, which starts its syllable, stays). On the benchmark
+# (100 songs, score chart style) the notes fell by a quarter (940 -> 716 per
+# song, those under 0.1 s from 607 to 352) and the game score rose (Medium
+# +0.8, Hard +1.2 points), while 2.1 points less of the reference notes' time
+# is charted. Joining such a piece to a neighbour instead cost 8.7 points on
+# Hard.
 _SHORT_PIECE_MIN_HITS = 2
-_MEDIUM_TOL = 1.0
 
 
 def _fold(diff: int) -> int:
@@ -207,50 +209,19 @@ def _smooth_segments(
     return segs
 
 
-def _short_pieces(
+def _drop_short_pieces(
     segments: list[tuple[int, int, int]],
     beat_tones: list[int],
     min_note_beats: float,
-    mode: str,
 ) -> list[tuple[int, int, int]]:
-    """The pieces of a note with those shorter than ``min_note_beats`` merged
-    or left out as ``mode`` says (see SHORT_PIECES)."""
-    if mode == "keep" or min_note_beats <= 0:
+    """The pieces of a note without those shorter than ``min_note_beats`` that
+    hit fewer than ``_SHORT_PIECE_MIN_HITS`` beats exactly (the first piece
+    stays: it starts the note's syllable)."""
+    if min_note_beats <= 0 or len(segments) <= 1:
         return segments
-    segs = list(segments)
-    if "merge" in mode:
-        changed = True
-        while changed and len(segs) > 1:
-            changed = False
-            for k, (off, length, midi) in enumerate(segs):
-                if length >= min_note_beats:
-                    continue
-                best = None
-                for nb in (k - 1, k + 1):
-                    if not 0 <= nb < len(segs):
-                        continue
-                    noff, nlen, nmidi = segs[nb]
-                    if noff != off + length and off != noff + nlen:
-                        continue
-                    piece = beat_tones[off:off + length]
-                    own = _hits_for_class(piece, midi - _PTAKF_TONE_OFFSET, _MEDIUM_TOL)
-                    taken = _hits_for_class(piece, nmidi - _PTAKF_TONE_OFFSET, _MEDIUM_TOL)
-                    if taken >= own and (best is None or nlen > best[1]):
-                        best = (nb, nlen)
-                if best is not None:
-                    nb = best[0]
-                    noff, nlen, nmidi = segs[nb]
-                    lo, hi = min(off, noff), max(off + length, noff + nlen)
-                    a, b = sorted((k, nb))
-                    segs[a] = (lo, hi - lo, nmidi)
-                    del segs[b]
-                    changed = True
-                    break
-    if "drop" in mode and len(segs) > 1:
-        kept = [s for s in segs if s[1] >= min_note_beats
-                or _hits_for_class(beat_tones[s[0]:s[0] + s[1]], s[2] - _PTAKF_TONE_OFFSET) >= _SHORT_PIECE_MIN_HITS]
-        segs = kept or segs
-    return segs
+    return [seg for k, seg in enumerate(segments)
+            if k == 0 or seg[1] >= min_note_beats
+            or _hits_for_class(beat_tones[seg[0]:seg[0] + seg[1]], seg[2] - _PTAKF_TONE_OFFSET) >= _SHORT_PIECE_MIN_HITS]
 
 
 def _continuation_word(word: str) -> str:
@@ -417,7 +388,9 @@ def refit_notes_ptakf(
         vocal_audio_path: Path to the vocal-only audio file.
         bpm: Real BPM for beat/time conversion.
         min_note_ms: Segments shorter than this are merged back into a
-            neighbour when the merge is score-neutral.
+            neighbour when the merge is score-neutral; those that are left
+            and hit fewer than two beats are left out (see
+            ``_drop_short_pieces``). 0 keeps every segment.
         fill: Also chart sung regions outside all existing notes (ad-libs,
             vocalises, melisma tails) as freestyle "~" notes in lines of
             their own (not inside a word, see ``_fill_lines``).
@@ -554,7 +527,7 @@ def _refit(
             freestyled_count += 1
             continue
         parts = _smooth_segments(parts, beat_tones, min_note_beats)
-        parts = _short_pieces(parts, beat_tones, min_note_beats, SHORT_PIECES)
+        parts = _drop_short_pieces(parts, beat_tones, min_note_beats)
 
         refit_count += 1
         words = _distribute_syllables(orig.word, len(parts), language)

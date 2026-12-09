@@ -454,3 +454,18 @@ class TestRefitOctaveAndFill:
         result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, fill=True, pitch_frames=frames)
         between = [s for s in result if 1.5 < s.start < 3.0]
         assert between == []
+
+
+class TestDropShortPieces:
+    def test_short_piece_with_one_hit_is_left_out(self):
+        from modules.Refinement.ptakf_refit import _drop_short_pieces
+        tones = [10, 10, 10, 10, 5, 7, 12, 12, 12, 12]
+        segs = [(0, 4, 46), (4, 2, 41), (6, 4, 48)]  # the middle piece hits 1 of its 2 beats
+        assert _drop_short_pieces(segs, tones, 3.0) == [(0, 4, 46), (6, 4, 48)]
+
+    def test_the_first_piece_and_long_pieces_stay(self):
+        from modules.Refinement.ptakf_refit import _drop_short_pieces
+        tones = [5, 7, 10, 10, 10, 10]
+        segs = [(0, 2, 41), (2, 4, 46)]
+        assert _drop_short_pieces(segs, tones, 3.0) == segs
+        assert _drop_short_pieces(segs, tones, 0.0) == segs

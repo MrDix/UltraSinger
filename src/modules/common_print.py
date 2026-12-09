@@ -276,10 +276,11 @@ def print_help() -> None:
                                 the --ptakf_refit/--disable_ptakf_refit flags below still override it.
     --ptakf_refit               (advanced) Force the ptAKF chart refit on (overrides --chart_style)
     --disable_ptakf_refit       (advanced) Force the ptAKF chart refit off (overrides --chart_style)
-    --ptakf_refit_min_note_ms   Merge refit notes shorter than this when score-neutral >> ((default) is 100)
+    --ptakf_refit_min_note_ms   Merge refit notes shorter than this when score-neutral; one that is left and
+                                hits fewer than two beats is left out (0: keep all) >> ((default) is 100)
     --ptakf_refit_fill          (legacy) Explicitly enable refit fill (now the default)
     --disable_ptakf_refit_fill  Disable charting sung regions outside all notes (ad-libs, vocalises,
-                                melisma tails; enabled by default when the refit is on)
+                                melisma tails, as freestyle "~" lines; enabled by default when the refit is on)
     --ptakf_refit_fill_min_ms   Minimum uncharted voiced run length before it is filled >> ((default) is 300)
     --disable_score             Skip the score calculation (internal + game score) at the end of the
                                 conversion. Scoring is enabled by default

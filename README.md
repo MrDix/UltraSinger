@@ -455,10 +455,11 @@ _Not all options working now!_
     --ptakf_refit               (legacy) Explicitly enable the ptAKF chart refit (now the default)
     --disable_ptakf_refit       Disable the ptAKF chart refit (rebuilds note boundaries and pitches from
                                 the game's own pitch detector; enabled by default)
-    --ptakf_refit_min_note_ms   Merge refit notes shorter than this when score-neutral >> ((default) is 100)
+    --ptakf_refit_min_note_ms   Merge refit notes shorter than this when score-neutral; one that is left and
+                                hits fewer than two beats is left out (0: keep all) >> ((default) is 100)
     --ptakf_refit_fill          (legacy) Explicitly enable refit fill (now the default)
     --disable_ptakf_refit_fill  Disable charting sung regions outside all notes (ad-libs, vocalises,
-                                melisma tails; enabled by default when the refit is on)
+                                melisma tails, as freestyle "~" lines; enabled by default when the refit is on)
     --ptakf_refit_fill_min_ms   Minimum uncharted voiced run length before it is filled >> ((default) is 300)
     --disable_score             Skip the score calculation (internal + game score) at the end of the
                                 conversion. Scoring is enabled by default
@@ -1306,7 +1307,7 @@ This maximizes the score an exact-match singer (or the extracted vocal track its
 -i XYZ --ptakf_refit
 ```
 
-Notes shorter than `--ptakf_refit_min_note_ms` (default 100) are merged back into a neighbour whenever that loses no score:
+Notes shorter than `--ptakf_refit_min_note_ms` (default 100) are merged back into a neighbour whenever that loses no score; a short note that is left and hits fewer than two beats is left out (the first note of a syllable stays). On 100 benchmark songs this took a quarter of the notes away (940 to 716 per song, those under 0.1 s from 607 to 352) and raised the game score (Medium +0.8, Hard +1.2 points), while 2.1 points less of the reference notes' time is charted; `0` keeps every note:
 ```commandline
 -i XYZ --ptakf_refit --ptakf_refit_min_note_ms 150
 ```
