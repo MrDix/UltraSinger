@@ -441,11 +441,17 @@ class TestRefitOctaveAndFill:
         texted = [s for s in result if s.word.strip() != "~"]
         assert [s.word for s in texted] == ["one ", "two "]
         fills = [s for s in result if s.word.strip() == "~"]
-        assert fills and all(s.note_type == "F" and s.word == "~ " for s in fills)
-        one = result.index(texted[0])
-        assert result[one].line_break_after  # the fill after "one" starts a line
-        last_fill = max(k for k, s in enumerate(result) if s.word.strip() == "~" and k < result.index(texted[1]))
-        assert result[last_fill].line_break_after
+        assert fills and all(s.note_type == "F" and s.word == "~ " and s.no_lyrics for s in fills)
+        # marked, not given line breaks: the writer makes their lines
+        assert not any(s.line_break_after for s in result)
+        assert not any(s.no_lyrics for s in texted)
+
+    def test_a_note_without_lyrics_stays_marked(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="~ ", note_type="F", no_lyrics=True),
+                    MidiSegment(note="C4", start=1.5, end=2.0, word="sung ")]
+        frames = [{"tone": 24} for _ in range(400)]
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, pitch_frames=frames)
+        assert result[0].no_lyrics and not result[-1].no_lyrics
 
     def test_no_fill_inside_a_word(self):
         segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="hel"),

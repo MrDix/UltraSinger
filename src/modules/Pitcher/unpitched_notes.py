@@ -223,7 +223,7 @@ def find_unpitched_notes(midi_segments: list[MidiSegment], times: np.ndarray,
     first = 0
     while first < len(midi_segments):
         last = first
-        while last + 1 < len(midi_segments) and midi_segments[last + 1].word.strip() == "~":
+        while last + 1 < len(midi_segments) and holds_on(midi_segments[last], midi_segments[last + 1]):
             last += 1
         if last > first:
             without = sum(counts[k][0] for k in range(first, last + 1) if unpitched[k])
@@ -251,6 +251,13 @@ def find_unpitched_notes(midi_segments: list[MidiSegment], times: np.ndarray,
             unpitched[first:last + 1] = [False] * (last - first + 1)
         first = last + 1
     return unpitched
+
+
+def holds_on(segment: MidiSegment, after: MidiSegment) -> bool:
+    """Whether the note ``after`` holds the syllable of the note ``segment`` (right
+    before it) on: a "~" in the same line that is no note without lyrics
+    (``MidiSegment.no_lyrics``: those hold no word, also when their text is "~")."""
+    return after.word.strip() == "~" and not segment.line_break_after and not after.no_lyrics
 
 
 def as_freestyle(midi_segments: list[MidiSegment], unpitched: list[bool],
@@ -282,7 +289,7 @@ def as_freestyle(midi_segments: list[MidiSegment], unpitched: list[bool],
         first = 0
         while first < len(midi_segments):
             last = first
-            while last + 1 < len(midi_segments) and midi_segments[last + 1].word.strip() == "~":
+            while last + 1 < len(midi_segments) and holds_on(midi_segments[last], midi_segments[last + 1]):
                 last += 1
             if any(segment.note_type == "F" for segment in midi_segments[first:last + 1]):
                 rap[first:last + 1] = [False] * (last - first + 1)

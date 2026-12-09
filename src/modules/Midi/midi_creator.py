@@ -907,9 +907,10 @@ def join_held_repeats(midi_segments: list[MidiSegment]) -> tuple[list[MidiSegmen
     A "~" holds the syllable before it on; on the same pitch without a rest it
     only cuts one sung tone in two. Hand-made charts write a "~" there for 1 %
     of their "~" notes, generated charts for a quarter (100 songs). Only notes
-    of the same type are joined (normal with normal, golden with golden); the
-    joined note ends where the "~" ended, and takes over its word end and line
-    break. Returns the notes and the number of notes joined away.
+    of the same type are joined (normal with normal, golden with golden), and
+    not across a line break; the joined note ends where the "~" ended, and
+    takes over its word end and line break. Returns the notes and the number
+    of notes joined away.
     """
     out: list[MidiSegment] = []
     joined = 0
@@ -917,6 +918,7 @@ def join_held_repeats(midi_segments: list[MidiSegment]) -> tuple[list[MidiSegmen
         before = out[-1] if out else None
         if (before is not None and seg.word.strip() == "~" and seg.note_type in (":", "*")
                 and seg.note_type == before.note_type and seg.note == before.note
+                and not before.line_break_after
                 and seg.start - before.end < _HELD_REPEAT_MAX_REST_S):
             before.end = max(before.end, seg.end)
             if seg.word.endswith(" ") and not before.word.endswith(" "):

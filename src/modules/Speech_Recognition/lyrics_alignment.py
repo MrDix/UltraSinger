@@ -630,7 +630,7 @@ def _bound_first_words(em: _Emission, ranges: dict, lines: list[int], line_times
             continue
         k0, k1 = ranges[i]
         f0 = max(0, int(np.ceil(bound / em.frame_s)))
-        f1 = min(em.n_frames, int(round(placed.end / em.frame_s)) + 1)
+        f1 = min(em.n_frames, int(round(placed.end / em.frame_s)))
         if f1 - f0 <= k1 - k0:
             continue
         path = em.path(np.arange(k0, k1), f0, f1)

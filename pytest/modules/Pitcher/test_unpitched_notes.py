@@ -320,6 +320,17 @@ class TestAsRap(unittest.TestCase):
         self.assertEqual([(s.note_type, s.note) for s in result],
                          [(":", "D4"), ("F", "D4"), ("F", "D4"), (":", "G4")])
 
+    def test_notes_without_lyrics_hold_no_word_on(self):
+        """A run of notes without lyrics after a sung word is no hold of it: the word is judged alone."""
+        from modules.Pitcher.unpitched_notes import holds_on
+        word = _note(0.0, 0.5, word="la ", note="C4")
+        free = _note(0.5, 1.0, word="~ ", note="C4", note_type="F")
+        free.no_lyrics = True
+        self.assertFalse(holds_on(word, free))
+        self.assertTrue(holds_on(word, _note(0.5, 1.0, word="~ ", note="D4")))
+        word.line_break_after = True
+        self.assertFalse(holds_on(word, _note(0.5, 1.0, word="~ ", note="D4")))
+
     def test_a_syllable_with_an_earlier_freestyle_continuation_stays_freestyle(self):
         """Any freestyle note of a syllable from before keeps the syllable's flagged notes freestyle;
         other syllables of the run become rap notes."""

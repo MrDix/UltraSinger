@@ -333,10 +333,11 @@ def _plan_fill_segments(
 
 def _fill_lines(planned: list[list]) -> tuple[list[list], int]:
     """The fill notes of ``planned`` (sorted by beat; a fill note holds its MIDI
-    pitch) as freestyle "~" notes in lines of their own, each in the octave
-    nearest the note before it. A run of fill notes after a note that does
-    not end a word is left out: it would cut the word in two lines. Returns
-    the notes and the number of fill notes kept."""
+    pitch) as freestyle "~" notes without lyrics (the writer puts them in
+    lines of their own), each in the octave nearest the note before it. A run
+    of fill notes after a note that does not end a word is left out: it would
+    cut the word in two lines. Returns the notes and the number of fill notes
+    kept."""
     out: list[list] = []
     kept = 0
     prev_midi = None  # pitch of the note before (a kept fill note counts)
@@ -355,15 +356,12 @@ def _fill_lines(planned: list[list]) -> tuple[list[list], int]:
         if before is not None and not before[3].endswith(" ") and not before[5]:
             k = run_end + 1
             continue
-        if before is not None:
-            before[5] = True
         for fill in planned[k:run_end + 1]:
             midi = fill[2] if prev_midi is None else _in_octave_of(fill[2], prev_midi)
             prev_midi = midi
             fill[2] = librosa.midi_to_note(midi)
             out.append(fill)
             kept += 1
-        out[-1][5] = run_end + 1 < len(planned)
         k = run_end + 1
     return out, kept
 
@@ -501,7 +499,8 @@ def _refit(
     # its fractional beat position falls below the new GAP epsilon
     # (verified end-to-end: max beat-time deviation dropped from ~34 ms,
     # i.e. a full beat, to the intended epsilon of ~9 ms).
-    planned: list[list] = []  # [start_beat, duration, note, word, type, line break after, fill]
+    # [start_beat, duration, note, word, type, line break after, fill, no lyrics]
+    planned: list[list] = []
     covered: set[int] = set()
     refit_count = 0
     freestyled_count = 0
@@ -511,7 +510,7 @@ def _refit(
 
         if orig.note_type in ("F", "R", "G"):
             planned.append([note.start_beat, note.duration, orig.note,
-                            orig.word, orig.note_type, orig.line_break_after, False])
+                            orig.word, orig.note_type, orig.line_break_after, False, orig.no_lyrics])
             continue
 
         beat_tones = [beat_tone(note.start_beat + off) for off in range(note.duration)]
@@ -523,7 +522,7 @@ def _refit(
             # honest for the player too, since there is nothing singable
             # underneath.
             planned.append([note.start_beat, note.duration, orig.note,
-                            orig.word, "F", orig.line_break_after, False])
+                            orig.word, "F", orig.line_break_after, False, orig.no_lyrics])
             freestyled_count += 1
             continue
         parts = _smooth_segments(parts, beat_tones, min_note_beats)
@@ -541,6 +540,7 @@ def _refit(
                 orig.note_type,
                 orig.line_break_after and k == len(parts) - 1,
                 False,
+                False,
             ])
 
     # --- fill phase: chart sung regions outside all existing notes
@@ -553,13 +553,13 @@ def _refit(
         min_fill_beats = max(1, int(round(fill_min_ms / 1000.0 / spb)))
         for start_beat, length, midi in _plan_fill_segments(
                 grid, min_fill_beats, min_note_beats):
-            planned.append([start_beat, length, midi, "~ ", "F", False, True])
+            planned.append([start_beat, length, midi, "~ ", "F", False, True, True])
         planned.sort(key=lambda p: p[0])
         planned, fill_count = _fill_lines(planned)
 
     # --- emit phase
     new_segments: list[MidiSegment] = []
-    for idx, (start_beat, duration, note_name, word, note_type, brk, _) in enumerate(planned):
+    for idx, (start_beat, duration, note_name, word, note_type, brk, _, no_lyrics) in enumerate(planned):
         start, end = seg_times(start_beat, duration, is_first=idx == 0)
         new_segments.append(MidiSegment(
             note=note_name,
@@ -568,6 +568,7 @@ def _refit(
             word=word,
             note_type=note_type,
             line_break_after=brk,
+            no_lyrics=no_lyrics,
         ))
 
     fill_info = f", {blue_highlighted(str(fill_count))} fill notes" if fill else ""

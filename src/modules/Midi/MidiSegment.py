@@ -19,3 +19,7 @@ class MidiSegment:
   # sung pitch to the pitch a hand-made chart would write, leaves such a note
   # alone. The pieces a later step cuts the note into carry it along.
   pitch_refined: bool = False
+  # A note that carries no lyrics (a freestyle "~" note of the lyrics placement or
+  # a fill note of the ptAKF refit): the writer gives each run of them a line of
+  # its own and no step counts it as a hold of the syllable before it.
+  no_lyrics: bool = False

@@ -527,7 +527,7 @@ def align_syllables(note_starts_ms: np.ndarray, syllables: list[Syllable],
 
 
 def _gap_split(gap: list[Syllable], prev_end_ms: float | None, next_start_ms: float,
-               next_starts_line: bool) -> tuple[int, int]:
+               next_starts_line: bool, run_between: bool = False) -> tuple[int, int]:
     """Of the syllables without a note of their own (in sung order), those that join
     the note before them (gap[:split]) and those that join the note after them
     (gap[resume:]).
@@ -535,7 +535,8 @@ def _gap_split(gap: list[Syllable], prev_end_ms: float | None, next_start_ms: fl
     A line start among them, or at the next syllable, fixes the split there, so no
     syllable moves into another line. A whole line between the two notes has no
     note and is left out (gap[split:resume]). Otherwise the split with the least
-    distance in time wins.
+    distance in time wins. With ``run_between`` (notes without lyrics between
+    the two notes), the syllables of the next note's line all join that note.
     """
     starts = [k for k, s in enumerate(gap) if s.line_start]
     if starts:
@@ -545,6 +546,8 @@ def _gap_split(gap: list[Syllable], prev_end_ms: float | None, next_start_ms: fl
         return 0, 0
     if next_starts_line:
         return len(gap), len(gap)
+    if run_between:
+        return 0, 0
     best, best_cost = 0, float("inf")
     for split in range(len(gap) + 1):
         cost = (sum(abs(s.start_ms - prev_end_ms) for s in gap[:split])
@@ -559,8 +562,9 @@ def place_lyrics(notes: list[PredictedNote], syllables: list[Syllable],
     """MidiSegments with syllable text, "~" continuations and line breaks.
 
     With ``without_lyrics``, notes may carry no lyrics (see ``align_syllables``):
-    they become freestyle "~" notes in lines of their own, so no word is pulled
-    onto them and the game does not score them.
+    they become freestyle "~" notes marked ``no_lyrics``, which the writer puts
+    in lines of their own, so no word is pulled onto them and the game does not
+    score them.
     """
     if not notes:
         return []
@@ -573,17 +577,21 @@ def place_lyrics(notes: list[PredictedNote], syllables: list[Syllable],
     prev_j = -1
     prev_head = -1        # index of the note that carries syllable prev_j
     prev_end_ms = 0.0     # end of the last note carrying prev_j (incl. continuations)
+    run_between = False   # notes without lyrics since the note that carries prev_j
     for i, (j, kind) in enumerate(path):
         if kind == NO_LYRICS:
             texts.append(None)
+            run_between = True
             continue
         if kind == STARTS and j != prev_j:
             # Syllables without a note of their own join the note before or after
             # them, keeping their order and their line; a line in between without
-            # a note is left out.
+            # a note is left out. Across notes without lyrics, the syllables of
+            # the line of the next note all go to it, so no word is cut by them.
             gap = syllables[prev_j + 1:j]
             split, resume = _gap_split(gap, prev_end_ms if prev_head >= 0 else None, notes[i].start * 1000,
-                                       syllables[j].line_start)
+                                       syllables[j].line_start, run_between)
+            run_between = False
             for s in gap[:split]:
                 texts[prev_head] += s.text
                 whole.pop(prev_head, None)
@@ -634,17 +642,11 @@ def place_lyrics(notes: list[PredictedNote], syllables: list[Syllable],
         if last != i:
             texts[i] = text.rstrip(" ")
             texts[last] = "~ "
-    segments = []
-    for n, text in zip(notes, texts):
-        if text is None:
-            # a line of its own: a line break before and after each run of them
-            if segments and texts[len(segments) - 1] is not None:
-                segments[-1].line_break_after = True
-            segments.append(MidiSegment(librosa.midi_to_note(n.midi), n.start, n.end, "~ ", "F"))
-            continue
-        if segments and texts[len(segments) - 1] is None:
-            segments[-1].line_break_after = True
-        segments.append(MidiSegment(librosa.midi_to_note(n.midi), n.start, n.end, text, "F" if n.freestyle else ":"))
+    # (the writer gives each run of notes without lyrics a line of its own)
+    segments = [MidiSegment(librosa.midi_to_note(n.midi), n.start, n.end, "~ ", "F", no_lyrics=True)
+                if text is None else
+                MidiSegment(librosa.midi_to_note(n.midi), n.start, n.end, text, "F" if n.freestyle else ":")
+                for n, text in zip(notes, texts)]
     for i in line_starts:
         if i > 0:
             segments[i - 1].line_break_after = True
@@ -652,5 +654,5 @@ def place_lyrics(notes: list[PredictedNote], syllables: list[Syllable],
 
 
 def without_lyrics_count(segments: list[MidiSegment], notes: list[PredictedNote]) -> int:
-    """Notes that ``place_lyrics`` left without lyrics: the freestyle "~ " notes of pitched model notes."""
-    return sum(1 for s, n in zip(segments, notes) if s.note_type == "F" and not n.freestyle and s.word == "~ ")
+    """Notes that ``place_lyrics`` left without lyrics."""
+    return sum(1 for s in segments if s.no_lyrics)

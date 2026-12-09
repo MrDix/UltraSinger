@@ -33,9 +33,10 @@ class TestNotesWithoutLyrics:
         segs = seg_lyrics.place_lyrics(notes, syl, without_lyrics=True)
         assert [s.word for s in segs] == ["~ "] * 6 + ["This ", "heart "]
         assert [s.note_type for s in segs] == ["F"] * 6 + [":", ":"]
-        # a line of their own: a break after the run, none inside it
-        assert segs[5].line_break_after
-        assert not any(s.line_break_after for s in segs[:5])
+        # marked, not given line breaks of their own: the writer makes their lines
+        # (the break before "This" is the line start of the lyrics)
+        assert [s.no_lyrics for s in segs] == [True] * 6 + [False, False]
+        assert [s.line_break_after for s in segs] == [False] * 5 + [True, False, False]
 
     def test_path_kinds(self):
         notes, syl = _intro_and_word()
@@ -49,7 +50,9 @@ class TestNotesWithoutLyrics:
                                                                                          line_start=True)]
         segs = seg_lyrics.place_lyrics(notes, syl, without_lyrics=True)
         assert [s.word for s in segs] == ["one "] + ["~ "] * 5 + ["two "]
-        assert segs[0].line_break_after and segs[5].line_break_after
+        assert [s.no_lyrics for s in segs] == [False] + [True] * 5 + [False]
+        # the line break of the lyrics (before "two") stays where the lyrics have it
+        assert [s.line_break_after for s in segs] == [False] * 5 + [True, False]
 
     def test_no_note_without_lyrics_inside_a_word(self):
         """Between two syllables of one word there is no gap of the lyrics: the notes hold it on."""
@@ -98,5 +101,23 @@ class TestNotesWithoutLyrics:
         syl = [seg_lyrics.Syllable("end ", 0, 400, line_start=True)]
         segs = seg_lyrics.place_lyrics(notes, syl, without_lyrics=True)
         assert [s.word for s in segs] == ["end "] + ["~ "] * 4
-        assert segs[0].line_break_after
-        assert isinstance(segs[1], MidiSegment) and segs[1].note_type == "F"
+        assert not any(s.line_break_after for s in segs)
+        assert isinstance(segs[1], MidiSegment) and segs[1].note_type == "F" and segs[1].no_lyrics
+
+    def test_no_word_is_cut_by_a_run(self):
+        """A syllable without a note of its own between the note before a run and the note after
+        it goes to the note after it, also when it is nearer the note before in time: else its
+        word would be cut in two lines by the run ("one beau" | run | "tiful")."""
+        notes = _notes((0.0, 0.4), *[(3.0 + k, 3.8 + k) for k in range(5)], (20.0, 20.3), (20.4, 20.7))
+        syl = [seg_lyrics.Syllable("one ", 0, 400, line_start=True), seg_lyrics.Syllable("beau", 8500, 8600),
+               seg_lyrics.Syllable("ti", 20000, 20300), seg_lyrics.Syllable("ful ", 20400, 20700)]
+        segs = seg_lyrics.place_lyrics(notes, syl, without_lyrics=True)
+        assert [s.word for s in segs] == ["one "] + ["~ "] * 5 + ["beauti", "ful "]
+        assert all(s.no_lyrics for s in segs[1:6])
+        # (without notes without lyrics in between, the nearer note takes it)
+        assert seg_lyrics._gap_split([syl[1]], 400.0, 20000.0, False) == (1, 1)
+        assert seg_lyrics._gap_split([syl[1]], 400.0, 20000.0, False, True) == (0, 0)
+
+    def test_the_count_comes_from_the_mark(self):
+        segs = [MidiSegment("C4", 0, 1, "~ ", "F", no_lyrics=True), MidiSegment("C4", 1, 2, "~ ", "F")]
+        assert seg_lyrics.without_lyrics_count(segs, []) == 1

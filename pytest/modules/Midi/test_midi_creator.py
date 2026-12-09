@@ -898,9 +898,6 @@ class TestCreateMidiSegmentsFromTranscribedData(unittest.TestCase):
         self.assertEqual(create_midi_segments_from_transcribed_data([], pitched), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestJoinHeldRepeats(unittest.TestCase):
     """A "~" on the pitch of the note before it, without a rest, joins that note."""
@@ -959,3 +956,17 @@ class TestSurePitchKeepsOctave(unittest.TestCase):
         seg.pitch_locked, seg.check_midi = True, 60
         self.assertFalse(_sure_pitch(seg, 72))
         self.assertTrue(_sure_pitch(seg, 61))
+
+
+class TestJoinAcrossLines(unittest.TestCase):
+
+    def test_no_join_across_a_line_break(self):
+        segs = [MidiSegment("C4", 0.0, 0.5, "mind", line_break_after=True), MidiSegment("C4", 0.5, 0.9, "~ ")]
+        out, joined = join_held_repeats(segs)
+        self.assertEqual(joined, 0)
+        self.assertEqual(len(out), 2)
+        self.assertTrue(out[0].line_break_after)
+
+
+if __name__ == "__main__":
+    unittest.main()
