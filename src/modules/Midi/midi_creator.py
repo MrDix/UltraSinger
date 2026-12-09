@@ -536,8 +536,8 @@ def snap_isolated_octave_spikes(
 # where they are, phase 2 leaves a phrase alone when at least
 # SURE_PITCH_PHRASE_SHARE of its notes are such notes (None: it does not look
 # at them), and an octave move costs SURE_PITCH_WEIGHT times as much in
-# enforce_octave_consistency. On the benchmark (71 songs) the notes in the
-# octave of the reference rose from 94.3 % to 94.9 % (37 songs up, 11 down;
+# enforce_octave_consistency. On the benchmark (100 songs) the notes in the
+# octave of the reference rose from 93.9 % to 94.8 % (53 songs up, 15 down;
 # worst -5.2, a phrase that both tracks hear an octave from where the
 # reference writes it, next -2.2); jumps of 10 semitones or more went from
 # 0.7 % to 1.4 % of the neighbouring notes (the references: 1.1 %).

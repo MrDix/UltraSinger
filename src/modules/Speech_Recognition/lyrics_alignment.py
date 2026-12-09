@@ -98,10 +98,11 @@ HOLD_LOSS = 15.0
 # stretched back over the held end of the line before) is aligned again from
 # there on, within its own end, and kept there unless the mean
 # log-probability of its tokens falls by more than FIRST_WORD_LOSS (None: no
-# bound). On the benchmark (66 songs) the share of words more than 1 s off
-# fell from 4.50 % to 4.01 %, that of first words more than 0.5 s early from
-# 8.9 % to 5.4 %; words within 0.1 s rose from 77.0 % to 77.6 % (bounds from
-# 0.25 to 0.65 s and losses from 0.35 to 0.75 measured about the same)
+# bound). On the benchmark (96 songs) the share of words more than 1 s off
+# fell from 3.91 % to 3.36 %, that of first words more than 0.5 s early from
+# 8.2 % to 4.4 %; words within 0.1 s rose from 77.8 % to 78.3 % (46 songs up,
+# 13 down; bounds from 0.25 to 0.65 s and losses from 0.35 to 0.75 measured
+# about the same)
 FIRST_WORD_EARLY_S: Optional[float] = 0.5
 FIRST_WORD_LOSS = 0.5
 # Log-probability of the tokens on a frame without a usable model output
@@ -146,7 +147,9 @@ SURE_GAP_S = 3.0
 # A confirmed line moves (and is put back in order) only when at least this
 # many of its own words are in such sure pairs: a word heard alone pairs by
 # chance with the first word of the next line (a lone "I" before "I see"),
-# and with the pair before it counted as sure it moved a correct line 8 s
+# and with the pair before it counted as sure it moved a correct line 8 s.
+# On the benchmark (96 songs, with FIRST_WORD_EARLY_S) the words more than
+# 1 s off fell from 3.36 % to 3.23 % (line times changed in 8 songs)
 MOVE_OWN_WORDS = 2
 # Found lyrics that the singing does not have (another song, a few lines of
 # it only): fewer than POOR_HEARD_SHARE of the words of a transcription of at
