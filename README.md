@@ -1319,6 +1319,8 @@ With `--ptakf_refit_fill`, sung passages that no note covers (ad-libs, vocalises
 -i XYZ --ptakf_refit --ptakf_refit_fill
 ```
 
+Measured end to end on 100 benchmark songs (score chart style, with the notes without lyrics, the joined holds and the octave and alignment steps described above): about a third fewer notes (2.36 to 1.62 times the notes of the reference charts), jumps of 10 semitones or more between neighbouring notes from 12.8 % to 1.6 % (the references: 1.0 %), lines that begin with a `~` from 10.6 % to none, the notes in the octave of the reference from 93.7 % to 95.3 %, the game score (Medium) from 95.8 % to 96.6 % (96 songs up, 1 down by 0.1); 3.9 points less of the reference notes' time is charted (the notes without lyrics and the short notes left out), while 7.9 points more of the charted time agrees with the reference.
+
 Requires the optional scoring dependency (`pip install "ultrastar-score"` — already included by the install scripts). Without it the pass is skipped gracefully.
 
 #### Golden Notes (`--golden_notes`)
