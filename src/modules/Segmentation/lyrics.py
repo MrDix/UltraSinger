@@ -44,11 +44,6 @@ NO_LYRICS_RUN_MS = 1200.0
 NO_LYRICS_NOTE_MS = 50.0
 NO_LYRICS_AFTER_MS = 300.0
 NO_LYRICS_BEFORE_MS = 500.0
-# The first syllable of a line on a note that starts more than LINE_FIRST_EARLY_MS
-# before the syllable's aligned start (mostly the note that holds the last word
-# of the line before) costs LINE_FIRST_EARLY_COST_MS more (None: no extra cost)
-LINE_FIRST_EARLY_MS: float | None = None
-LINE_FIRST_EARLY_COST_MS = 1000.0
 # Kinds of notes in the path of align_syllables
 HOLDS, STARTS, NO_LYRICS = 0, 1, 2
 # Languages in which a vowel group is cut where the word is spoken with more vowel sounds than it
@@ -449,13 +444,8 @@ def align_syllables(note_starts_ms: np.ndarray, syllables: list[Syllable],
     costs: list[list[np.ndarray]] = []
     backs: list[list[np.ndarray]] = []
 
-    line_start = np.array([s.line_start for s in syllables])
-
     def start_cost(i: int, j: int) -> float:
-        cost = min(abs(note_starts_ms[i] - sa[j]), MAX_START_COST_MS)
-        if LINE_FIRST_EARLY_MS is not None and line_start[j] and note_starts_ms[i] < sa[j] - LINE_FIRST_EARLY_MS:
-            cost += LINE_FIRST_EARLY_COST_MS
-        return cost
+        return min(abs(note_starts_ms[i] - sa[j]), MAX_START_COST_MS)
 
     def prev_cost(state: int, j: int) -> float:
         k = j - offsets[-1]

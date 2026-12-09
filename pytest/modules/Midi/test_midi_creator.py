@@ -930,3 +930,32 @@ class TestJoinHeldRepeats(unittest.TestCase):
         self.assertAlmostEqual(out[0].end, 0.9)
         self.assertTrue(out[0].line_break_after)
         self.assertEqual(out[1].word, "yes ")
+
+
+class TestSurePitchKeepsOctave(unittest.TestCase):
+    """Notes whose pitch two tracks agree on keep their octave in the octave passes."""
+
+    @staticmethod
+    def _phrase_high(sure):
+        # a middle part around C4, then a phrase an octave above the song's middle (C5..E5)
+        segs = [MidiSegment(librosa.midi_to_note(60 + k % 3), 0.5 * k, 0.5 * k + 0.4, "la ") for k in range(12)]
+        high = [MidiSegment(librosa.midi_to_note(72 + k % 3), 6.0 + 0.5 * k, 6.4 + 0.5 * k, "la ") for k in range(3)]
+        for s in high:
+            s.pitch_locked = sure
+            s.check_midi = int(librosa.note_to_midi(s.note)) if sure else None
+        return segs + high
+
+    def test_phrase_of_sure_notes_is_not_folded(self):
+        segs = correct_octave_outliers(self._phrase_high(True), phrase_aware=True)
+        self.assertEqual([int(librosa.note_to_midi(s.note)) for s in segs[-3:]], [72, 73, 74])
+
+    def test_unconfirmed_phrase_is_moved_as_before(self):
+        segs = correct_octave_outliers(self._phrase_high(False), phrase_aware=True)
+        self.assertNotEqual([int(librosa.note_to_midi(s.note)) for s in segs[-3:]], [72, 73, 74])
+
+    def test_a_check_pitch_in_another_octave_confirms_nothing(self):
+        from src.modules.Midi.midi_creator import _sure_pitch
+        seg = MidiSegment("C5", 0.0, 0.5, "la ")
+        seg.pitch_locked, seg.check_midi = True, 60
+        self.assertFalse(_sure_pitch(seg, 72))
+        self.assertTrue(_sure_pitch(seg, 61))

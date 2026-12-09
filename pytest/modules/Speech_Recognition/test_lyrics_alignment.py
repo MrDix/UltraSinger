@@ -553,6 +553,28 @@ class TestLineCheck:
         assert _early_moves([0, 1, 2], placed, local, times, 1.0) == 2
         assert (placed[1].start, placed[2].start) == (11.0, 21.0)
 
+    def test_first_word_stretched_back_is_bounded(self, monkeypatch):
+        times = lrc_times(8)
+        tokens, em = spike_song(times, frame(times[-1]) + 100)
+        emission = _Emission(em, tokens.ids, BLANK, FRAME_S)
+        ks = line_tokens(tokens, 5)
+        rng = (int(ks[0]), int(ks[-1]) + 1)
+        # line 5 with its first letter forced 1.5 s before its LRC time (stretched back)
+        f0, f1 = frame(times[5] - 1.5), frame(times[5]) + 20
+        lo = np.zeros(len(ks), int)
+        hi = np.full(len(ks), f1 - f0 - 1, int)
+        hi[0] = 0
+        early = emission.placement(emission.path(np.arange(*rng), f0, f1, bounds=(lo, hi)), 0, len(ks))
+        assert early.start == pytest.approx(times[5] - 1.5)
+        placements = {5: early}
+        monkeypatch.setattr(lyrics_alignment, "FIRST_WORD_EARLY_S", None)
+        assert lyrics_alignment._bound_first_words(emission, {5: rng}, [5], times, placements, 0.0) == 0
+        monkeypatch.setattr(lyrics_alignment, "FIRST_WORD_EARLY_S", 0.5)
+        assert lyrics_alignment._bound_first_words(emission, {5: rng}, [5], times, placements, 0.0) == 1
+        assert placements[5].start == pytest.approx(times[5])
+        # a line that starts at most the bound before its time stays
+        assert lyrics_alignment._bound_first_words(emission, {5: rng}, [5], times, placements, 0.0) == 0
+
     def test_no_move_when_the_local_place_is_close_or_not_clearly_better(self):
         glob = {0: placement(0.0, 2.0, -0.1), 1: placement(5.0, 7.0, -3.0), 2: placement(9.0, 10.0, -0.1)}
         local = {0: None, 1: placement(5.9, 7.5, -0.5), 2: None}   # within 1 s

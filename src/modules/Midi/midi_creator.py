@@ -531,14 +531,19 @@ def snap_isolated_octave_spikes(
     return midi_segments
 
 
-# A note whose pitch two tracks agree on (see _sure_pitch): an octave move costs
-# this many times as much in enforce_octave_consistency
-SURE_PITCH_WEIGHT = 1.0
-# Phase 1 of correct_octave_outliers leaves such notes where they are
-SURE_PITCH_KEEP_PHASE1 = False
-# Phase 2 leaves a phrase alone when at least this share of its notes are such
-# notes (None: it does not look at them)
-SURE_PITCH_PHRASE_SHARE: float | None = None
+# Notes whose pitch two tracks agree on (see _sure_pitch) keep their octave
+# where the singing says so: phase 1 of correct_octave_outliers leaves them
+# where they are, phase 2 leaves a phrase alone when at least
+# SURE_PITCH_PHRASE_SHARE of its notes are such notes (None: it does not look
+# at them), and an octave move costs SURE_PITCH_WEIGHT times as much in
+# enforce_octave_consistency. On the benchmark (71 songs) the notes in the
+# octave of the reference rose from 94.3 % to 94.9 % (37 songs up, 11 down;
+# worst -5.2, a phrase that both tracks hear an octave from where the
+# reference writes it, next -2.2); jumps of 10 semitones or more went from
+# 0.7 % to 1.4 % of the neighbouring notes (the references: 1.1 %).
+SURE_PITCH_KEEP_PHASE1 = True
+SURE_PITCH_PHRASE_SHARE: float | None = 0.75
+SURE_PITCH_WEIGHT = 3.0
 
 
 def _sure_pitch(seg: MidiSegment, midi: int | None) -> bool:
