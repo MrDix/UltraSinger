@@ -93,6 +93,23 @@ EARLY_S = 2.0
 # words more than 1 s off fell from 4.37 % to 4.18 % (the same from 12 to 20).
 HOLD_S = 2.5
 HOLD_LOSS = 15.0
+# The first word of a line starts at most FIRST_WORD_EARLY_S before the line's
+# LRC time (after the offset): a line that starts earlier (its first word
+# stretched back over the held end of the line before) is aligned again from
+# there on, within its own end, and kept there unless the mean
+# log-probability of its tokens falls by more than FIRST_WORD_LOSS (None: no
+# bound)
+FIRST_WORD_EARLY_S: Optional[float] = None
+FIRST_WORD_LOSS = 0.5
+# Repeated lines (the same words, at least REPEAT_MIN_WORDS of them, sung at
+# least twice) are placed alike: of the patterns of their word starts, the one
+# the audio of all repeats fits best is laid onto each repeat (each word start
+# within REPEAT_TOL_S of it) where that pattern is more than REPEAT_TOL_S off
+# and lowers the log-probability of the frames of the line by at most
+# REPEAT_LOSS (None: repeats are placed each on their own)
+REPEAT_TOL_S: Optional[float] = None
+REPEAT_LOSS = 10.0
+REPEAT_MIN_WORDS = 3
 # Log-probability of the tokens on a frame without a usable model output
 UNUSABLE_TOKEN = -1e4
 # Line times from the words of a transcription: the sung seconds per word are
@@ -132,6 +149,11 @@ CHECKED_MOVE_S = 5.0
 # neighbour starts at most SURE_GAP_S after the end of the one before it
 # (with HOLD_S on the benchmark: 4.18 % -> 4.15 % of the words more than 1 s off)
 SURE_GAP_S = 3.0
+# A confirmed line moves (and is put back in order) only when at least this
+# many of its own words are in such sure pairs: a word heard alone pairs by
+# chance with the first word of the next line (a lone "I" before "I see"),
+# and with the pair before it counted as sure it moved a correct line 8 s
+MOVE_OWN_WORDS = 2
 # Found lyrics that the singing does not have (another song, a few lines of
 # it only): fewer than POOR_HEARD_SHARE of the words of a transcription of at
 # least MIN_HEARD_WORDS words in a sure pair with them (see heard_share).
@@ -564,6 +586,7 @@ def _check_lines(em: _Emission, ranges: dict, lines: list[int], line_times: list
     choice = _moves(keep, placed, local)
     placements = {i: local[i] if choice[i] else placed[i] for i in keep}
     early = _early_moves(keep, placements, local, line_times, offset)
+    early += _bound_first_words(em, ranges, keep, line_times, placements, offset)
     # held lines that the hold moved, and lines moved to their window (a
     # line both held and moved counts once)
     moved = {i for i in keep if choice[i] or (i in windows and abs(placed[i].start - free[i].start) > MOVE_S)}
@@ -592,6 +615,131 @@ def _early_moves(lines: list[int], placements: dict, local: dict, line_times: li
         if not moved_now:
             return moved
         moved += moved_now
+
+
+def _bound_first_words(em: _Emission, ranges: dict, lines: list[int], line_times: list[float],
+                       placements: dict, offset: float) -> int:
+    """Aligns each line that starts more than FIRST_WORD_EARLY_S before its
+    LRC time (plus the offset) again, from there to its own end, and keeps it
+    there when the mean log-probability of its tokens falls by at most
+    FIRST_WORD_LOSS; returns how many lines it moved."""
+    if FIRST_WORD_EARLY_S is None:
+        return 0
+    moved = 0
+    for i in lines:
+        placed = placements[i]
+        bound = line_times[i] + offset - FIRST_WORD_EARLY_S
+        if placed.start >= bound:
+            continue
+        k0, k1 = ranges[i]
+        f0 = max(0, int(np.ceil(bound / em.frame_s)))
+        f1 = min(em.n_frames, int(round(placed.end / em.frame_s)) + 1)
+        if f1 - f0 <= k1 - k0:
+            continue
+        path = em.path(np.arange(k0, k1), f0, f1)
+        if path is None:
+            continue
+        again = em.placement(path, 0, k1 - k0)
+        if again.score >= placed.score - FIRST_WORD_LOSS:
+            placements[i] = again
+            moved += 1
+    return moved
+
+
+def _line_frames(placement: _Placement, k0: int, k1: int) -> np.ndarray:
+    """Frame of each token k0 .. k1 - 1 on the path of the placement."""
+    path = placement.path
+    p0 = int(np.searchsorted(path.tokens, k0))
+    return path.frames[p0:p0 + k1 - k0]
+
+
+def _consistent_repeats(em: _Emission, tokens: LyricsTokens, ranges: dict, lines: list[int],
+                        placements: dict) -> int:
+    """Places repeated lines alike (see REPEAT_TOL_S); returns how many lines it moved."""
+    if REPEAT_TOL_S is None:
+        return 0
+    tol = max(1, int(round(REPEAT_TOL_S / em.frame_s)))
+    starts: dict[int, list[int]] = {}  # line -> token (relative to the line) of each word's first letter
+    groups: dict[tuple, list[int]] = {}
+    for i in lines:
+        k0, k1 = ranges[i]
+        first: dict[int, int] = {}
+        for k in range(k0, k1):
+            if tokens.letter[k]:
+                first.setdefault(int(tokens.word[k]), k - k0)
+        if len(first) < REPEAT_MIN_WORDS:
+            continue
+        starts[i] = [first[w] for w in sorted(first)]
+        key = tuple(_word_key(tokens.words[w]) for w in sorted(first))
+        groups.setdefault(key, []).append(i)
+    order = {i: n for n, i in enumerate(lines)}
+
+    def pattern(i: int) -> np.ndarray:
+        frames = _line_frames(placements[i], *ranges[i])
+        word_frames = frames[starts[i]]
+        return word_frames - word_frames[0]
+
+    def laid_on(i: int, template: np.ndarray) -> Optional[tuple[float, _Placement]]:
+        """(loss of log-probability, placement) of line i with its word starts at the template."""
+        k0, k1 = ranges[i]
+        own = placements[i]
+        frames = _line_frames(own, k0, k1)
+        own_starts = frames[starts[i]]
+        own_line = _Path(np.arange(k0, k1), frames)
+        n = order[i]
+        prev_end = placements[lines[n - 1]].end if n > 0 else 0.0
+        next_start = placements[lines[n + 1]].start if n + 1 < len(lines) else em.n_frames * em.frame_s
+        lo_frame = max(0, int((prev_end - OVERLAP_S) / em.frame_s))
+        hi_frame = min(em.n_frames, int((next_start + OVERLAP_S) / em.frame_s))
+        best = None
+        for shift in {int(s - t) for s, t in zip(own_starts, template)}:
+            f0 = max(lo_frame, shift - tol)
+            f1 = min(hi_frame, int(shift + template[-1] + tol + (frames[-1] - own_starts[-1]) + tol + 1))
+            if f1 - f0 <= k1 - k0:
+                continue
+            lo = np.zeros(k1 - k0, int)
+            hi = np.full(k1 - k0, f1 - f0 - 1, int)
+            for u, s in enumerate(starts[i]):
+                lo[s:] = shift + template[u] - tol - f0
+                hi[s] = shift + template[u] + tol - f0
+                if u + 1 < len(starts[i]):
+                    hi[s + 1:starts[i][u + 1]] = shift + template[u + 1] + tol - f0
+            hi[:starts[i][0]] = hi[starts[i][0]]
+            path = em.path(np.arange(k0, k1), f0, f1, bounds=(lo, hi))
+            if path is None:
+                continue
+            placed = em.placement(path, 0, k1 - k0)
+            g0 = int(min(placed.start, own.start) / em.frame_s)
+            g1 = int(max(placed.end, own.end) / em.frame_s) + 1
+            loss = em.log_prob(own_line, g0, g1) - em.log_prob(path, g0, g1)
+            if best is None or loss < best[0]:
+                best = (loss, placed)
+        return best
+
+    moved = 0
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        patterns = {i: pattern(i) for i in group}
+        trials: dict[tuple[int, int], Optional[tuple[float, _Placement]]] = {}
+        totals = {}
+        for o in group:
+            total = 0.0
+            for q in group:
+                if q == o or np.max(np.abs(patterns[q] - patterns[o])) <= tol:
+                    continue
+                trials[o, q] = laid_on(q, patterns[o])
+                total += trials[o, q][0] if trials[o, q] is not None else np.inf
+            totals[o] = total
+        o = min(totals, key=totals.get)
+        if not np.isfinite(totals[o]):
+            continue
+        for q in group:
+            trial = trials.get((o, q))
+            if trial is not None and trial[0] <= REPEAT_LOSS:
+                placements[q] = trial[1]
+                moved += 1
+    return moved
 
 
 def _word_times(tokens: LyricsTokens, ranges: dict, placements: dict,
@@ -675,6 +823,7 @@ def align_lyrics(
         return None
     fit, label, em, end_cost, placed = best
     placements, dropped, moved = _check_lines(em, ranges, lines, line_times, placed, end_cost)
+    moved += _consistent_repeats(em, tokens, ranges, sorted(placements), placements)
     return LyricsAlignment(_word_times(tokens, ranges, placements, frame_s), label, end_cost is not None,
                            len(lines), fit, moved, dropped)
 
@@ -886,9 +1035,11 @@ def checked_line_times(
              if (a + 1, b + 1) in pairs and lyric[keyed[a + 1]][0] == lyric[keyed[a]][0]]
     word_s = float(np.clip(statistics.median(steps), *WORD_S_RANGE)) if len(steps) >= WORD_STEPS else WORD_S
     confirmed = {}
+    own_words: dict[int, int] = {}  # line -> its words in a sure pair
     for a, b in sure:
         i, p, _ = lyric[keyed[a]]
         _, start, end = heard[b]
+        own_words[i] = own_words.get(i, 0) + 1
         if i not in confirmed and end - start <= LONG_WORD_S:
             confirmed[i] = max(0.0, start - p * word_s)
     order = sorted(confirmed)
@@ -896,6 +1047,10 @@ def checked_line_times(
     if len(confirmed) < MIN_OFFSET_LINES:
         return None
     offset = statistics.median(confirmed[i] - line_times[i] for i in confirmed)
+    # Only lines with enough words of their own in sure pairs move; the others
+    # count for the offset and are checked like lines without such words
+    n_confirmed = len(confirmed)
+    confirmed = {i: t for i, t in confirmed.items() if own_words.get(i, 0) >= MOVE_OWN_WORDS}
     times = list(line_times)
     for i, t in confirmed.items():
         if abs(t - offset - line_times[i]) > CHECKED_MOVE_S:
@@ -933,7 +1088,7 @@ def checked_line_times(
             # after the last confirmed line: counted on from it
             times[i] = times[prev] + (first_word[i] - first_word[prev]) * word_s
         respread += 1
-    return CheckedLineTimes([float(t) for t in times], float(offset), len(confirmed), moved, respread)
+    return CheckedLineTimes([float(t) for t in times], float(offset), n_confirmed, moved, respread)
 
 
 def passages_without_lyrics(

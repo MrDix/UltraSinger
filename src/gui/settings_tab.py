@@ -690,6 +690,33 @@ class ConversionSettingsForm(QWidget):
                            reset_callback=lambda: self._heard_word_starts.setChecked(
                                not _DEFAULTS["disable_heard_word_starts"]))
 
+        # Notes without lyrics
+        self._notes_without_lyrics = ToggleSwitch(
+            checked=not self._config.get("disable_notes_without_lyrics", False)
+        )
+        card.add_toggle_row("Notes Without Lyrics", self._notes_without_lyrics,
+                           "The segmentation model also finds notes that the lyrics have no "
+                           "words for: an intro vocalise, an ad-lib, a hook of the backing "
+                           "vocals. Without this, the next word is pulled onto them, seconds "
+                           "early, and held on as \"~\". With it, such notes in a gap of the "
+                           "lyrics stay without lyrics, as freestyle \"~\" notes in lines of "
+                           "their own, which the game does not score. Works with a "
+                           "segmentation model.",
+                           reset_callback=lambda: self._notes_without_lyrics.setChecked(
+                               not _DEFAULTS["disable_notes_without_lyrics"]))
+
+        # Joining same-pitch holds
+        self._held_note_joining = ToggleSwitch(
+            checked=not self._config.get("disable_held_note_joining", False)
+        )
+        card.add_toggle_row("Join Same-Pitch Holds", self._held_note_joining,
+                           "A \"~\" note that repeats the pitch of the note before it without "
+                           "a rest only cuts one sung tone in two. Such notes are joined to "
+                           "the note before. Hand-made charts almost never have them. Turn "
+                           "off to keep every note as it was found.",
+                           reset_callback=lambda: self._held_note_joining.setChecked(
+                               not _DEFAULTS["disable_held_note_joining"]))
+
         # Lyrics lookup
         self._lyrics_lookup = ToggleSwitch(
             checked=not self._config.get("disable_lyrics_lookup", False)
@@ -2210,6 +2237,8 @@ class ConversionSettingsForm(QWidget):
             "disable_onset_correction": not self._onset_correction.isChecked(),
             "disable_phoneme_word_starts": not self._phoneme_word_starts.isChecked(),
             "disable_heard_word_starts": not self._heard_word_starts.isChecked(),
+            "disable_notes_without_lyrics": not self._notes_without_lyrics.isChecked(),
+            "disable_held_note_joining": not self._held_note_joining.isChecked(),
             "disable_denoise_track_noise": not self._denoise.isChecked(),
             "denoise_nr": self._denoise_nr.value(),
             "denoise_nf": self._denoise_nf.value(),

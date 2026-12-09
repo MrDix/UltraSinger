@@ -379,6 +379,12 @@ def print_help() -> None:
     --disable_line_splitting  Keep the lines as the lyrics (or the pauses found) give them. Enabled by
                             default: lines are split at pauses of the singing (0.25 s or more) and lines
                             longer than 3 s at their best pause, and repeated lines are split alike
+    --disable_notes_without_lyrics  With a segmentation model: give every note lyrics, as before. Enabled by
+                            default: notes in a gap of the lyrics (an intro vocalise, an ad-lib, a backing
+                            hook) stay without lyrics, as freestyle "~" notes in lines of their own,
+                            instead of pulling the next word onto them seconds early
+    --disable_held_note_joining  Keep a "~" note that repeats the pitch of the note before it without a rest.
+                            Enabled by default: such a note is joined to the note before
     --create_audio_chunks   Enable creation of audio chunks. Audio chunks are disabled by default.
     --disable_midi          Disable MIDI file creation. MIDI is created by default.
     --no_metadata_tags      Skip writing ID3/Vorbis tags (title/artist/year/genre/cover) to output

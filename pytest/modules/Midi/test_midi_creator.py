@@ -14,6 +14,7 @@ from src.modules.Midi.midi_creator import (
     confidence_weighted_median_note,
     create_midi_segments_from_transcribed_data,
     find_nearest_index,
+    join_held_repeats,
 )
 from src.modules.Pitcher.pitched_data import PitchedData
 
@@ -899,3 +900,33 @@ class TestCreateMidiSegmentsFromTranscribedData(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestJoinHeldRepeats(unittest.TestCase):
+    """A "~" on the pitch of the note before it, without a rest, joins that note."""
+
+    def test_same_pitch_without_rest_joins(self):
+        segs = [MidiSegment("C4", 0.0, 0.5, "mind"), MidiSegment("C4", 0.5, 0.9, "~ "),
+                MidiSegment("D4", 1.0, 1.4, "now ")]
+        out, joined = join_held_repeats(segs)
+        self.assertEqual(joined, 1)
+        self.assertEqual([(s.word, s.start, s.end) for s in out], [("mind ", 0.0, 0.9), ("now ", 1.0, 1.4)])
+
+    def test_other_pitch_rest_or_type_stays(self):
+        segs = [MidiSegment("C4", 0.0, 0.5, "a"), MidiSegment("D4", 0.5, 0.9, "~"),  # other pitch
+                MidiSegment("D4", 1.2, 1.4, "~"),  # after a rest
+                MidiSegment("D4", 1.4, 1.6, "~ ", "F"),  # freestyle
+                MidiSegment("D4", 1.6, 1.8, "b ")]  # a syllable of its own
+        out, joined = join_held_repeats(segs)
+        self.assertEqual(joined, 0)
+        self.assertEqual(len(out), 5)
+
+    def test_a_chain_joins_into_one_note_with_its_line_break(self):
+        segs = [MidiSegment("E4", 0.0, 0.3, "oh"), MidiSegment("E4", 0.32, 0.6, "~"),
+                MidiSegment("E4", 0.62, 0.9, "~ ", line_break_after=True), MidiSegment("E4", 1.5, 1.8, "yes ")]
+        out, joined = join_held_repeats(segs)
+        self.assertEqual(joined, 2)
+        self.assertEqual(out[0].word, "oh ")
+        self.assertAlmostEqual(out[0].end, 0.9)
+        self.assertTrue(out[0].line_break_after)
+        self.assertEqual(out[1].word, "yes ")

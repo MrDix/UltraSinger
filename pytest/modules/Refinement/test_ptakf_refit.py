@@ -411,3 +411,46 @@ class TestRefitNotesPtakfPitchFrames:
         refit_notes_ptakf(
             segments, "does_not_exist.wav", 120.0, pitch_frames=frames,
         )
+
+
+# ---------------------------------------------------------------------------
+# refit_notes_ptakf — octave of the note a piece was cut from, fill notes
+# ---------------------------------------------------------------------------
+
+class TestRefitOctaveAndFill:
+    """The refit keeps the pitch class the game hears, in the octave of the note
+    it was cut from; fill notes become freestyle lines of their own."""
+
+    def test_piece_keeps_the_octave_of_its_note(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="test ")]
+        frames = [{"tone": 12} for _ in range(200)]  # the detector hears C3: an octave low
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, pitch_frames=frames)
+        assert [s.note for s in result] == ["C4"]
+
+    def test_pitch_class_comes_from_the_detector(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="test ")]
+        frames = [{"tone": 2} for _ in range(200)]  # D2: the class D, nearest C4 is D4
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, pitch_frames=frames)
+        assert [s.note for s in result] == ["D4"]
+
+    def test_fill_notes_are_freestyle_lines_of_their_own(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="one "),
+                    MidiSegment(note="C4", start=3.0, end=3.5, word="two ")]
+        frames = [{"tone": 24} for _ in range(int(3.6 / ptakf_refit._HOP_SEC))]
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, fill=True, pitch_frames=frames)
+        texted = [s for s in result if s.word.strip() != "~"]
+        assert [s.word for s in texted] == ["one ", "two "]
+        fills = [s for s in result if s.word.strip() == "~"]
+        assert fills and all(s.note_type == "F" and s.word == "~ " for s in fills)
+        one = result.index(texted[0])
+        assert result[one].line_break_after  # the fill after "one" starts a line
+        last_fill = max(k for k, s in enumerate(result) if s.word.strip() == "~" and k < result.index(texted[1]))
+        assert result[last_fill].line_break_after
+
+    def test_no_fill_inside_a_word(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="hel"),
+                    MidiSegment(note="C4", start=3.0, end=3.5, word="lo ")]
+        frames = [{"tone": 24} for _ in range(int(3.6 / ptakf_refit._HOP_SEC))]
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, fill=True, pitch_frames=frames)
+        between = [s for s in result if 1.5 < s.start < 3.0]
+        assert between == []

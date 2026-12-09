@@ -1016,6 +1016,20 @@ class TestCheckedLineTimes:
         assert checked.confirmed == 7
         assert checked.times[6] == pytest.approx(50.0 - checked.offset)
 
+    def test_a_line_moves_only_with_two_of_its_own_words(self, monkeypatch):
+        lines, words, times = self.song(6)
+        # a lone word heard right after the last line pairs with the first word of
+        # the next line (sure, as the pair before it is), whose other words are not heard
+        lines.append(["ii", "see", "you"])
+        words.append(("ii", words[-1][2] + 0.3, words[-1][2] + 0.5))
+        checked = checked_line_times(lines, times + [30.0], words)
+        assert checked.confirmed == 7  # it still counts for the offset
+        assert checked.times[6] == pytest.approx(30.0)
+        assert checked.moved == 0
+        monkeypatch.setattr(lyrics_alignment, "MOVE_OWN_WORDS", 1)
+        checked = checked_line_times(lines, times + [30.0], words)
+        assert checked.times[6] == pytest.approx(words[-1][1] - checked.offset)
+
     def test_unconfirmed_lines_before_and_after_the_confirmed_ones(self):
         lines, words, times = self.song()
         # an intro and an outro that are not sung, written long after / before the lines next to them

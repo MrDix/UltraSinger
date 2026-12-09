@@ -73,6 +73,7 @@ from modules.Midi.midi_creator import (
     enforce_octave_consistency,
     snap_isolated_octave_spikes,
     correct_vocal_center,
+    join_held_repeats,
     create_midi_file,
 )
 from modules.Confidence import pipeline_numbers
@@ -242,6 +243,12 @@ def run() -> tuple[str, Score, Score]:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Line break timing: {settings.linebreak_timing}')}")
     if not settings.split_lines:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Line splitting disabled')}")
+    if not settings.notes_without_lyrics:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} "
+              f"{cyan_highlighted('Every model note gets lyrics (no notes without lyrics)')}")
+    if not settings.join_held_repeats:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} "
+              f"{cyan_highlighted('Hold notes on the pitch of the note before are not joined')}")
     if settings.disable_reference_lyrics:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Reference-lyrics-first pipeline disabled')}")
     if settings.pitch_notes:
@@ -901,6 +908,7 @@ def run() -> tuple[str, Score, Score]:
             force_cpu=settings.force_cpu,
             split_words=settings.hyphenation,
             heard_words=heard_words,
+            without_lyrics=settings.notes_without_lyrics,
         ) if model_path else None
         if model_result:
             process_data.midi_segments = model_result.segments
@@ -1169,6 +1177,11 @@ def run() -> tuple[str, Score, Score]:
     if settings.pitch_context != PITCH_CONTEXT_OFF:
         pitch_context_result = _note_pitches_from_context(
             process_data, note_pitch_audio, model_segmentation_used, notes_refit)
+
+    # A "~" that repeats the pitch of the note before it without a rest only
+    # cuts one sung tone in two: joined to that note, on the final pitches
+    if settings.join_held_repeats:
+        process_data.midi_segments, _ = join_held_repeats(process_data.midi_segments)
 
     # Golden notes — mark long held notes the singing stays on, spread over
     # the song, as golden ("*") bonus notes. Runs last, on the final note
@@ -1868,6 +1881,7 @@ def _write_settings_info_file(
             f.write(f"  Syllable split:           {settings.syllable_split}\n")
             f.write(f"  Vocal gap fill:           {settings.vocal_gap_fill}\n")
             f.write(f"  Pitch-change split:       {settings.pitch_change_split}\n")
+            f.write(f"  Join same-pitch holds:    {settings.join_held_repeats}\n")
             f.write(f"  Reference lyrics:         {not settings.disable_reference_lyrics}\n")
             f.write(f"  Pitcher backend:          {settings.pitcher}\n")
             f.write(f"  Pitch-based notes:        {settings.pitch_notes}\n")
@@ -1882,6 +1896,7 @@ def _write_settings_info_file(
                           else f"repository {settings.segmentation_model_repo}")
                 f.write(f"  Segmentation model:       {source} ({status})\n")
                 f.write(f"  Lead-vocal pitch:         {settings.lead_vocal_pitch}\n")
+                f.write(f"  Notes without lyrics:     {settings.notes_without_lyrics}\n")
             else:
                 f.write(f"  Segmentation model:       (none, word-based notes)\n")
             if settings.pitch_context == PITCH_CONTEXT_OFF:
@@ -3636,6 +3651,10 @@ def init_settings(argv: list[str]) -> Settings:
             settings.linebreak_timing = arg
         elif opt == "--disable_line_splitting":
             settings.split_lines = False
+        elif opt == "--disable_notes_without_lyrics":
+            settings.notes_without_lyrics = False
+        elif opt == "--disable_held_note_joining":
+            settings.join_held_repeats = False
         elif opt in ("--format_version"):
             if arg == FormatVersion.V0_3_0.value:
                 settings.format_version = FormatVersion.V0_3_0
@@ -3990,6 +4009,8 @@ def arg_options():
         "format_version=",
         "linebreak_timing=",
         "disable_line_splitting",
+        "disable_notes_without_lyrics",
+        "disable_held_note_joining",
         "keep_cache",
         "cache_folder=",
         "musescore_path=",

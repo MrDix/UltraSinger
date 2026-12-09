@@ -567,12 +567,20 @@ def _merge_short_lines(
     a neighbour across such a break, and a line that was not split does not
     join such a piece: the first words of a line of the lyrics never join
     the line before it, nor its last words the line after it. A break of
-    ``kept_breaks`` (a pause the line was split at) is never taken out.
+    ``kept_breaks`` (a pause the line was split at) is never taken out. A
+    line of freestyle "~" notes only (notes without lyrics) neither joins a
+    neighbour nor takes one in.
     """
     n = len(midi_segments)
 
     def text(a: int, b: int) -> str:
         return "".join(midi_segments[k].word for k in range(a, b + 1)).strip()
+
+    def without_lyrics(a: int, b: int) -> bool:
+        # a line of freestyle "~" notes only (notes without lyrics): it stays a
+        # line of its own, so it never holds a word of a line next to it on
+        return all(midi_segments[k].note_type == "F" and midi_segments[k].word.strip() == "~"
+                   for k in range(a, b + 1))
 
     changed = True
     while changed:
@@ -580,15 +588,15 @@ def _merge_short_lines(
         bounds = sorted(breaks)
         lines = list(zip([0] + [i + 1 for i in bounds], bounds + [n - 1]))
         for k, (a, b) in enumerate(lines):
-            if len(text(a, b).replace("~", " ").split()) > max_words:
+            if len(text(a, b).replace("~", " ").split()) > max_words or without_lyrics(a, b):
                 continue
             if a == 0 or b == n - 1 or break_time(b) - break_time(a - 1) >= min_shown_s:
                 continue
             options = []
-            if k > 0:
+            if k > 0 and not without_lyrics(*lines[k - 1]):
                 pa, _ = lines[k - 1]
                 options.append((midi_segments[a].start - midi_segments[a - 1].end, a - 1, pa, b))
-            if k + 1 < len(lines):
+            if k + 1 < len(lines) and not without_lyrics(*lines[k + 1]):
                 _, nb = lines[k + 1]
                 options.append((midi_segments[b + 1].start - midi_segments[b].end, b, a, nb))
             if split_breaks and (a - 1 in split_breaks or b in split_breaks):

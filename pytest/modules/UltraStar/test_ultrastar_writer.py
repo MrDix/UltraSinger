@@ -947,6 +947,18 @@ class TestSplitLinesAtPauses(unittest.TestCase):
         _merge_short_lines(segments, breaks, lambda i: segments[i].end, split_breaks=split_breaks)
         self.assertIn(0, breaks)
 
+    def test_a_line_without_lyrics_stays_on_its_own(self):
+        # "aa bb cc" | one freestyle "~" note (a note without lyrics) | "dd" flashing by
+        segments = _make_line(["aa", "bb", "cc"], note_s=0.3, gap_s=0.02)
+        free = MidiSegment("A4", segments[-1].end + 0.05, segments[-1].end + 0.25, "~ ", "F")
+        segments += [free] + _make_line(["dd"], start=free.end + 0.05, note_s=0.2) + _make_line(
+            ["ee", "ff", "gg", "hh"], start=free.end + 0.5, note_s=0.3, gap_s=0.02)
+        breaks = {2, 3, 4}
+        _merge_short_lines(segments, breaks, lambda i: segments[i].end)
+        self.assertIn(2, breaks)  # the freestyle line joins no neighbour
+        self.assertIn(3, breaks)  # and "dd" does not join it
+        self.assertNotIn(4, breaks)  # "dd" joins the line after it instead
+
     def test_a_pause_split_is_never_joined_again(self):
         segments = _make_line(["aa", "bb", "cc", "dd"], note_s=0.3, gap_s=0.02)
         breaks = {1, 2}

@@ -36,6 +36,21 @@ MAX_START_COST_MS = 2500.0
 MAX_SKIP = 3              # syllables that may be merged in one step
 BAND_MS = 8000.0          # only syllables this close to a note are candidates
 MIN_FREESTYLE_WORD_S = 0.1  # shortest part of a freestyle note that is cut at its words
+# Notes without lyrics (see align_syllables): a run of them costs NO_LYRICS_RUN_MS once and
+# NO_LYRICS_NOTE_MS per note, and a note may be one only in a gap of the lyrics, at least
+# NO_LYRICS_AFTER_MS after the aligned end of the word before it and NO_LYRICS_BEFORE_MS before the
+# aligned start of the next syllable
+NO_LYRICS_RUN_MS = 1200.0
+NO_LYRICS_NOTE_MS = 50.0
+NO_LYRICS_AFTER_MS = 300.0
+NO_LYRICS_BEFORE_MS = 500.0
+# The first syllable of a line on a note that starts more than LINE_FIRST_EARLY_MS
+# before the syllable's aligned start (mostly the note that holds the last word
+# of the line before) costs LINE_FIRST_EARLY_COST_MS more (None: no extra cost)
+LINE_FIRST_EARLY_MS: float | None = None
+LINE_FIRST_EARLY_COST_MS = 1000.0
+# Kinds of notes in the path of align_syllables
+HOLDS, STARTS, NO_LYRICS = 0, 1, 2
 # Languages in which a vowel group is cut where the word is spoken with more vowel sounds than it
 # has vowel groups ("ra-di-o"). Not where eSpeak NG counts the vowels of a group one by one that
 # are sung as one syllable (Italian "mio", "cuore"); measured for these languages only.
@@ -398,8 +413,20 @@ def split_freestyle_at_words(notes: list[PredictedNote], syllables: list[Syllabl
     return result
 
 
-def align_syllables(note_starts_ms: np.ndarray, syllables: list[Syllable]) -> list[tuple[int, bool]]:
-    """Monotonic DP: for each note (syllable index, starts_new_syllable).
+def align_syllables(note_starts_ms: np.ndarray, syllables: list[Syllable],
+                    without_lyrics: bool = False) -> list[tuple[int, int]]:
+    """Monotonic DP: for each note (syllable index, kind).
+
+    The kind is ``STARTS`` (the note starts the syllable), ``HOLDS`` (a "~"
+    that holds it on) or, only with ``without_lyrics``, ``NO_LYRICS``: the
+    note carries no lyrics at all, and the index is that of the syllable
+    before it (-1 before the first one). Such a note may only lie in a gap
+    of the lyrics (see ``NO_LYRICS_AFTER_MS``) after the end of a word; a run
+    of them costs ``NO_LYRICS_RUN_MS`` once and ``NO_LYRICS_NOTE_MS`` per
+    note, and the note after a run starts a syllable. Without the choice, a
+    run of notes that the lyrics have nothing for (an intro vocalise, a hook
+    of the backing vocals left in the vocal stem) pulls the next word seconds
+    early onto its first note, held on as "~" over the rest.
 
     Each row of the DP (a note) only holds the band of syllables it is filled
     for; the syllables outside it are unreachable for that note. So the memory
@@ -412,69 +439,100 @@ def align_syllables(note_starts_ms: np.ndarray, syllables: list[Syllable]) -> li
     inf = np.inf  # must be non-finite: reachability is checked with np.isfinite
     sa = np.array([s.start_ms for s in syllables])
     sb = np.array([s.end_ms for s in syllables])
-    # Row i: costs of the syllables offsets[i] .. offsets[i] + len(costs[i]) - 1
-    # and per syllable (previous syllable, starts_new_syllable)
+    # A note without lyrics may follow syllable j (-1: none yet) only after the end of a word
+    word_end = np.array([s.text.endswith(" ") or k + 1 == m or syllables[k + 1].line_start
+                         for k, s in enumerate(syllables)])
+    # Row i: per state (0: the note carries syllable j, 1: no lyrics after syllable j) the costs of
+    # the syllables offsets[i] .. offsets[i] + len - 1 (from -1 on) and the step there:
+    # (state before, syllable before, kind)
     offsets: list[int] = []
-    costs: list[np.ndarray] = []
-    backs: list[np.ndarray] = []
+    costs: list[list[np.ndarray]] = []
+    backs: list[list[np.ndarray]] = []
+
+    line_start = np.array([s.line_start for s in syllables])
 
     def start_cost(i: int, j: int) -> float:
-        return min(abs(note_starts_ms[i] - sa[j]), MAX_START_COST_MS)
+        cost = min(abs(note_starts_ms[i] - sa[j]), MAX_START_COST_MS)
+        if LINE_FIRST_EARLY_MS is not None and line_start[j] and note_starts_ms[i] < sa[j] - LINE_FIRST_EARLY_MS:
+            cost += LINE_FIRST_EARLY_COST_MS
+        return cost
 
-    def prev_cost(j: int):
+    def prev_cost(state: int, j: int) -> float:
         k = j - offsets[-1]
-        return costs[-1][k] if 0 <= k < len(costs[-1]) else inf
+        return costs[-1][state][k] if 0 <= k < len(costs[-1][state]) else inf
 
-    def fill_row(i: int, j_from: int, j_to: int) -> tuple[int, np.ndarray, np.ndarray]:
-        j_from = max(j_from, 0)
+    def lyrics_gap(i: int, j: int) -> bool:
+        t = note_starts_ms[i]
+        return ((j < 0 or (word_end[j] and t >= sb[j] + NO_LYRICS_AFTER_MS))
+                and (j + 1 >= m or t <= sa[j + 1] - NO_LYRICS_BEFORE_MS))
+
+    def fill_row(i: int, j_from: int, j_to: int) -> tuple[int, list[np.ndarray], list[np.ndarray]]:
+        j_from = max(j_from, -1 if without_lyrics else 0)
         j_to = max(min(j_to, m), j_from)
-        row = np.full(j_to - j_from, inf)
-        row_back = np.full((j_to - j_from, 2), -1, dtype=np.int64)
+        row = [np.full(j_to - j_from, inf), np.full(j_to - j_from, inf)]
+        row_back = [np.full((j_to - j_from, 3), -1, dtype=np.int64), np.full((j_to - j_from, 3), -1, dtype=np.int64)]
         for j in range(j_from, j_to):
-            best = prev_cost(j) + CONTINUE_COST_MS + max(0.0, note_starts_ms[i] - sb[j])
-            arg = (j, 0)
-            for skip in range(MAX_SKIP + 1):
-                pj = j - 1 - skip
-                if pj < 0:
-                    break
-                c = prev_cost(pj) + start_cost(i, j) + skip * DROP_COST_MS
-                if c < best:
-                    best, arg = c, (pj, 1)
-            row[j - j_from] = best
-            row_back[j - j_from] = arg
+            k = j - j_from
+            if j >= 0:
+                best = prev_cost(0, j) + CONTINUE_COST_MS + max(0.0, note_starts_ms[i] - sb[j])
+                arg = (0, j, HOLDS)
+                for skip in range(MAX_SKIP + 1):
+                    pj = j - 1 - skip
+                    if pj < (-1 if without_lyrics else 0):
+                        break
+                    for state in (0, 1) if without_lyrics else (0,):
+                        c = prev_cost(state, pj) + start_cost(i, j) + skip * DROP_COST_MS
+                        if c < best:
+                            best, arg = c, (state, pj, STARTS)
+                row[0][k] = best
+                row_back[0][k] = arg
+            if without_lyrics and lyrics_gap(i, j):
+                enter, stay = prev_cost(0, j) + NO_LYRICS_RUN_MS, prev_cost(1, j)
+                c = min(enter, stay) + NO_LYRICS_NOTE_MS
+                if np.isfinite(c):
+                    row[1][k] = c
+                    row_back[1][k] = (0 if enter <= stay else 1, j, NO_LYRICS)
         return j_from, row, row_back
 
-    first = np.full(min(m, MAX_SKIP + 1), inf)
-    for j in range(len(first)):
-        first[j] = start_cost(0, j) + j * DROP_COST_MS
-    offsets.append(0)
-    costs.append(first)
-    backs.append(np.tile(np.array([-1, 1], dtype=np.int64), (len(first), 1)))
+    # Before the first note: no syllable yet (syllable -1, cost 0); the first
+    # note starts one of the first syllables (or, with without_lyrics, has none)
+    offsets.append(-1)
+    costs.append([np.array([0.0]), np.array([inf])])
+    first = fill_row(0, -1, min(m, MAX_SKIP + 1))
+    offsets[0], costs[0], backs_first = first
+    backs.append(backs_first)
+    if not without_lyrics:
+        # (the first note has no syllable before it to hold on)
+        for k in range(len(costs[0][0])):
+            costs[0][0][k] = start_cost(0, k) + k * DROP_COST_MS
+            backs[0][0][k] = (0, -1, STARTS)
 
     for i in range(1, k_notes):
         lo = int(np.searchsorted(sa, note_starts_ms[i] - BAND_MS))
         hi = int(np.searchsorted(sa, note_starts_ms[i] + BAND_MS))
         offset, row, row_back = fill_row(i, lo - MAX_SKIP, hi + 1)
-        if not np.isfinite(row).any():
+        if not (np.isfinite(row[0]).any() or np.isfinite(row[1]).any()):
             # Note far from every syllable (e.g. a long untexted ad-lib): widen
             # to all syllables reachable from the previous note so the path
             # continues instead of becoming impossible.
-            reach = np.flatnonzero(np.isfinite(costs[-1])) + offsets[-1]
+            reach = np.flatnonzero(np.isfinite(costs[-1][0]) | np.isfinite(costs[-1][1])) + offsets[-1]
             if len(reach):
                 offset, row, row_back = fill_row(i, int(reach[0]), int(reach[-1]) + MAX_SKIP + 2)
         offsets.append(offset)
         costs.append(row)
         backs.append(row_back)
-    final = costs[-1] + (m - 1 - (offsets[-1] + np.arange(len(costs[-1])))) * DROP_COST_MS
-    if not np.isfinite(final).any():
+    js = offsets[-1] + np.arange(len(costs[-1][0]))
+    final = [costs[-1][state] + (m - 1 - js) * DROP_COST_MS for state in (0, 1)]
+    best_state = [float(np.min(f)) if len(f) else inf for f in final]
+    state = 0 if best_state[0] <= best_state[1] else 1
+    if not np.isfinite(best_state[state]):
         return []  # no valid alignment; caller keeps the word-based notes
-    j = offsets[-1] + int(np.argmin(final))
-    path: list[tuple[int, bool]] = [(0, True)] * k_notes
+    j = int(js[int(np.argmin(final[state]))])
+    path: list[tuple[int, int]] = [(0, STARTS)] * k_notes
     for i in range(k_notes - 1, -1, -1):
-        pj, is_start = backs[i][j - offsets[i]]
-        path[i] = (j, bool(is_start))
-        if pj >= 0:
-            j = int(pj)
+        ps, pj, kind = backs[i][state][j - offsets[i]]
+        path[i] = (j, int(kind))
+        state, j = int(ps), int(pj)
     return path
 
 
@@ -506,21 +564,30 @@ def _gap_split(gap: list[Syllable], prev_end_ms: float | None, next_start_ms: fl
     return best, best
 
 
-def place_lyrics(notes: list[PredictedNote], syllables: list[Syllable]) -> list[MidiSegment]:
-    """MidiSegments with syllable text, "~" continuations and line breaks."""
+def place_lyrics(notes: list[PredictedNote], syllables: list[Syllable],
+                 without_lyrics: bool = False) -> list[MidiSegment]:
+    """MidiSegments with syllable text, "~" continuations and line breaks.
+
+    With ``without_lyrics``, notes may carry no lyrics (see ``align_syllables``):
+    they become freestyle "~" notes in lines of their own, so no word is pulled
+    onto them and the game does not score them.
+    """
     if not notes:
         return []
-    path = align_syllables(np.array([n.start * 1000 for n in notes]), syllables)
+    path = align_syllables(np.array([n.start * 1000 for n in notes]), syllables, without_lyrics)
     if not path:
         return []
-    texts: list[str] = []
+    texts: list[str | None] = []  # None: a note without lyrics
     line_starts: set[int] = set()
     whole: dict[int, int] = {}  # note that carries a syllable alone -> that syllable
     prev_j = -1
     prev_head = -1        # index of the note that carries syllable prev_j
     prev_end_ms = 0.0     # end of the last note carrying prev_j (incl. continuations)
-    for i, (j, is_start) in enumerate(path):
-        if is_start and j != prev_j:
+    for i, (j, kind) in enumerate(path):
+        if kind == NO_LYRICS:
+            texts.append(None)
+            continue
+        if kind == STARTS and j != prev_j:
             # Syllables without a note of their own join the note before or after
             # them, keeping their order and their line; a line in between without
             # a note is left out.
@@ -541,6 +608,17 @@ def place_lyrics(notes: list[PredictedNote], syllables: list[Syllable]) -> list[
         else:
             texts.append("~")
         prev_end_ms = notes[i].end * 1000
+    texted = [i for i, t in enumerate(texts) if t is not None]
+    if not texted:
+        return []
+
+    def held_until(i: int) -> int:
+        """The last of the "~" notes right after note i (a note without lyrics ends them)."""
+        last = i
+        while last + 1 < len(texts) and texts[last + 1] == "~":
+            last += 1
+        return last
+
     # The rest of the last line joins its last note. The lines after it have no
     # note of the model and are left out instead of being appended to the line
     # before (mostly lyrics that the recording does not sing at all).
@@ -548,31 +626,41 @@ def place_lyrics(notes: list[PredictedNote], syllables: list[Syllable]) -> list[
     rest = rest[:next((k for k, s in enumerate(rest) if s.line_start), len(rest))]
     if rest:
         tail = "".join(s.text for s in rest)
-        last = max((i for i, t in enumerate(texts) if t != "~"), default=len(texts) - 1)
+        last = max((i for i in texted if texts[i] != "~"), default=texted[-1])
         texts[last] = (texts[last].rstrip() + " " + tail.lstrip()) if texts[last] != "~" else tail
         whole.pop(last, None)
     # A syllable on several notes that is spoken with several syllables: these on its notes
     for i, j in whole.items():
-        last = i
-        while last + 1 < len(texts) and texts[last + 1] == "~":
-            last += 1
+        last = held_until(i)
         if last > i and len(syllables[j].parts) > 1 and "".join(syllables[j].parts) == texts[i]:
             texts[i:last + 1] = spread_parts(syllables[j].parts, [n.start * 1000 for n in notes[i:last + 1]],
                                              notes[last].end * 1000)
     # The trailing space marks a word boundary and belongs to the LAST note of
     # the syllable group: "mind" "~" "~ " rather than "mind " "~" "~".
     for i, text in enumerate(texts):
-        if text == "~" or not text.endswith(" "):
+        if text is None or text == "~" or not text.endswith(" "):
             continue
-        last = i
-        while last + 1 < len(texts) and texts[last + 1] == "~":
-            last += 1
+        last = held_until(i)
         if last != i:
             texts[i] = text.rstrip(" ")
             texts[last] = "~ "
-    segments = [MidiSegment(librosa.midi_to_note(n.midi), n.start, n.end, text, "F" if n.freestyle else ":")
-                for n, text in zip(notes, texts)]
+    segments = []
+    for n, text in zip(notes, texts):
+        if text is None:
+            # a line of its own: a line break before and after each run of them
+            if segments and texts[len(segments) - 1] is not None:
+                segments[-1].line_break_after = True
+            segments.append(MidiSegment(librosa.midi_to_note(n.midi), n.start, n.end, "~ ", "F"))
+            continue
+        if segments and texts[len(segments) - 1] is None:
+            segments[-1].line_break_after = True
+        segments.append(MidiSegment(librosa.midi_to_note(n.midi), n.start, n.end, text, "F" if n.freestyle else ":"))
     for i in line_starts:
         if i > 0:
             segments[i - 1].line_break_after = True
     return segments
+
+
+def without_lyrics_count(segments: list[MidiSegment], notes: list[PredictedNote]) -> int:
+    """Notes that ``place_lyrics`` left without lyrics: the freestyle "~ " notes of pitched model notes."""
+    return sum(1 for s, n in zip(segments, notes) if s.note_type == "F" and not n.freestyle and s.word == "~ ")
