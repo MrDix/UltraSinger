@@ -237,13 +237,13 @@ def find_unpitched_notes(midi_segments: list[MidiSegment], times: np.ndarray,
     # a scream. Freestyle notes that are there already belong to the passage.
     first = 0
     while first < len(midi_segments):
-        if not (unpitched[first] or midi_segments[first].note_type == "F"):
+        if not (unpitched[first] or freestyle_of_passage(midi_segments[first])):
             first += 1
             continue
         last = first
         # (a long pause ends a passage, as it does where the notes are judged)
         while (last + 1 < len(midi_segments)
-               and (unpitched[last + 1] or midi_segments[last + 1].note_type == "F")
+               and (unpitched[last + 1] or freestyle_of_passage(midi_segments[last + 1]))
                and midi_segments[last + 1].start - midi_segments[last].end < NEW_PASSAGE_S):
             last += 1
         # (a hair under the length is the length: the times are sums of beats)
@@ -251,6 +251,14 @@ def find_unpitched_notes(midi_segments: list[MidiSegment], times: np.ndarray,
             unpitched[first:last + 1] = [False] * (last - first + 1)
         first = last + 1
     return unpitched
+
+
+def freestyle_of_passage(segment: MidiSegment) -> bool:
+    """Whether a note is a freestyle note that belongs to a passage without a
+    pitch around it: not one without lyrics (``MidiSegment.no_lyrics``), which
+    is sung with a pitch that is only not scored, so it neither lengthens such
+    a passage nor is moved to its pitch."""
+    return segment.note_type == "F" and not segment.no_lyrics
 
 
 def holds_on(segment: MidiSegment, after: MidiSegment) -> bool:
@@ -296,13 +304,13 @@ def as_freestyle(midi_segments: list[MidiSegment], unpitched: list[bool],
             first = last + 1
     index = 0
     while index < len(result):
-        if not unpitched[index] and result[index].note_type != "F":
+        if not unpitched[index] and not freestyle_of_passage(result[index]):
             if result[index].note_type in JUDGED_TYPES:
                 pitch = result[index].note
             index += 1
             continue
         end = index
-        while end < len(result) and (unpitched[end] or result[end].note_type == "F"):
+        while end < len(result) and (unpitched[end] or freestyle_of_passage(result[end])):
             end += 1
         if any(unpitched[index:end]):
             result[index:end] = [
