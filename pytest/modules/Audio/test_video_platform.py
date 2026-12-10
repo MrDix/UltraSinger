@@ -1615,6 +1615,22 @@ class TestArtistOfTheChannel(unittest.TestCase):
     def test_a_channel_named_after_both(self):
         self.assertEqual(self._names("Echo - Echo Live", "Echo"), ("Echo", "Echo Live"))
 
+    def test_a_channel_with_more_words_is_no_match(self):
+        for channel in ("Blue Sky Music", "Blue Sky Live", "Blue Sky Records"):
+            with self.subTest(channel=channel):
+                self.assertEqual(self._names("Main Singer - Blue Sky", channel), ("Main Singer", "Blue Sky"))
+
+    def test_a_curator_channel_in_capitals(self):
+        self.assertEqual(self._names("Main Singer - Home", "HOME"), ("Main Singer", "Home"))
+        # An artist whose name is written in capitals in the title as well
+        self.assertEqual(self._names("Home - BAND", "BAND"), ("BAND", "Home"))
+
+    def test_one_of_several_artists_is_the_channel(self):
+        for artist in ("Main Singer feat. Blue Sky", "Main Singer & Blue Sky", "Main Singer, Blue Sky",
+                       "Main Singer x Blue Sky", "Main Singer and Blue Sky"):
+            with self.subTest(artist=artist):
+                self.assertEqual(self._names(f"{artist} - Blue Sky", "Blue Sky"), (artist, "Blue Sky"))
+
     def test_metadata_wins(self):
         artist, track, _, _ = video_platform.video_title_from_info(
             {"title": "Song Title - Some Artist", "channel": "Song Title",
@@ -1649,6 +1665,20 @@ class TestRememberedSongName(unittest.TestCase):
             other = video_platform.find_song("Other Artist", "Other Title", "Other Artist - Other Title",
                                              video_id="vid2")
         self.assertEqual((other.artist, other.title), ("Other Artist", "Other Title"))
+
+    def test_the_key_names_the_site(self):
+        from src.modules.song_name_memory import video_key
+        self.assertEqual(video_key({"id": "abc", "extractor_key": "SiteA"}), "SiteA:abc")
+        self.assertEqual(video_key({"id": "abc"}), "abc")
+        self.assertEqual(video_key({"extractor_key": "SiteA"}), "")
+
+    def test_the_download_passes_the_video_key(self):
+        with patch.object(video_platform, "find_song", side_effect=RuntimeError("stop")) as find, \
+                patch.object(video_platform, "get_video_info",
+                             return_value={"title": "A - B", "id": "vid9", "extractor_key": "SiteA"}), \
+                self.assertRaises(RuntimeError):
+            video_platform.download_from_video_platform("https://fakeUrl", "out")
+        self.assertEqual(find.call_args.kwargs["video_id"], "SiteA:vid9")
 
     def test_the_download_passes_the_video_id(self):
         with patch.object(video_platform, "find_song", side_effect=RuntimeError("stop")) as find, \

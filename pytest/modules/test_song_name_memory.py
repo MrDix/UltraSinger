@@ -65,6 +65,25 @@ class TestSongNameMemory(unittest.TestCase):
         data = json.loads(self.file.read_text(encoding="utf-8"))
         self.assertEqual(sorted(data["videos"]), ["vid2", "vid3", "vid4"])
 
+    def test_a_name_found_again_counts_as_found_last(self):
+        """The videos looked up last are kept, not those found first: a name found again
+        renews its time (at most once a day)."""
+        def remember_at(seconds, video):
+            with patch.object(song_name_memory.time, "time", return_value=seconds):
+                song_name_memory.remember(video, SongInfo(title="Song Title", artist="Artist"))
+
+        def saved(video):
+            return json.loads(self.file.read_text(encoding="utf-8"))["videos"][video]["saved"]
+        remember_at(1000.0, "vid1")
+        remember_at(1000.0 + 3600, "vid1")
+        self.assertEqual(saved("vid1"), 1000.0)  # (not written again within a day)
+        remember_at(1000.0 + song_name_memory.REFRESH_SECONDS, "vid1")
+        self.assertEqual(saved("vid1"), 1000.0 + song_name_memory.REFRESH_SECONDS)
+        with patch.object(song_name_memory, "MAX_VIDEOS", 2):
+            remember_at(2000.0, "vid2")
+            remember_at(1000.0 + song_name_memory.REFRESH_SECONDS + 1, "vid3")
+        self.assertEqual(sorted(json.loads(self.file.read_text(encoding="utf-8"))["videos"]), ["vid1", "vid3"])
+
     def test_writers_at_the_same_time_lose_nothing(self):
         def write(number):
             song_name_memory.remember(f"vid{number}", SongInfo(title=f"Song Title {number}", artist="Artist"))

@@ -98,7 +98,8 @@ def locked_file(path: Path, timeout: float):
     if not thread_lock.acquire(timeout=max(0.0, timeout)):
         raise LockTimeout(f"{path} is locked by another thread")
     try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        # (binary: no newline translation of the small state on Windows)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
         try:
             while not try_lock(fd):
                 if time.monotonic() >= deadline:

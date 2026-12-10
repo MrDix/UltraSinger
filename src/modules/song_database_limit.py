@@ -10,8 +10,9 @@ turn here.
 
 The turn is kept in a small file in the settings folder (~/.ultrasinger):
 under the lock of that file (see ``file_lock``), a process reads when the last
-request of any process was made (its own last one counts as well), waits until ``MIN_INTERVAL_SECONDS`` have
-passed since, writes the time of its own request and gives the lock back.
+request of any process was made (its own last one counts as well), waits
+until ``MIN_INTERVAL_SECONDS`` have passed since, writes the time of its own
+request and gives the lock back.
 
 What can go wrong:
 
@@ -21,9 +22,14 @@ What can go wrong:
 - A clock set back: the last request seems to lie in the future. No process
   waits more than ``MIN_INTERVAL_SECONDS`` for its turn (the one before wrote
   its time just before its request), whatever the file says.
-- A lock that is not free within ``LOCK_WAIT_SECONDS``, or a settings folder
-  or file that cannot be used: the turn is kept within this process only (as
-  musicbrainzngs does in any case), and that is reported once.
+- A lock that is not free within ``LOCK_WAIT_SECONDS`` (or the shorter wait
+  that a request asks for), or a settings folder or file that cannot be used:
+  the turn is kept within this process only, and that is reported once. The
+  file is not tried again for ``FILE_PAUSE_SECONDS``: a lock that stays
+  taken (a frozen holder) does not hold up every request for the whole wait.
+- Requests of this process that wait for each other longer than that wait: the
+  request does not get its turn and is not made (``NoTurn``, a failed request
+  for the caller).
 """
 
 import os
@@ -42,6 +48,8 @@ MIN_INTERVAL_SECONDS = 1.1
 # Seconds a process waits for the lock of the turn file. A holder keeps it for
 # at most MIN_INTERVAL_SECONDS, so this is a queue of many requests at once.
 LOCK_WAIT_SECONDS = 30.0
+# Seconds the turn file is not tried again after it could not be used
+FILE_PAUSE_SECONDS = 60.0
 # The turn file in the settings folder
 TURN_FILE_NAME = "song_database_turn.lock"
 
@@ -61,45 +69,72 @@ def settings_dir() -> Path:
     return folder
 
 
+class NoTurn(OSError):
+    """A request did not get its turn in time (other requests of this process
+    waited before it): it is not to be made."""
+
+
 class SharedRateLimit:
     """Turns for requests, at least ``interval`` seconds apart, for all
     processes that use the turn file at ``path()`` (a function: the
     settings folder can change, e.g. in tests). ``clock`` and ``sleep`` are
     the wall clock (shared by all processes, unlike ``time.monotonic``) and
-    the wait."""
+    the wait; ``monotonic`` times the pause of an unusable turn file."""
 
     def __init__(self, path: Callable[[], Path], interval: float = MIN_INTERVAL_SECONDS,
                  lock_wait: float = LOCK_WAIT_SECONDS,
-                 clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep):
+                 clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
+                 monotonic: Callable[[], float] = time.monotonic):
         self._path = path
         self.interval = interval
         self.lock_wait = lock_wait
         self._clock = clock
         self._sleep = sleep
+        self._monotonic = monotonic
+        # Until when (by ``monotonic``) the turn file is not tried, after it could not be used
+        self._file_unusable_until = None
         # The requests of this process wait their turns one after the other;
         # the time of its last one is its turn when the turn file cannot be used
         self._local_lock = threading.Lock()
         self._local_last = None
         self._reported = False
 
-    def wait(self) -> float:
-        """Wait for the turn of a request; the seconds waited."""
-        if not self._local_lock.acquire(timeout=max(0.0, self.lock_wait)):
-            # (other requests of this process have waited for that long: musicbrainzngs
-            # still keeps its own pace)
-            self._report(LockTimeout("other requests of this process wait for it"))
-            return 0.0
+    def wait(self, lock_wait: float | None = None) -> float:
+        """Wait for the turn of a request; the seconds waited. The locks are
+        waited for up to ``lock_wait`` seconds (at most ``self.lock_wait``):
+        the turn file's, after which the turn is kept within this process,
+        and that of the other requests of this process.
+
+        Raises:
+            NoTurn: The other requests of this process kept their lock for
+                ``lock_wait`` seconds: this one is not to be made.
+        """
+        lock_wait = self.lock_wait if lock_wait is None else max(0.0, min(lock_wait, self.lock_wait))
+        started = self._monotonic()
+        if not self._local_lock.acquire(timeout=lock_wait):
+            raise NoTurn(f"no turn for the request within {lock_wait:.0f} s")
         try:
-            try:
-                with locked_file(self._path(), self.lock_wait) as fd:
-                    # (a time that cannot be written is reported, see _take_turn: the turn was had)
-                    return self._take_turn(_later(_read_time(fd), self._local_last),
-                                           lambda now: _write_time(fd, now))
-            except OSError as e:  # the turn file cannot be used (LockTimeout included)
-                self._report(e)
+            if self._file_usable():
+                remaining = max(0.0, lock_wait - (self._monotonic() - started))
+                try:
+                    with locked_file(self._path(), remaining) as fd:
+                        # (a time that cannot be written is reported, see _take_turn: the turn was had)
+                        return self._take_turn(_later(_read_time(fd), self._local_last),
+                                               lambda now: _write_time(fd, now))
+                except OSError as e:  # the turn file cannot be used (LockTimeout included)
+                    self._file_unusable_until = self._monotonic() + FILE_PAUSE_SECONDS
+                    self._report(e)
             return self._take_turn(self._local_last, lambda now: None)
         finally:
             self._local_lock.release()
+
+    def _file_usable(self) -> bool:
+        if self._file_unusable_until is None:
+            return True
+        if self._monotonic() >= self._file_unusable_until:
+            self._file_unusable_until = None
+            return True
+        return False
 
     def _take_turn(self, last: float | None, write: Callable[[float], None]) -> float:
         """Wait until ``interval`` seconds after the request at ``last`` (at
@@ -156,7 +191,8 @@ def _turn_file() -> Path:
 song_database = SharedRateLimit(_turn_file)
 
 
-def wait_for_turn() -> float:
+def wait_for_turn(lock_wait: float | None = None) -> float:
     """Wait for the turn of the next request to the song database or its
-    cover archive (see ``SharedRateLimit``); the seconds waited."""
-    return song_database.wait()
+    cover archive (see ``SharedRateLimit``, also for ``lock_wait``); the
+    seconds waited."""
+    return song_database.wait(lock_wait)

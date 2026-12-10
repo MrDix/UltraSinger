@@ -13,7 +13,7 @@ from typing import Optional
 from Settings import Settings
 
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted, red_highlighted
-from modules.song_database_limit import wait_for_turn
+from modules.song_database_limit import NoTurn, wait_for_turn
 from modules.name_matching import (
     MIN_MATCH_SIMILARITY,
     SAME_RECORDING_S,
@@ -77,6 +77,18 @@ SERVER_ERROR_SECONDS = 600
 # The same for the quick lookup, whose badge must not wait for long
 QUICK_SERVER_ERROR_PAUSES_SECONDS = (2, 4)
 QUICK_SERVER_ERROR_SECONDS = 15
+# The same for the requests of the cover search: the cover is not worth
+# minutes (a video gets its thumbnail instead), and the seconds count for the
+# whole cover search, not for each release
+COVER_SERVER_ERROR_PAUSES_SECONDS = (2, 4)
+COVER_SERVER_ERROR_SECONDS = 15
+# The quick lookup makes no request, and tries none again, once this many
+# seconds have passed since it began: its failed requests, server errors,
+# pauses and waits for turns together
+QUICK_LOOKUP_SECONDS = 15
+# Seconds a request of the quick lookup waits for the locks of its turn (see
+# song_database_limit; at most what is left of QUICK_LOOKUP_SECONDS)
+QUICK_TURN_WAIT_SECONDS = 3
 # The longest pause that a "Retry-After" of the server asks for
 RETRY_AFTER_MAX_SECONDS = 300
 # What an HTTP status of a server error means
@@ -127,7 +139,11 @@ def __clean_string(s: str) -> str:
 # server_error_pauses, the same for server errors (see
 # SERVER_ERROR_SECONDS); unanswered, whether a request got no answer at all
 # (then "nothing found" is not known); waited, the seconds that the current
-# request waited for its turns (see song_database_limit).
+# request waited for its turns (see song_database_limit); deadline, the
+# time.monotonic() after which a quick lookup asks nothing more (see
+# QUICK_LOOKUP_SECONDS), None for a full one; cover_server_error_seconds,
+# the seconds that server errors of the cover search took (see
+# COVER_SERVER_ERROR_SECONDS).
 _lookup = threading.local()
 # The requests running with the socket timeout, and the default timeout
 # before the first of them
@@ -214,6 +230,8 @@ def _failure(error) -> str:
         cause = cause.reason
     if isinstance(cause, (socket.timeout, TimeoutError)):
         return f"no answer within {REQUEST_TIMEOUT_SECONDS} s"
+    if isinstance(cause, NoTurn):
+        return f"{cause}"
     if isinstance(cause, URLError):
         return f"no connection: {cause.reason}"
     return f"{error}"
@@ -236,7 +254,15 @@ class _TurnTakingOpener:
         self._opener = opener
 
     def open(self, *args, **kwargs):
-        _lookup.waited = getattr(_lookup, "waited", 0.0) + wait_for_turn()
+        deadline = getattr(_lookup, "deadline", None)
+        lock_wait = None if deadline is None else min(QUICK_TURN_WAIT_SECONDS,
+                                                      max(0.0, deadline - time.monotonic()))
+        started = time.monotonic()
+        try:
+            # (no turn in time: NoTurn, an OSError that musicbrainzngs raises as a NetworkError at once)
+            wait_for_turn(lock_wait)
+        finally:
+            _lookup.waited = getattr(_lookup, "waited", 0.0) + time.monotonic() - started
         try:
             return self._opener.open(*args, **kwargs)
         except HTTPError as e:
@@ -269,7 +295,7 @@ if _library_safe_read is not None:
     musicbrainzngs.musicbrainz._safe_read = _safe_read
 
 
-def __musicbrainz_request(func, verbose: bool = True):
+def __musicbrainz_request(func, verbose: bool = True, cover: bool = False):
     """The answer of a request to the song database, or None when there is
     none: nothing found, or the database does not answer.
 
@@ -282,30 +308,44 @@ def __musicbrainz_request(func, verbose: bool = True):
     of the lookup took less than SERVER_ERROR_SECONDS. A request that is
     given up marks the lookup as unanswered, and its later requests are tried
     once only (none after a slow failure, or once the server errors used up
-    their time). ``verbose`` reports a failed request, and the tries again
-    after a server error."""
+    their time). A request of the cover search (``cover``) has the shorter
+    COVER_SERVER_ERROR_SECONDS for server errors. A quick lookup asks nothing
+    after its deadline (see QUICK_LOOKUP_SECONDS). ``verbose`` reports a
+    failed request, and the tries again after a server error."""
     unanswered = getattr(_lookup, "unanswered", False)
     budget = getattr(_lookup, "budget", FAILED_REQUESTS_SECONDS)
     pauses = () if unanswered else getattr(_lookup, "pauses", RETRY_PAUSES_SECONDS)
-    server_budget = getattr(_lookup, "server_error_budget", SERVER_ERROR_SECONDS)
-    server_pauses = () if unanswered else getattr(_lookup, "server_error_pauses", SERVER_ERROR_PAUSES_SECONDS)
+    deadline = getattr(_lookup, "deadline", None)
+    if cover:
+        server_key, server_budget, server_pauses = ("cover_server_error_seconds", COVER_SERVER_ERROR_SECONDS,
+                                                    COVER_SERVER_ERROR_PAUSES_SECONDS)
+        server = "the cover archive"
+    else:
+        server_key = "server_error_seconds"
+        server_budget = getattr(_lookup, "server_error_budget", SERVER_ERROR_SECONDS)
+        server_pauses = getattr(_lookup, "server_error_pauses", SERVER_ERROR_PAUSES_SECONDS)
+        server = "the song database"
+    if unanswered:
+        server_pauses = ()
     retries = server_retries = 0
     error = None
     server_error = False
     pause = 0.0
     while True:
         failed_seconds = getattr(_lookup, "failed_seconds", 0.0)
-        server_seconds = getattr(_lookup, "server_error_seconds", 0.0)
+        server_seconds = getattr(_lookup, server_key, 0.0)
         if failed_seconds + (0 if server_error else pause) >= budget:
             break
         if server_seconds + (pause if server_error else 0) >= server_budget:
             if server_error:
-                # The server errors used up their time: the lookup asks nothing more
-                _lookup.server_error_seconds = max(server_seconds, server_budget)
+                # The server errors used up their time: nothing more is asked
+                setattr(_lookup, server_key, max(server_seconds, server_budget))
+            break
+        if deadline is not None and time.monotonic() + pause >= deadline:
             break
         if server_error and verbose:
-            print(f"{ULTRASINGER_HEAD} The song database is busy ({_failure(error)}) - trying again in "
-                  f"{pause:.0f} s (for up to {_minutes(server_budget)} in all)")
+            print(f"{ULTRASINGER_HEAD} {server[0].upper()}{server[1:]} is busy ({_failure(error)}) - trying again "
+                  f"in {pause:.0f} s (for up to {_minutes(server_budget)} in all)")
         started = time.monotonic()
         time.sleep(pause)
         _lookup.waited = 0.0
@@ -318,7 +358,7 @@ def __musicbrainz_request(func, verbose: bool = True):
             error = e
             server_error = _is_server_error(_http_status(e))
             if server_error:
-                _lookup.server_error_seconds = server_seconds + asked - started
+                setattr(_lookup, server_key, server_seconds + asked - started)
                 if not server_pauses:  # (the lookup has given up a request before)
                     break
                 pause = server_pauses[min(server_retries, len(server_pauses) - 1)]
@@ -349,7 +389,8 @@ def __musicbrainz_request(func, verbose: bool = True):
             return None
     # Given up, or not asked at all: the failed requests of the lookup used up its budget
     if verbose and not unanswered:
-        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} MusicBrainz does not answer"
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} "
+              f"{'the cover archive' if cover else 'MusicBrainz'} does not answer"
               f"{f' ({_failure(error)})' if error is not None else ''} - going on without it")
     _lookup.unanswered = True
     return None
@@ -360,6 +401,16 @@ def _minutes(seconds: float) -> str:
 
 
 def search_musicbrainz(title: str, artist, quick: bool = False, duration: float | None = None) -> SongInfo:
+    """The song in the song database (see ``_search_musicbrainz``). The
+    deadline of a quick lookup ends with it: later requests of the thread
+    (a full lookup, the cover of a chart) have none."""
+    try:
+        return _search_musicbrainz(title, artist, quick, duration)
+    finally:
+        _lookup.deadline = None
+
+
+def _search_musicbrainz(title: str, artist, quick: bool = False, duration: float | None = None) -> SongInfo:
     """The song in the song database: its artist, title, year, genres and cover.
 
     When nothing matches a title with a description after a dash ("Title -
@@ -381,6 +432,8 @@ def search_musicbrainz(title: str, artist, quick: bool = False, duration: float 
     _lookup.server_error_seconds = 0.0
     _lookup.server_error_budget = QUICK_SERVER_ERROR_SECONDS if quick else SERVER_ERROR_SECONDS
     _lookup.server_error_pauses = QUICK_SERVER_ERROR_PAUSES_SECONDS if quick else SERVER_ERROR_PAUSES_SECONDS
+    _lookup.cover_server_error_seconds = 0.0
+    _lookup.deadline = time.monotonic() + QUICK_LOOKUP_SECONDS if quick else None
     _lookup.unanswered = False
     musicbrainzngs.set_useragent("UltraSinger", Settings.APP_VERSION, "https://github.com/rakuri255/UltraSinger")
 
@@ -632,11 +685,11 @@ def __get_image(releases) -> (bytes, str):
         # a bootleg
         for release in _preferred_releases(releases)[:MAX_COVER_RELEASES]:
             try:
-                image_data = __musicbrainz_request(lambda: musicbrainzngs.get_image_front(release['id']))
+                image_data = __musicbrainz_request(lambda: musicbrainzngs.get_image_front(release['id']), cover=True)
                 if image_data is None:
                     continue
 
-                image_list = __musicbrainz_request(lambda: musicbrainzngs.get_image_list(release['id']))
+                image_list = __musicbrainz_request(lambda: musicbrainzngs.get_image_list(release['id']), cover=True)
                 if image_list is None:
                     continue
 

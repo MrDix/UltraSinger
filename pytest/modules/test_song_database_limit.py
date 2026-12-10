@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from src.modules import file_lock
-from src.modules.song_database_limit import SharedRateLimit
+from src.modules.song_database_limit import FILE_PAUSE_SECONDS, NoTurn, SharedRateLimit
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
 
@@ -113,6 +113,53 @@ class TestSharedRateLimit(unittest.TestCase):
         paths[0] = self.path
         # The request within the process before still counts
         self.assertAlmostEqual(limit.wait(), 1.1)
+
+
+class TestALockThatStaysTaken(unittest.TestCase):
+    """A turn file whose lock stays taken (a frozen holder) does not cost the whole lock wait
+    on every request, and the requests still keep their pace within the process."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "turn.lock"
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT)
+        self.addCleanup(os.close, fd)
+        self.assertTrue(file_lock.try_lock(fd))
+        self.addCleanup(file_lock.unlock, fd)
+        self.clock = _Clock()
+        self.monotonic = 0.0
+        self.limit = SharedRateLimit(lambda: self.path, interval=1.1, lock_wait=0.2, clock=self.clock.time,
+                                     sleep=self.clock.sleep, monotonic=lambda: self.monotonic)
+
+    def _timed_wait(self, **kwargs):
+        started = time.monotonic()
+        with redirect_stdout(io.StringIO()):
+            waited = self.limit.wait(**kwargs)
+        return waited, time.monotonic() - started
+
+    def test_the_file_is_left_alone_for_a_while(self):
+        waited, took = self._timed_wait()
+        self.assertEqual(waited, 0.0)
+        self.assertGreaterEqual(took, 0.15)  # the lock wait
+        for _ in range(3):
+            waited, took = self._timed_wait()
+            self.assertAlmostEqual(waited, 1.1)  # paced within the process
+            self.assertLess(took, 0.1)  # without waiting for the lock again
+        self.monotonic += FILE_PAUSE_SECONDS
+        _, took = self._timed_wait()
+        self.assertGreaterEqual(took, 0.15)  # the file is tried again
+
+    def test_a_request_may_wait_less_for_the_lock(self):
+        self.limit.lock_wait = 30
+        _, took = self._timed_wait(lock_wait=0.05)
+        self.assertLess(took, 2)
+
+    def test_no_turn_when_the_other_requests_of_the_process_take_too_long(self):
+        self.assertTrue(self.limit._local_lock.acquire())
+        self.addCleanup(self.limit._local_lock.release)
+        with self.assertRaises(NoTurn):
+            self.limit.wait(lock_wait=0.05)
 
 
 class TestTestIsolation(unittest.TestCase):

@@ -5,7 +5,8 @@ The same video converted twice could get two names: once the song database
 named the song, the next time it did not answer, and the song was named after
 the video title ("Title - Artist" read as artist "Title"). A name found for a
 video is kept in a small file in the settings folder (~/.ultrasinger), by the
-video's id; a later lookup of the same video that gets no answer takes it.
+video's site and id (see ``video_key``); a later lookup of the same video
+that gets no answer takes it.
 
 The GUI and the conversions may write the file at the same time: it is read
 and written under a lock that all UltraSinger processes share (see
@@ -34,10 +35,24 @@ LOCK_FILE_NAME = "song_names.json.lock"
 LOCK_WAIT_SECONDS = 10.0
 # At most this many videos are remembered, those found last
 MAX_VIDEOS = 5000
+# A name found again counts as found anew (for MAX_VIDEOS) once its time is this old
+REFRESH_SECONDS = 24 * 3600
 # What is kept of a name (no cover: it is large, and the video's thumbnail stands in)
 _FIELDS = ("artist", "title", "year", "genres")
 
 _reported = False
+
+
+def video_key(info: dict) -> str:
+    """The key of a video in the memory, from its yt-dlp ``info``: its site
+    and its id ("Site:id"), so that the ids of two sites cannot meet; its id
+    alone when the site is not known; "" without an id. (Keys of an older
+    form are simply never asked for.)"""
+    video_id = str(info.get("id") or "").strip()
+    if not video_id:
+        return ""
+    site = str(info.get("extractor_key") or info.get("ie_key") or "").strip()
+    return f"{site}:{video_id}" if site else video_id
 
 
 def _paths() -> tuple[Path, Path]:
@@ -87,9 +102,12 @@ def _report(error: Exception) -> None:
 
 
 def remember(video_id: str, song: SongInfo) -> None:
-    """Remember the name of the song found for the video ``video_id``. A
-    year or genres that the earlier lookup of the same song found and this
-    one did not (the GUI's quick lookup asks for neither) are kept."""
+    """Remember the name of the song found for the video ``video_id`` (see
+    ``video_key``). A year or genres that the earlier lookup of the same
+    song found and this one did not (the GUI's quick lookup asks for
+    neither) are kept. The time it was found is renewed at most once in
+    REFRESH_SECONDS when nothing else changes (the file is not written for
+    every lookup)."""
     if not video_id or not song.artist or not song.title:
         return
     try:
@@ -101,9 +119,11 @@ def remember(video_id: str, song: SongInfo) -> None:
             if (before.get("artist"), before.get("title")) == (song.artist, song.title):
                 for field in ("year", "genres"):
                     entry[field] = entry[field] or before.get(field)
-            if all(entry.get(field) == before.get(field) for field in _FIELDS):
+            now = time.time()
+            if (all(entry.get(field) == before.get(field) for field in _FIELDS)
+                    and now - _saved(before) < REFRESH_SECONDS):
                 return  # (nothing new: not written)
-            entry["saved"] = time.time()
+            entry["saved"] = now
             videos[video_id] = entry
             if len(videos) > MAX_VIDEOS:
                 newest = sorted(videos, key=lambda key: _saved(videos[key]), reverse=True)[:MAX_VIDEOS]

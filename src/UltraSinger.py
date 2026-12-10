@@ -2560,7 +2560,8 @@ def InitProcessData():
                 yt_duration = info.get("duration") or None
                 video_description = info.get("description") or ""
                 video_thumbnail_url = info.get("thumbnail") or None
-                video_id = info.get("id") or ""
+                from modules.song_name_memory import video_key
+                video_id = video_key(info)
                 print(
                     f"{ULTRASINGER_HEAD} Video platform metadata: "
                     f"{yt_artist} - {yt_title}"
@@ -3288,9 +3289,9 @@ def infos_from_audio_video_input_file(
     the length of the --video_url video, or else the length of the file.
     The cover of a live recording is the video's thumbnail (at
     ``thumbnail_url``, from the video's info), as for a video URL input.
-    The name found is remembered for the --video_url video (its id
-    ``video_id``), and taken when the song database does not answer a later
-    lookup of it (see ``song_name_memory``).
+    The name found is remembered for the --video_url video (its key
+    ``video_id``, see ``song_name_memory.video_key``), and taken when the
+    song database does not answer a later lookup of it.
     """
     basename = os.path.basename(settings.input_file_path)
     basename_without_ext = os.path.splitext(basename)[0]
