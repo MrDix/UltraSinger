@@ -31,6 +31,8 @@ What can go wrong:
 - A request that asks for a shorter wait (the GUI's quick lookup) and does not
   get the lock within it: it does not get its turn (``NoTurn``); the file
   stays in use, since a holder that just waits its turn looks the same.
+  Only when every try has failed for ``STUCK_SECONDS`` is the holder taken
+  for stuck, as after one long wait.
 - Requests of this process that wait for each other longer than that wait: the
   request does not get its turn and is not made (``NoTurn``, a failed request
   for the caller).
@@ -57,6 +59,9 @@ FILE_PAUSE_SECONDS = 60.0
 # Seconds beyond two intervals that a wait for the turn file's lock must last
 # before its holder counts as stuck (see SharedRateLimit._stuck_after)
 STUCK_MARGIN_SECONDS = 1.0
+# Seconds for which all tries for the turn file's lock, however short, must
+# have failed before its holder counts as stuck
+STUCK_SECONDS = 10.0
 # The turn file in the settings folder
 TURN_FILE_NAME = "song_database_turn.lock"
 
@@ -100,6 +105,9 @@ class SharedRateLimit:
         self._monotonic = monotonic
         # Until when (by ``monotonic``) the turn file is not tried, after it could not be used
         self._file_unusable_until = None
+        # Since when (by ``monotonic``) every try for the turn file's lock has
+        # failed: None once one succeeds (see _missed_lock)
+        self._lock_missed_since = None
         # The requests of this process wait their turns one after the other;
         # the time of its last one is its turn when the turn file cannot be used
         self._local_lock = threading.Lock()
@@ -122,14 +130,16 @@ class SharedRateLimit:
             raise NoTurn(f"no turn for the request within {lock_wait:.0f} s")
         try:
             if self._file_usable():
-                remaining = max(0.0, lock_wait - (self._monotonic() - started))
+                file_wait_started = self._monotonic()
+                remaining = max(0.0, lock_wait - (file_wait_started - started))
                 try:
                     with locked_file(self._path(), remaining) as fd:
+                        self._lock_missed_since = None
                         # (a time that cannot be written is reported, see _take_turn: the turn was had)
                         return self._take_turn(_later(_read_time(fd), self._local_last),
                                                lambda now: _write_time(fd, now))
                 except LockTimeout as e:
-                    if remaining < self._stuck_after():
+                    if not self._missed_lock(file_wait_started, remaining):
                         # Too short a wait to tell a stuck holder from one that waits its
                         # turn: this request is not made, and the file stays in use
                         raise NoTurn(f"no turn for the request within {lock_wait:.1f} s") from e
@@ -146,8 +156,22 @@ class SharedRateLimit:
         before this one for two (but no more than the whole lock wait)."""
         return min(self.lock_wait, 2 * self.interval + STUCK_MARGIN_SECONDS)
 
+    def _missed_lock(self, wait_started: float, waited: float) -> bool:
+        """Note a try for the turn file's lock (begun at ``wait_started``,
+        ``waited`` seconds long) that failed; whether its holder is stuck:
+        this one wait was long enough to show it (see _stuck_after), or all
+        tries have failed for STUCK_SECONDS at least (and longer than that
+        wait), however short each was (the quick lookups of the GUI never
+        wait that long at once). (Called with the lock of this process held.)"""
+        if self._lock_missed_since is None:
+            self._lock_missed_since = wait_started
+        if waited >= self._stuck_after():
+            return True
+        return self._monotonic() - self._lock_missed_since >= max(self._stuck_after(), STUCK_SECONDS)
+
     def _file_unusable(self, error: OSError) -> None:
         self._file_unusable_until = self._monotonic() + FILE_PAUSE_SECONDS
+        self._lock_missed_since = None
         self._report(error)
 
     def _file_usable(self) -> bool:

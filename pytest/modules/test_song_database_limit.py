@@ -10,9 +10,10 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from src.modules import file_lock
-from src.modules.song_database_limit import FILE_PAUSE_SECONDS, NoTurn, SharedRateLimit
+from src.modules.song_database_limit import FILE_PAUSE_SECONDS, STUCK_SECONDS, NoTurn, SharedRateLimit
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
 
@@ -115,6 +116,12 @@ class TestSharedRateLimit(unittest.TestCase):
         self.assertAlmostEqual(limit.wait(), 1.1)
 
 
+def _file_lock_used():
+    """The file_lock module that song_database_limit uses (imported as modules.file_lock)."""
+    import importlib
+    return importlib.import_module("modules.file_lock")
+
+
 class TestALockThatStaysTaken(unittest.TestCase):
     """A turn file whose lock stays taken (a frozen holder) does not cost the whole lock wait
     on every request, and the requests still keep their pace within the process."""
@@ -178,6 +185,70 @@ class TestALockThatStaysTaken(unittest.TestCase):
         self.addCleanup(self.limit._local_lock.release)
         with self.assertRaises(NoTurn):
             self.limit.wait(lock_wait=0.05)
+
+
+class TestMissesAcrossRequests(unittest.TestCase):
+    """Short waits for the turn file's lock (the GUI's quick lookups) find a stuck holder by
+    their misses over time, not by one wait. The lock is free or taken as the test says."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "turn.lock"
+        self.clock = _Clock()
+        self.monotonic = 0.0
+        self.limit = SharedRateLimit(lambda: self.path, interval=1.1, lock_wait=30, clock=self.clock.time,
+                                     sleep=self.clock.sleep, monotonic=lambda: self.monotonic)
+        self.held = True
+        patcher = patch.object(_file_lock_used(), "try_lock", side_effect=lambda fd: not self.held)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _short_miss(self):
+        self.held = True
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(NoTurn):
+            self.limit.wait(lock_wait=0.0)
+        return out.getvalue()
+
+    def _turn(self):
+        self.held = False
+        with redirect_stdout(io.StringIO()) as out:
+            self.limit.wait(lock_wait=0.0)
+        return out.getvalue()
+
+    def test_short_waits_that_fail_for_long_take_the_holder_for_stuck(self):
+        """A process with quick lookups only (the GUI) still finds a frozen holder."""
+        for _ in range(4):
+            self.assertEqual(self._short_miss(), "")
+            self.monotonic += 3
+        self.assertIsNone(self.limit._file_unusable_until)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.limit.wait(lock_wait=0.0)  # 12 s after the first miss: the in-process turn
+        self.assertGreaterEqual(self.monotonic, STUCK_SECONDS)
+        self.assertIsNotNone(self.limit._file_unusable_until)
+        self.assertIn("in use for too long", out.getvalue())
+
+    def test_short_misses_between_turns_never_take_the_holder_for_stuck(self):
+        for _ in range(10):
+            self.assertEqual(self._short_miss(), "")
+            self.monotonic += 3
+            self.assertEqual(self._turn(), "")
+            self.assertIsNone(self.limit._lock_missed_since)  # cleared by the turn
+            self.monotonic += 3
+        self.assertIsNone(self.limit._file_unusable_until)
+
+    def test_a_turn_clears_the_misses(self):
+        self.assertEqual(self._short_miss(), "")
+        self.assertEqual(self.limit._lock_missed_since, 0.0)
+        self.monotonic += STUCK_SECONDS - 1
+        self._turn()
+        self.assertIsNone(self.limit._lock_missed_since)
+        self.monotonic += 2  # (STUCK_SECONDS after the first miss, but after a turn)
+        self.assertEqual(self._short_miss(), "")
+        self.assertEqual(self.limit._lock_missed_since, STUCK_SECONDS + 1)
+        self.assertIsNone(self.limit._file_unusable_until)
 
 
 class TestTestIsolation(unittest.TestCase):
