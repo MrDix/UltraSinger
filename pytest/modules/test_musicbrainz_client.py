@@ -6,7 +6,7 @@ import threading
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import musicbrainzngs
 
@@ -980,3 +980,290 @@ class TestQuickLookup(unittest.TestCase):
                 info, _, _, out = self._search(quick=True, failure=failure)
                 self.assertEqual((info.artist, info.title), ('WANTED ARTIST', 'Wanted Title (Official Video)'))
                 self.assertEqual(out, "")
+
+
+def _server_error(status=503, retry_after=None):
+    """What a request that the server answered with an error of its own raises (see
+    musicbrainz_client._safe_read): NetworkError(message, HTTPError)."""
+    headers = {"Retry-After": retry_after} if retry_after is not None else {}
+    return musicbrainzngs.NetworkError(f"HTTP {status}", HTTPError("u", status, "msg", headers, None))
+
+
+class TestServerErrors(unittest.TestCase):
+    """HTTP 503 (busy, or more than one request per second) and other server errors pass: a
+    lookup tries again for minutes, with long pauses, the quick lookup for seconds only."""
+
+    def setUp(self):
+        self.clock = _Clock()
+        self.pauses = []
+        sleep = self.clock.sleep
+        self.clock.sleep = lambda seconds: (self.pauses.append(seconds) if seconds else None, sleep(seconds))
+        patcher = patch.object(musicbrainz_client, "time", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self._start_lookup(quick=False)
+
+    def _start_lookup(self, quick):
+        values = (("failed_seconds", 0.0),
+                  ("budget", musicbrainz_client.QUICK_FAILED_REQUESTS_SECONDS if quick
+                   else musicbrainz_client.FAILED_REQUESTS_SECONDS),
+                  ("pauses", musicbrainz_client.QUICK_RETRY_PAUSES_SECONDS if quick
+                   else musicbrainz_client.RETRY_PAUSES_SECONDS),
+                  ("server_error_seconds", 0.0),
+                  ("server_error_budget", musicbrainz_client.QUICK_SERVER_ERROR_SECONDS if quick
+                   else musicbrainz_client.SERVER_ERROR_SECONDS),
+                  ("server_error_pauses", musicbrainz_client.QUICK_SERVER_ERROR_PAUSES_SECONDS if quick
+                   else musicbrainz_client.SERVER_ERROR_PAUSES_SECONDS),
+                  ("unanswered", False))
+        for name, value in values:
+            setattr(musicbrainz_client._lookup, name, value)
+            self.addCleanup(setattr, musicbrainz_client._lookup, name, value)
+
+    @staticmethod
+    def _request(func, verbose=True):
+        return musicbrainz_client.__dict__["__musicbrainz_request"](func, verbose)
+
+    def test_a_busy_server_is_asked_again_for_about_ten_minutes(self):
+        out = io.StringIO()
+        with patch('musicbrainzngs.get_release_group_by_id', side_effect=_server_error(503)) as group, \
+                redirect_stdout(out):
+            self.assertIsNone(self._request(lambda: musicbrainzngs.get_release_group_by_id('g')))
+        # Not given up after a minute: 30, 60 and then 120 s again and again, within 10 minutes
+        self.assertEqual(self.pauses, [30, 60, 120, 120, 120, 120])
+        self.assertEqual(group.call_count, 7)
+        self.assertLessEqual(self.clock.now, musicbrainz_client.SERVER_ERROR_SECONDS)
+        self.assertGreater(self.clock.now, 9 * 60)
+        self.assertTrue(musicbrainz_client._lookup.unanswered)
+        text = out.getvalue()
+        self.assertEqual(text.count("trying again in"), 6)
+        self.assertIn("trying again in 30 s (for up to 10 min in all)", text)
+        self.assertIn("MusicBrainz does not answer (HTTP 503 (busy / rate limited))", text)
+
+    def test_a_server_that_answers_again_is_no_failure(self):
+        answers = [_server_error(503), _server_error(502), {'release-group': {}}]
+        out = io.StringIO()
+        with patch('musicbrainzngs.get_release_group_by_id', side_effect=answers), redirect_stdout(out):
+            self.assertEqual(self._request(lambda: musicbrainzngs.get_release_group_by_id('g')),
+                             {'release-group': {}})
+        self.assertEqual(self.pauses, [30, 60])
+        self.assertFalse(musicbrainz_client._lookup.unanswered)
+        self.assertNotIn("does not answer", out.getvalue())
+        self.assertIn("HTTP 502 (bad gateway)", out.getvalue())
+
+    def test_retry_after_makes_the_pause_longer(self):
+        answers = [_server_error(503, "200"), _server_error(503, "5"), {'release-group': {}}]
+        with patch('musicbrainzngs.get_release_group_by_id', side_effect=answers), redirect_stdout(io.StringIO()):
+            self.assertEqual(self._request(lambda: musicbrainzngs.get_release_group_by_id('g')),
+                             {'release-group': {}})
+        # The server's 200 s, and the own 60 s rather than its 5 s
+        self.assertEqual(self.pauses, [200, 60])
+
+    def test_retry_after_has_a_limit(self):
+        answers = [_server_error(503, "86400"), {'release-group': {}}]
+        with patch('musicbrainzngs.get_release_group_by_id', side_effect=answers), redirect_stdout(io.StringIO()):
+            self._request(lambda: musicbrainzngs.get_release_group_by_id('g'))
+        self.assertEqual(self.pauses, [musicbrainz_client.RETRY_AFTER_MAX_SECONDS])
+
+    def test_retry_after_as_a_date(self):
+        from datetime import datetime, timedelta, timezone
+        from email.utils import format_datetime
+        when = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=100), usegmt=True)
+        error = _server_error(503, when)
+        self.assertAlmostEqual(musicbrainz_client._retry_after(error), 100, delta=5)
+        self.assertIsNone(musicbrainz_client._retry_after(_server_error(503, "soon")))
+        self.assertIsNone(musicbrainz_client._retry_after(_server_error(503)))
+
+    def test_the_quick_lookup_waits_seconds_only(self):
+        self._start_lookup(quick=True)
+        with patch('musicbrainzngs.get_release_group_by_id', side_effect=_server_error(503, "60")) as group, \
+                redirect_stdout(io.StringIO()):
+            self.assertIsNone(self._request(lambda: musicbrainzngs.get_release_group_by_id('g'), verbose=False))
+        # The server's 60 s do not fit in the quick lookup's 15 s: asked once
+        self.assertEqual(group.call_count, 1)
+        self.assertEqual(self.clock.now, 0)
+
+    def test_the_quick_lookup_tries_again_within_its_time(self):
+        self._start_lookup(quick=True)
+        out = io.StringIO()
+        with patch('musicbrainzngs.get_release_group_by_id', side_effect=_server_error(503)) as group, \
+                redirect_stdout(out):
+            self.assertIsNone(self._request(lambda: musicbrainzngs.get_release_group_by_id('g'), verbose=False))
+        self.assertEqual(self.pauses, [2, 4, 4, 4])
+        self.assertEqual(group.call_count, 5)
+        self.assertLess(self.clock.now, musicbrainz_client.QUICK_SERVER_ERROR_SECONDS)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_a_busy_lookup_asks_nothing_more_once_its_time_is_up(self):
+        with patch('musicbrainzngs.get_release_group_by_id', side_effect=_server_error(503)) as group, \
+                redirect_stdout(io.StringIO()):
+            self._request(lambda: musicbrainzngs.get_release_group_by_id('g'))
+            calls = group.call_count
+            self.assertIsNone(self._request(lambda: musicbrainzngs.get_release_group_by_id('g')))
+        self.assertEqual(group.call_count, calls)
+
+    def test_a_dropped_connection_keeps_its_short_pauses(self):
+        """Other failures than server errors are tried again as before."""
+        answers = [musicbrainzngs.NetworkError("connection reset")] * 2 + [{'release-group': {}}]
+        with patch('musicbrainzngs.get_release_group_by_id', side_effect=answers):
+            self._request(lambda: musicbrainzngs.get_release_group_by_id('g'))
+        self.assertEqual(self.pauses, [2, 4])
+
+    def test_the_warning_names_the_cause(self):
+        timeout = URLError(socket.timeout("timed out"))
+        cases = ((_server_error(503), "HTTP 503 (busy / rate limited)"),
+                 (_server_error(500), "HTTP 500 (server error)"),
+                 (musicbrainzngs.NetworkError(cause=timeout), "no answer within 10 s"),
+                 (musicbrainzngs.NetworkError(cause=URLError("getaddrinfo failed")), "no connection"))
+        for error, cause in cases:
+            with self.subTest(cause=cause):
+                self.assertIn(cause, musicbrainz_client._failure(error))
+
+    def test_a_lookup_of_a_busy_server_names_the_song_as_given(self):
+        out = io.StringIO()
+        with patch('musicbrainzngs.search_recordings', side_effect=_server_error(503)), redirect_stdout(out):
+            info = search_musicbrainz('Wanted Title', 'Wanted Artist')
+        self.assertEqual((info.artist, info.title, info.found, info.unanswered),
+                         ('Wanted Artist', 'Wanted Title', False, True))
+        self.assertIn("HTTP 503", out.getvalue())
+
+    def test_a_found_song_is_marked_found(self):
+        recording = TestYear._recording(('Album', '1989-03-21'))
+        with patch('musicbrainzngs.search_recordings',
+                   return_value={'recording-count': 1, 'recording-list': [recording]}), \
+                patch('musicbrainzngs.get_release_group_by_id', return_value=None), \
+                patch('musicbrainzngs.get_image_front', return_value=None), redirect_stdout(io.StringIO()):
+            info = search_musicbrainz('Wanted Title', 'Wanted Artist')
+            quick = search_musicbrainz('Wanted Title', 'Wanted Artist', quick=True)
+        self.assertEqual((info.found, info.unanswered, quick.found), (True, False, True))
+
+
+class _Response:
+    def __init__(self, body):
+        self._body = body
+
+    def read(self):
+        return self._body
+
+
+class _Opener:
+    """A URL opener whose answers the test gives (exceptions are raised)."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls = 0
+
+    def open(self, *args, **kwargs):
+        self.calls += 1
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return _Response(answer)
+
+
+class TestEveryRequestWaitsItsTurn(unittest.TestCase):
+    """All requests of musicbrainzngs, to the song database and to the cover archive, and each
+    of their tries, wait their turn among all UltraSinger processes (see song_database_limit)."""
+
+    def setUp(self):
+        import importlib
+        # The limit of the module that musicbrainz_client (under either name) imports
+        self.limit = importlib.import_module("modules.song_database_limit").song_database
+        self.turns = 0
+
+        def wait():
+            self.turns += 1
+            return 0.0
+        patcher = patch.object(self.limit, "wait", side_effect=wait)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for target, value in ((musicbrainzngs.musicbrainz, "do_rate_limit"), (musicbrainzngs.musicbrainz.time, "sleep")):
+            patcher = patch.object(target, value, False if value == "do_rate_limit" else (lambda s: None))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        musicbrainzngs.set_useragent("UltraSinger", "test", "https://example.invalid")
+
+    def _with_opener(self, opener):
+        return patch.object(musicbrainzngs.compat, "build_opener", return_value=opener)
+
+    def test_the_library_uses_the_turn_taking_read(self):
+        installed = musicbrainzngs.musicbrainz._safe_read
+        self.assertIs(installed.__wrapped__, musicbrainz_client._library_safe_read)
+        self.assertFalse(hasattr(musicbrainz_client._library_safe_read, "__wrapped__"))
+
+    def test_a_search_waits_its_turn(self):
+        opener = _Opener(b'<?xml version="1.0"?><metadata xmlns="http://musicbrainz.org/ns/mmd-2.0#">'
+                         b'<recording-list count="0" offset="0"/></metadata>')
+        with self._with_opener(opener):
+            result = musicbrainzngs.search_recordings(recording="Song Title", limit=1)
+        self.assertEqual(result['recording-list'], [])
+        self.assertEqual((opener.calls, self.turns), (1, 1))
+
+    def test_a_cover_request_waits_its_turn(self):
+        opener = _Opener(b"jpeg")
+        with self._with_opener(opener):
+            self.assertEqual(musicbrainzngs.get_image_front("release-id"), b"jpeg")
+        self.assertEqual((opener.calls, self.turns), (1, 1))
+
+    def test_each_try_of_the_library_waits_its_turn(self):
+        """A timeout is still tried again by musicbrainzngs: each try waits its turn."""
+        opener = _Opener(socket.timeout("timed out"), b"jpeg")
+        with self._with_opener(opener):
+            self.assertEqual(musicbrainzngs.get_image_front("release-id"), b"jpeg")
+        self.assertEqual((opener.calls, self.turns), (2, 2))
+
+    def test_a_server_error_is_not_tried_again_by_the_library(self):
+        opener = _Opener(*[HTTPError("u", 503, "busy", {"Retry-After": "7"}, None)] * 8)
+        with self._with_opener(opener), self.assertRaises(musicbrainzngs.NetworkError) as raised:
+            musicbrainzngs.get_image_front("release-id")
+        self.assertEqual(opener.calls, 1)
+        self.assertEqual(musicbrainz_client._http_status(raised.exception), 503)
+        self.assertEqual(musicbrainz_client._retry_after(raised.exception), 7)
+
+    def test_not_found_is_still_not_found(self):
+        opener = _Opener(HTTPError("u", 404, "not found", {}, None))
+        with self._with_opener(opener), self.assertRaises(musicbrainzngs.ResponseError):
+            musicbrainzngs.get_image_front("release-id")
+
+    def test_the_waits_do_not_make_a_failure_slow(self):
+        """A dropped connection after a long wait for its turn still failed at once: it is
+        tried again (a slow failure would not be)."""
+        clock = _Clock()
+
+        def wait():
+            clock.now += 20
+            return 20.0
+        answers = [musicbrainzngs.NetworkError("connection reset"), {'release-group': {}}]
+
+        def request(*args):
+            musicbrainz_client._TurnTakingOpener(_Opener(b"")).open()  # (waits its turn)
+            answer = answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+        values = (("failed_seconds", 0.0), ("budget", musicbrainz_client.FAILED_REQUESTS_SECONDS),
+                  ("pauses", musicbrainz_client.RETRY_PAUSES_SECONDS), ("unanswered", False))
+        for name, value in values:
+            setattr(musicbrainz_client._lookup, name, value)
+            self.addCleanup(setattr, musicbrainz_client._lookup, name, value)
+        with patch.object(musicbrainz_client, "time", clock),                 patch.object(musicbrainz_client, "wait_for_turn", side_effect=wait),                 patch('musicbrainzngs.get_release_group_by_id', side_effect=request) as group:
+            result = musicbrainz_client.__dict__["__musicbrainz_request"](
+                lambda: musicbrainzngs.get_release_group_by_id('g'))
+        self.assertEqual(result, {'release-group': {}})
+        self.assertEqual(group.call_count, 2)
+
+
+class TestCoverRequests(unittest.TestCase):
+    """The cover search asks as little as it can."""
+
+    def test_a_release_without_a_cover_is_asked_once(self):
+        get_image = musicbrainz_client.__dict__["__get_image"]
+        releases = [{'id': f'r{i}', 'status': 'Official'} for i in range(3)]
+        fronts = [_response_error(404), b"jpeg", b"other"]
+        listing = {'images': [{'front': True, 'image': 'https://cover.example/r1.jpg'}]}
+        with patch('musicbrainzngs.get_image_front', side_effect=fronts) as front, \
+                patch('musicbrainzngs.get_image_list', return_value=listing) as image_list, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(get_image(releases), (b"jpeg", 'https://cover.example/r1.jpg'))
+        # No list of the release without a front cover, and no request after the first cover
+        self.assertEqual(front.call_count, 2)
+        image_list.assert_called_once_with('r1')

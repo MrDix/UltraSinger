@@ -148,3 +148,28 @@ class TestUnusedSongOutputDir:
         for name in ("Title (1)", "Title (1) (1)"):
             (songs / name).mkdir(parents=True)
         assert get_unused_song_output_dir(str(songs / "Title (1)")) == str(songs / "Title (1) (2)")
+
+
+class TestRememberedNameOfLocalFile:
+    """A local file with a --video_url video is named as the song database named that video
+    before, when it does not answer now."""
+
+    def test_the_name_found_before(self, tmp_path, monkeypatch):
+        import src.UltraSinger as us
+        from src.modules.musicbrainz_client import SongInfo
+
+        answers = [SongInfo(title="Song Title", artist="Some Artist", year="1999", found=True),
+                   SongInfo(title="Some Artist", artist="Song Title", unanswered=True)]
+        monkeypatch.setattr(us, "search_musicbrainz", lambda title, artist, duration=None: answers.pop(0))
+        monkeypatch.setattr(us, "is_video_file", lambda path: False)
+        monkeypatch.setattr(us.settings, "output_folder_path", str(tmp_path / "out"))
+        names = []
+        for run in range(2):
+            source = tmp_path / f"audio{run}.mp3"
+            source.write_bytes(b"ID3")
+            monkeypatch.setattr(us.settings, "input_file_path", str(source))
+            _, folder, _, media_info = us.infos_from_audio_video_input_file(
+                "Song Title", "Some Artist", video_title="Song Title - Some Artist", duration=200.0,
+                video_id="vid1")
+            names.append((media_info.artist, media_info.title, media_info.year))
+        assert names == [("Some Artist", "Song Title", "1999")] * 2

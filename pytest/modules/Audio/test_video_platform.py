@@ -1587,3 +1587,72 @@ class TestCoverOfLiveRecording(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestArtistOfTheChannel(unittest.TestCase):
+    """A video title "A - B" without artist and track metadata: B is the artist when the
+    channel is named after B and not after A."""
+
+    @staticmethod
+    def _names(title, channel):
+        artist, track, _, _ = video_platform.video_title_from_info(
+            {"title": title, "channel": channel}, verbose=False)
+        return artist, track
+
+    def test_artist_before_the_dash(self):
+        self.assertEqual(self._names("Some Artist - Song Title", "Some Artist"), ("Some Artist", "Song Title"))
+
+    def test_artist_after_the_dash(self):
+        self.assertEqual(self._names("Song Title - Some Artist", "Some Artist"), ("Some Artist", "Song Title"))
+        self.assertEqual(self._names("Song Title - Some Artist (Official Video)", "SomeArtistVEVO"),
+                         ("Some Artist", "Song Title"))
+
+    def test_a_channel_named_after_neither(self):
+        self.assertEqual(self._names("Song Title - Some Artist", "Music Label Records"),
+                         ("Song Title", "Some Artist"))
+        self.assertEqual(self._names("Song Title - Some Artist", ""), ("Song Title", "Some Artist"))
+
+    def test_a_channel_named_after_both(self):
+        self.assertEqual(self._names("Echo - Echo Live", "Echo"), ("Echo", "Echo Live"))
+
+    def test_metadata_wins(self):
+        artist, track, _, _ = video_platform.video_title_from_info(
+            {"title": "Song Title - Some Artist", "channel": "Song Title",
+             "artist": "Some Artist", "track": "Song Title"}, verbose=False)
+        self.assertEqual((artist, track), ("Some Artist", "Song Title"))
+
+
+class TestRememberedSongName(unittest.TestCase):
+    """The name that the song database gave a video stands in when it does not answer a later
+    lookup of the same video."""
+
+    def test_a_later_lookup_without_an_answer(self):
+        found = SongInfo(title="Song Title", artist="Some Artist", year="1999", found=True)
+        given = SongInfo(title="Some Artist", artist="Song Title", unanswered=True)
+        out = io.StringIO()
+        with patch.object(video_platform, "search_musicbrainz", side_effect=[found, given]), redirect_stdout(out):
+            first = video_platform.find_song("Song Title", "Some Artist", "Song Title - Some Artist (Live)",
+                                             video_id="vid1")
+            second = video_platform.find_song("Song Title", "Some Artist", "Song Title - Some Artist (Live)",
+                                              video_id="vid1")
+        self.assertEqual((first.artist, first.title), ("Some Artist", "Song Title (Live)"))
+        # The live mark still comes from the video title
+        self.assertEqual((second.artist, second.title, second.year), ("Some Artist", "Song Title (Live)", "1999"))
+        self.assertIn("found before", out.getvalue())
+
+    def test_another_video_is_named_as_given(self):
+        found = SongInfo(title="Song Title", artist="Some Artist", found=True)
+        given = SongInfo(title="Other Title", artist="Other Artist", unanswered=True)
+        with patch.object(video_platform, "search_musicbrainz", side_effect=[found, given]), \
+                redirect_stdout(io.StringIO()):
+            video_platform.find_song("Some Artist", "Song Title", "Some Artist - Song Title", video_id="vid1")
+            other = video_platform.find_song("Other Artist", "Other Title", "Other Artist - Other Title",
+                                             video_id="vid2")
+        self.assertEqual((other.artist, other.title), ("Other Artist", "Other Title"))
+
+    def test_the_download_passes_the_video_id(self):
+        with patch.object(video_platform, "find_song", side_effect=RuntimeError("stop")) as find, \
+                patch.object(video_platform, "get_video_info", return_value={"title": "A - B", "id": "vid9"}), \
+                self.assertRaises(RuntimeError):
+            video_platform.download_from_video_platform("https://fakeUrl", "out")
+        self.assertEqual(find.call_args.kwargs["video_id"], "vid9")

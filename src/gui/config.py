@@ -345,6 +345,13 @@ def _ensure_config_dir() -> None:
         logger.info("Created secure config directory: %s", _CONFIG_DIR)
 
 
+def ensure_config_dir() -> Path:
+    """The settings directory, made (private to the user) when missing: for
+    the files of the conversions in it as well."""
+    _ensure_config_dir()
+    return _CONFIG_DIR
+
+
 def _secure_existing_files(config: dict) -> None:
     """Restrict the settings and cookie files to their owner (POSIX).
 

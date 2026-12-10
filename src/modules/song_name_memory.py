@@ -1,0 +1,160 @@
+"""The song names found for videos, remembered for when the song database
+does not answer.
+
+The same video converted twice could get two names: once the song database
+named the song, the next time it did not answer, and the song was named after
+the video title ("Title - Artist" read as artist "Title"). A name found for a
+video is kept in a small file in the settings folder (~/.ultrasinger), by the
+video's id; a later lookup of the same video that gets no answer takes it.
+
+The GUI and the conversions may write the file at the same time: it is read
+and written under a lock that all UltraSinger processes share (see
+``file_lock``), and written to a new file that then replaces the old one, so
+that no process ever reads half a file. A file that cannot be read is no
+memory, and the next name found replaces it.
+"""
+
+import json
+import os
+import tempfile
+import time
+from dataclasses import replace
+from pathlib import Path
+from typing import Optional
+
+from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted
+from modules.file_lock import locked_file
+from modules.musicbrainz_client import SongInfo
+from modules.song_database_limit import settings_dir
+
+# The file of the names in the settings folder, and the lock file beside it
+MEMORY_FILE_NAME = "song_names.json"
+LOCK_FILE_NAME = "song_names.json.lock"
+# Seconds a process waits for another one to read or write the file
+LOCK_WAIT_SECONDS = 10.0
+# At most this many videos are remembered, those found last
+MAX_VIDEOS = 5000
+# What is kept of a name (no cover: it is large, and the video's thumbnail stands in)
+_FIELDS = ("artist", "title", "year", "genres")
+
+_reported = False
+
+
+def _paths() -> tuple[Path, Path]:
+    folder = settings_dir()
+    return folder / MEMORY_FILE_NAME, folder / LOCK_FILE_NAME
+
+
+def _read(path: Path) -> dict:
+    """The remembered names by video id; none when the file is missing or
+    cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    videos = data.get("videos") if isinstance(data, dict) else None
+    if not isinstance(videos, dict):
+        return {}
+    return {key: value for key, value in videos.items()
+            if isinstance(key, str) and isinstance(value, dict)
+            and isinstance(value.get("artist"), str) and isinstance(value.get("title"), str)}
+
+
+def _write(path: Path, videos: dict) -> None:
+    """Write the names to a new file that then replaces ``path``."""
+    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "videos": videos}, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def _report(error: Exception) -> None:
+    global _reported
+    if not _reported:
+        _reported = True
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the song names found for videos cannot be "
+              f"remembered ({error})")
+
+
+def remember(video_id: str, song: SongInfo) -> None:
+    """Remember the name of the song found for the video ``video_id``. A
+    year or genres that the earlier lookup of the same song found and this
+    one did not (the GUI's quick lookup asks for neither) are kept."""
+    if not video_id or not song.artist or not song.title:
+        return
+    try:
+        path, lock = _paths()
+        with locked_file(lock, LOCK_WAIT_SECONDS):
+            videos = _read(path)
+            entry = {field: getattr(song, field) for field in _FIELDS}
+            before = videos.get(video_id) or {}
+            if (before.get("artist"), before.get("title")) == (song.artist, song.title):
+                for field in ("year", "genres"):
+                    entry[field] = entry[field] or before.get(field)
+            if all(entry.get(field) == before.get(field) for field in _FIELDS):
+                return  # (nothing new: not written)
+            entry["saved"] = time.time()
+            videos[video_id] = entry
+            if len(videos) > MAX_VIDEOS:
+                newest = sorted(videos, key=lambda key: _saved(videos[key]), reverse=True)[:MAX_VIDEOS]
+                videos = {key: videos[key] for key in newest}
+            _write(path, videos)
+    except OSError as e:  # the settings folder or the files in it cannot be used
+        _report(e)
+
+
+def _saved(entry: dict) -> float:
+    saved = entry.get("saved")
+    return saved if isinstance(saved, (int, float)) else 0.0
+
+
+def remembered(video_id: str) -> Optional[SongInfo]:
+    """The song name remembered for the video ``video_id``, or None."""
+    if not video_id:
+        return None
+    try:
+        path, lock = _paths()
+        with locked_file(lock, LOCK_WAIT_SECONDS):
+            entry = _read(path).get(video_id)
+    except OSError as e:
+        _report(e)
+        return None
+    if entry is None:
+        return None
+
+    def text(field):
+        value = entry.get(field)
+        return value if isinstance(value, str) and value else None
+    return SongInfo(title=entry["title"], artist=entry["artist"], year=text("year"), genres=text("genres"))
+
+
+def with_memory(video_id: str, song: SongInfo, quick: bool = False) -> SongInfo:
+    """The song of a lookup for the video ``video_id``: a name that the
+    song database gave is remembered; when it did not answer, the name
+    remembered for the video stands in for "named as given" (``quick``
+    reports nothing)."""
+    if not video_id:
+        return song
+    if song.found:
+        remember(video_id, song)
+        return song
+    if not song.unanswered:
+        return song  # (the song database answered: no such song)
+    known = remembered(video_id)
+    if known is None:
+        return song
+    if not quick:
+        print(f"{ULTRASINGER_HEAD} The song database did not answer - instead of the name as given, the video is "
+              f"named as it was found before: {blue_highlighted(f'{known.artist} - {known.title}')}")
+    # (the song database still did not answer: not "found", and not remembered again)
+    return replace(known, unanswered=True)

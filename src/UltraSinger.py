@@ -2550,7 +2550,7 @@ def InitProcessData():
         # named, by the video's artist/title instead of the temporary
         # intercepted filename.
         yt_artist, yt_title, yt_video_title, yt_language, yt_duration = None, None, None, None, None
-        video_description, video_thumbnail_url = "", None
+        video_description, video_thumbnail_url, video_id = "", None, ""
         if settings.video_url:
             try:
                 from modules.Audio.video_platform import get_video_info, video_title_from_info
@@ -2560,6 +2560,7 @@ def InitProcessData():
                 yt_duration = info.get("duration") or None
                 video_description = info.get("description") or ""
                 video_thumbnail_url = info.get("thumbnail") or None
+                video_id = info.get("id") or ""
                 print(
                     f"{ULTRASINGER_HEAD} Video platform metadata: "
                     f"{yt_artist} - {yt_title}"
@@ -2576,7 +2577,7 @@ def InitProcessData():
             process_data.process_data_paths.audio_output_file_path,
             process_data.media_info,
         ) = infos_from_audio_video_input_file(yt_artist, yt_title, yt_video_title, yt_duration,
-                                              video_description, video_thumbnail_url)
+                                              video_description, video_thumbnail_url, video_id=video_id)
 
         if yt_language and not process_data.media_info.language:
             process_data.media_info.language = yt_language
@@ -3275,6 +3276,7 @@ def infos_from_audio_video_input_file(
         duration: float | None = None,
         description: str = "",
         thumbnail_url: str | None = None,
+        video_id: str = "",
 ) -> tuple[str, str, str, MediaInfo]:
     """Infos from audio/video input file
 
@@ -3286,6 +3288,9 @@ def infos_from_audio_video_input_file(
     the length of the --video_url video, or else the length of the file.
     The cover of a live recording is the video's thumbnail (at
     ``thumbnail_url``, from the video's info), as for a video URL input.
+    The name found is remembered for the --video_url video (its id
+    ``video_id``), and taken when the song database does not answer a later
+    lookup of it (see ``song_name_memory``).
     """
     basename = os.path.basename(settings.input_file_path)
     basename_without_ext = os.path.splitext(basename)[0]
@@ -3300,6 +3305,9 @@ def infos_from_audio_video_input_file(
 
     song_info = search_musicbrainz(title, artist or None,
                                    duration=duration or get_duration(settings.input_file_path))
+    if video_id:
+        from modules.song_name_memory import with_memory
+        song_info = with_memory(video_id, song_info)
     # As for a video URL input (-i, see find_song): the song lookup may
     # re-introduce suffixes that the video title (without a video: the file
     # name) does not have; a cover keeps the cover mark of the video title, of

@@ -1,0 +1,229 @@
+"""Test the turns of the requests to the song database, shared by all processes."""
+
+import io
+import os
+import subprocess
+import sys
+import textwrap
+import time
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from src.modules import file_lock
+from src.modules.song_database_limit import SharedRateLimit
+
+_SRC = Path(__file__).resolve().parents[2] / "src"
+
+
+class _Clock:
+    """A wall clock that only the test (and the waits) move."""
+
+    def __init__(self, now=1000.0):
+        self.now = now
+        self.waits = []
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.waits.append(seconds)
+        self.now += seconds
+
+
+class TestSharedRateLimit(unittest.TestCase):
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.path = self.folder / "turn.lock"
+        self.clock = _Clock()
+
+    def _limit(self, path=None, **kwargs):
+        path = path or self.path
+        return SharedRateLimit(lambda: path, interval=1.1, clock=self.clock.time, sleep=self.clock.sleep, **kwargs)
+
+    def test_requests_are_spaced_out(self):
+        limit = self._limit()
+        self.assertEqual(limit.wait(), 0.0)  # no request before
+        self.clock.now += 0.3
+        self.assertAlmostEqual(limit.wait(), 0.8)
+        self.assertAlmostEqual(limit.wait(), 1.1)
+        self.clock.now += 5
+        self.assertEqual(limit.wait(), 0.0)
+
+    def test_two_limits_on_the_same_file_share_the_turns(self):
+        """Two processes (here: two limits of the same turn file) keep to one pace together."""
+        first, second = self._limit(), self._limit()
+        first.wait()
+        self.clock.now += 0.5
+        self.assertAlmostEqual(second.wait(), 0.6)
+        self.assertAlmostEqual(first.wait(), 1.1)
+
+    def test_a_missing_or_garbage_file_is_no_request_before(self):
+        for content in (b"", b"garbage", b"\xff\xfe", b"nan", b"inf"):
+            with self.subTest(content=content):
+                self.path.write_bytes(content)
+                self.assertEqual(self._limit().wait(), 0.0)
+                # The file holds the time of this request now
+                self.assertAlmostEqual(float(self.path.read_text()), self.clock.now)
+                self.clock.now += 10
+
+    def test_a_clock_set_back_does_not_block_for_long(self):
+        self.path.write_text(f"{self.clock.now + 3600:.6f}")
+        self.assertAlmostEqual(self._limit().wait(), 1.1)
+        # and the time of this request replaces the one in the future
+        self.assertAlmostEqual(float(self.path.read_text()), self.clock.now)
+
+    def test_an_unusable_folder_keeps_the_pace_within_the_process(self):
+        not_a_folder = self.folder / "file"
+        not_a_folder.write_text("")
+        limit = self._limit(path=not_a_folder / "turn.lock")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(limit.wait(), 0.0)
+            self.assertAlmostEqual(limit.wait(), 1.1)
+            self.assertAlmostEqual(limit.wait(), 1.1)
+        self.assertEqual(out.getvalue().count("cannot be spaced out with other UltraSinger processes"), 1)
+
+    def test_a_lock_held_too_long_keeps_the_pace_within_the_process(self):
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT)
+        self.addCleanup(os.close, fd)
+        self.assertTrue(file_lock.try_lock(fd))
+        self.addCleanup(file_lock.unlock, fd)
+        limit = self._limit(lock_wait=0.1)
+        out = io.StringIO()
+        started = time.monotonic()
+        with redirect_stdout(out):
+            self.assertEqual(limit.wait(), 0.0)
+            self.assertAlmostEqual(limit.wait(), 1.1)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIn("in use for too long", out.getvalue())
+        self.assertEqual(out.getvalue().count("Warning"), 1)
+
+    def test_the_pace_goes_on_when_the_file_works_again(self):
+        not_a_folder = self.folder / "file"
+        not_a_folder.write_text("")
+        paths = [not_a_folder / "turn.lock"]
+        limit = SharedRateLimit(lambda: paths[0], interval=1.1, clock=self.clock.time, sleep=self.clock.sleep)
+        with redirect_stdout(io.StringIO()):
+            limit.wait()
+        paths[0] = self.path
+        # The request within the process before still counts
+        self.assertAlmostEqual(limit.wait(), 1.1)
+
+
+class TestTestIsolation(unittest.TestCase):
+
+    def test_the_turn_file_lies_in_the_settings_folder_of_the_tests(self):
+        """conftest keeps the turn file out of the user's settings folder, and no test waits."""
+        import importlib
+        for name in ("modules.song_database_limit", "src.modules.song_database_limit"):
+            with self.subTest(name=name):
+                module = importlib.import_module(name)
+                module.wait_for_turn()
+                folder = module.settings_dir()
+                self.assertNotEqual(folder, Path.home() / ".ultrasinger")
+                self.assertTrue((folder / module.TURN_FILE_NAME).is_file())
+                self.assertEqual(module.song_database.interval, 0.0)
+
+
+def _run(code: str, *args: str) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-c", textwrap.dedent(code), str(_SRC), *args],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+class TestAcrossProcesses(unittest.TestCase):
+    """Real processes, real file locks, real time (kept short)."""
+
+    INTERVAL = 0.25
+    WAITS = 4
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.processes = []
+        self.addCleanup(self._end_processes)
+
+    def _end_processes(self):
+        for process in self.processes:
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=30)
+
+    def _expect(self, process, line):
+        """The next line of the process is ``line`` (its errors, when it ended instead)."""
+        got = process.stdout.readline().strip()
+        if got != line:
+            process.kill()
+            self.fail(f"{got!r}: {process.communicate(timeout=30)[1]}")
+
+    def test_two_processes_keep_one_pace_together(self):
+        turn, go = self.folder / "turn.lock", self.folder / "go"
+        code = f"""
+            import os, sys, time
+            sys.path.insert(0, sys.argv[1])
+            import modules.song_database_limit as limit_module
+            written = limit_module._write_time
+
+            def write(fd, now):
+                written(fd, now)
+                print(f"{{now:.6f}}", flush=True)
+
+            limit_module._write_time = write
+            limit = limit_module.SharedRateLimit(lambda: limit_module.Path(sys.argv[2]), interval={self.INTERVAL})
+            print("ready", flush=True)
+            deadline = time.monotonic() + 60
+            while not os.path.exists(sys.argv[3]) and time.monotonic() < deadline:
+                time.sleep(0.005)
+            for _ in range({self.WAITS}):
+                limit.wait()
+        """
+        self.processes = [_run(code, str(turn), str(go)) for _ in range(2)]
+        for process in self.processes:
+            self._expect(process, "ready")
+        go.write_text("")
+        stamps = []
+        for process in self.processes:
+            out, err = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, err)
+            stamps += [float(line) for line in out.split()]
+        self.assertEqual(len(stamps), 2 * self.WAITS)
+        stamps.sort()
+        gaps = [later - earlier for earlier, later in zip(stamps, stamps[1:])]
+        self.assertGreaterEqual(min(gaps), self.INTERVAL - 0.01, gaps)
+
+    def test_a_killed_holder_does_not_block(self):
+        turn = self.folder / "turn.lock"
+        holder = _run("""
+            import os, sys, time
+            sys.path.insert(0, sys.argv[1])
+            from modules import file_lock
+            fd = os.open(sys.argv[2], os.O_RDWR | os.O_CREAT)
+            assert file_lock.try_lock(fd)
+            print("locked", flush=True)
+            time.sleep(60)
+        """, str(turn))
+        self.processes = [holder]
+        self._expect(holder, "locked")
+        fd = os.open(turn, os.O_RDWR)
+        try:
+            self.assertFalse(file_lock.try_lock(fd))
+        finally:
+            os.close(fd)
+        holder.kill()
+        holder.communicate(timeout=30)
+        limit = SharedRateLimit(lambda: turn, interval=self.INTERVAL, lock_wait=10)
+        out = io.StringIO()
+        started = time.monotonic()
+        with redirect_stdout(out):
+            limit.wait()
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(out.getvalue(), "")  # the shared turn, not the fallback
+
+
+if __name__ == "__main__":
+    unittest.main()

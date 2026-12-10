@@ -5,12 +5,15 @@ import string
 import threading
 import time
 from contextlib import contextmanager
-from urllib.error import URLError
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from urllib.error import HTTPError, URLError
 from dataclasses import dataclass
 from typing import Optional
 from Settings import Settings
 
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted, red_highlighted
+from modules.song_database_limit import wait_for_turn
 from modules.name_matching import (
     MIN_MATCH_SIMILARITY,
     SAME_RECORDING_S,
@@ -32,6 +35,10 @@ class SongInfo:
     genres: Optional[str] = None
     cover_image_data: Optional[bytes] = None
     cover_url: Optional[str] = None
+    # Whether the song database named the song (else it is named as given)
+    found: bool = False
+    # Whether the song database did not answer (not "no such song")
+    unanswered: bool = False
 
 
 title_filter = [
@@ -41,30 +48,58 @@ title_filter = [
 ]
 
 
-# The pauses before the next try of a request that failed at once: each one
-# twice as long. A dropped connection (a reset, a name that could not be
-# resolved) fails at once, and musicbrainzngs does not try such a request
-# again: two lookups of the same song a few minutes apart found it once and
-# once not, and the song was named after the video title. A request that
-# failed slowly (an overloaded or silent server) was tried again by
+# The pauses before the next try of a request that failed at once without an
+# answer of the server: each one twice as long. A dropped connection (a reset,
+# a name that could not be resolved) fails at once, and musicbrainzngs does not
+# try such a request again: two lookups of the same song a few minutes apart
+# found it once and once not, and the song was named after the video title. A
+# request that failed slowly (a silent server) was tried again by
 # musicbrainzngs already, for a minute or two: it is not tried again.
 RETRY_PAUSES_SECONDS = (2, 4, 8, 16, 32)
 # The same for the quick lookup of the GUI's lyrics badge, which waits for it
 QUICK_RETRY_PAUSES_SECONDS = (1, 2, 4)
-# A failed request that took at least this long failed slowly
+# A failed request that took at least this long failed slowly (the wait for
+# its turn, see song_database_limit, aside)
 SLOW_FAILURE_SECONDS = 5
+# The pauses before the next try of a request that the server answered with
+# an error of its own (HTTP 5xx, or 429): mostly "503", when it is busy or
+# more than one request per second came from this address. That passes, but
+# can take minutes: the request is tried again after each pause, the last one
+# again and again, while the server errors of the lookup took less than
+# SERVER_ERROR_SECONDS. musicbrainzngs no longer tries such a request again by
+# itself (it did, 8 times within about a minute, and the lookup then gave up:
+# the song was named as given). A "Retry-After" of the server makes the pause
+# at least that long (at most RETRY_AFTER_MAX_SECONDS).
+SERVER_ERROR_PAUSES_SECONDS = (30, 60, 120)
+# The seconds that the server errors of a lookup may take, their pauses
+# included: about 10 minutes (30 + 60 + 4 x 120 s of pauses)
+SERVER_ERROR_SECONDS = 600
+# The same for the quick lookup, whose badge must not wait for long
+QUICK_SERVER_ERROR_PAUSES_SECONDS = (2, 4)
+QUICK_SERVER_ERROR_SECONDS = 15
+# The longest pause that a "Retry-After" of the server asks for
+RETRY_AFTER_MAX_SECONDS = 300
+# What an HTTP status of a server error means
+_SERVER_ERRORS = {
+    429: "too many requests",
+    500: "server error",
+    502: "bad gateway",
+    503: "busy / rate limited",
+    504: "gateway timeout",
+}
 # Seconds a connection to MusicBrainz or the Cover Art Archive may stay silent.
 # musicbrainzngs sets no timeout: a server that never answered blocked the
 # conversion for good.
 REQUEST_TIMEOUT_SECONDS = 10
 # A lookup (search, year and cover) makes no more requests once its failed ones
-# took this long, their pauses included. musicbrainzngs already retries a
-# request up to 8 times, for about a minute when the server is overloaded;
-# retrying that again, for each of up to MAX_COVER_RELEASES releases, took 43
-# minutes before "No cover art". All pauses of RETRY_PAUSES_SECONDS (62 s) fit
-# in it. Once a request was given up, the other requests of the lookup are
-# tried once only; after a request that failed slowly, none is made. (A
-# request that runs is not broken off: it can take longer than the budget.)
+# (other than server errors, which have SERVER_ERROR_SECONDS) took this long,
+# their pauses included. musicbrainzngs already retries a request that times
+# out up to 8 times; retrying that again, for each of up to MAX_COVER_RELEASES
+# releases, took 43 minutes before "No cover art". All pauses of
+# RETRY_PAUSES_SECONDS (62 s) fit in it. Once a request was given up, the
+# other requests of the lookup are tried once only; after a request that
+# failed slowly, or once the server errors used up their time, none is made.
+# (A request that runs is not broken off: it can take longer than the budget.)
 FAILED_REQUESTS_SECONDS = 90
 # The same for the quick lookup
 QUICK_FAILED_REQUESTS_SECONDS = 15
@@ -87,8 +122,12 @@ def __clean_string(s: str) -> str:
 # Lookups can run in several threads at a time (the GUI's lyrics badge looks
 # songs up in the background). Per thread, for its current lookup:
 # failed_seconds, the seconds that its failed requests took; budget, how long
-# they may take (see FAILED_REQUESTS_SECONDS); unanswered, whether a request
-# got no answer at all (then "nothing found" is not known).
+# they may take (see FAILED_REQUESTS_SECONDS); pauses, those before a request
+# is tried again; server_error_seconds, server_error_budget and
+# server_error_pauses, the same for server errors (see
+# SERVER_ERROR_SECONDS); unanswered, whether a request got no answer at all
+# (then "nothing found" is not known); waited, the seconds that the current
+# request waited for its turns (see song_database_limit).
 _lookup = threading.local()
 # The requests running with the socket timeout, and the default timeout
 # before the first of them
@@ -123,45 +162,181 @@ def _socket_timeout(seconds: float):
 
 def _http_status(error) -> Optional[int]:
     """HTTP status of a failed request: musicbrainzngs wraps the HTTPError in
-    ResponseError(cause=HTTPError), a bare HTTPError carries it itself."""
+    ResponseError(cause=HTTPError) or NetworkError(message, HTTPError), a bare
+    HTTPError carries it itself."""
     status = getattr(error, "code", None)
     if status is None:
         status = getattr(getattr(error, "cause", None), "code", None)
-    return status
+    return status if isinstance(status, int) else None
+
+
+def _is_server_error(status: Optional[int]) -> bool:
+    """Whether an HTTP status is an error of the server (busy, rate limited,
+    broken), which passes when the request is made again later."""
+    return status is not None and (status == 429 or 500 <= status <= 599)
+
+
+def _retry_after(error) -> Optional[float]:
+    """The seconds that a "Retry-After" header of the failed request asks to
+    wait (in seconds or as a date), or None."""
+    cause = error if isinstance(error, HTTPError) else getattr(error, "cause", None)
+    headers = getattr(cause, "headers", None)
+    try:
+        value = (headers.get("Retry-After") or "").strip() if headers is not None else ""
+    except AttributeError:
+        return None
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(value)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        # (the wall clock, not this module's time, which tests replace)
+        seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return max(0.0, seconds) if seconds == seconds else None
+
+
+def _failure(error) -> str:
+    """What made a request fail, for the user: "HTTP 503 (busy / rate
+    limited)", "no answer within 10 s", ..."""
+    status = _http_status(error)
+    if status is not None:
+        return f"HTTP {status} ({_SERVER_ERRORS.get(status, 'error')})"
+    cause = getattr(error, "cause", None)
+    if isinstance(cause, URLError) and isinstance(cause.reason, (socket.timeout, TimeoutError)):
+        cause = cause.reason
+    if isinstance(cause, (socket.timeout, TimeoutError)):
+        return f"no answer within {REQUEST_TIMEOUT_SECONDS} s"
+    if isinstance(cause, URLError):
+        return f"no connection: {cause.reason}"
+    return f"{error}"
+
+
+class _ServerError(Exception):
+    """An HTTP error of the server that musicbrainzngs is not to try again by
+    itself (see _safe_read). No OSError: its _safe_read lets it through."""
+
+    def __init__(self, http_error: HTTPError):
+        super().__init__(http_error)
+        self.http_error = http_error
+
+
+class _TurnTakingOpener:
+    """The URL opener of a request of musicbrainzngs: each try waits its turn
+    (see song_database_limit) and raises a server error as _ServerError."""
+
+    def __init__(self, opener):
+        self._opener = opener
+
+    def open(self, *args, **kwargs):
+        _lookup.waited = getattr(_lookup, "waited", 0.0) + wait_for_turn()
+        try:
+            return self._opener.open(*args, **kwargs)
+        except HTTPError as e:
+            if _is_server_error(e.code):
+                raise _ServerError(e) from e
+            raise
+
+
+def _safe_read(opener, req, body=None, *args, **kwargs):
+    """musicbrainzngs' ``_safe_read`` (which makes every request of it, to
+    the song database and to the cover archive), with two changes: each try
+    waits its turn among all UltraSinger processes (see song_database_limit),
+    and a server error is not tried again within it (8 times in about a
+    minute) but raised at once as NetworkError(message, HTTPError):
+    __musicbrainz_request tries it again, with longer pauses."""
+    try:
+        return _library_safe_read(_TurnTakingOpener(opener), req, body, *args, **kwargs)
+    except _ServerError as e:
+        raise musicbrainzngs.musicbrainz.NetworkError(f"HTTP {e.http_error.code}", e.http_error) from e.http_error
+
+
+# Installed once, also when this module is imported under two names (the
+# tests import it as src.modules as well): the library's own function stays
+# the one that is wrapped. (The test suite fails when a version of the library
+# no longer has it.)
+_library_safe_read = getattr(musicbrainzngs.musicbrainz, "_safe_read", None)
+_library_safe_read = getattr(_library_safe_read, "__wrapped__", _library_safe_read)
+if _library_safe_read is not None:
+    _safe_read.__wrapped__ = _library_safe_read
+    musicbrainzngs.musicbrainz._safe_read = _safe_read
 
 
 def __musicbrainz_request(func, verbose: bool = True):
     """The answer of a request to the song database, or None when there is
-    none: nothing found, or the database does not answer. A request that
-    failed at once is tried again after each pause of RETRY_PAUSES_SECONDS
-    (see SLOW_FAILURE_SECONDS), while the failed requests of the lookup took
-    less than its budget (see FAILED_REQUESTS_SECONDS); a request that is
+    none: nothing found, or the database does not answer.
+
+    A request that failed at once without an answer of the server is tried
+    again after each pause of RETRY_PAUSES_SECONDS (see SLOW_FAILURE_SECONDS),
+    while the failed requests of the lookup took less than its budget (see
+    FAILED_REQUESTS_SECONDS). A server error (HTTP 503 and the like) is tried
+    again after each pause of SERVER_ERROR_PAUSES_SECONDS, the last one again
+    and again, or after the server's "Retry-After", while the server errors
+    of the lookup took less than SERVER_ERROR_SECONDS. A request that is
     given up marks the lookup as unanswered, and its later requests are tried
-    once only (none after a slow failure). ``verbose`` reports a failed
-    request."""
+    once only (none after a slow failure, or once the server errors used up
+    their time). ``verbose`` reports a failed request, and the tries again
+    after a server error."""
+    unanswered = getattr(_lookup, "unanswered", False)
     budget = getattr(_lookup, "budget", FAILED_REQUESTS_SECONDS)
-    pauses = () if getattr(_lookup, "unanswered", False) else getattr(_lookup, "pauses", RETRY_PAUSES_SECONDS)
+    pauses = () if unanswered else getattr(_lookup, "pauses", RETRY_PAUSES_SECONDS)
+    server_budget = getattr(_lookup, "server_error_budget", SERVER_ERROR_SECONDS)
+    server_pauses = () if unanswered else getattr(_lookup, "server_error_pauses", SERVER_ERROR_PAUSES_SECONDS)
+    retries = server_retries = 0
     error = None
-    for attempt in range(len(pauses) + 1):
+    server_error = False
+    pause = 0.0
+    while True:
         failed_seconds = getattr(_lookup, "failed_seconds", 0.0)
-        pause = pauses[attempt - 1] if attempt else 0
-        if failed_seconds + pause >= budget:
+        server_seconds = getattr(_lookup, "server_error_seconds", 0.0)
+        if failed_seconds + (0 if server_error else pause) >= budget:
             break
+        if server_seconds + (pause if server_error else 0) >= server_budget:
+            if server_error:
+                # The server errors used up their time: the lookup asks nothing more
+                _lookup.server_error_seconds = max(server_seconds, server_budget)
+            break
+        if server_error and verbose:
+            print(f"{ULTRASINGER_HEAD} The song database is busy ({_failure(error)}) - trying again in "
+                  f"{pause:.0f} s (for up to {_minutes(server_budget)} in all)")
         started = time.monotonic()
         time.sleep(pause)
+        _lookup.waited = 0.0
         try:
             with _socket_timeout(REQUEST_TIMEOUT_SECONDS):
                 return func()
         except musicbrainzngs.musicbrainz.NetworkError as e:
-            # Unreachable, overloaded or silent
+            # Unreachable, silent, busy or broken
             asked = time.monotonic()
-            _lookup.failed_seconds = failed_seconds + asked - started
             error = e
-            if asked - started - pause >= SLOW_FAILURE_SECONDS:
+            server_error = _is_server_error(_http_status(e))
+            if server_error:
+                _lookup.server_error_seconds = server_seconds + asked - started
+                if not server_pauses:  # (the lookup has given up a request before)
+                    break
+                pause = server_pauses[min(server_retries, len(server_pauses) - 1)]
+                server_retries += 1
+                retry_after = _retry_after(e)
+                if retry_after is not None:
+                    pause = max(pause, min(retry_after, RETRY_AFTER_MAX_SECONDS))
+                continue
+            _lookup.failed_seconds = failed_seconds + asked - started
+            if asked - started - pause - getattr(_lookup, "waited", 0.0) >= SLOW_FAILURE_SECONDS:
                 # musicbrainzngs tried it again already, for up to a few minutes: the
-                # database is overloaded or silent, and the lookup asks it nothing more
+                # database is silent, and the lookup asks it nothing more
                 _lookup.failed_seconds = max(_lookup.failed_seconds, budget)
                 break
+            if retries >= len(pauses):
+                break
+            pause = pauses[retries]
+            retries += 1
         except musicbrainzngs.musicbrainz.AuthenticationError:
             # Cover Art Archive returns 401 for some releases
             return None
@@ -173,11 +348,15 @@ def __musicbrainz_request(func, verbose: bool = True):
                 print(f"{ULTRASINGER_HEAD} MusicBrainz request failed: {e}")
             return None
     # Given up, or not asked at all: the failed requests of the lookup used up its budget
-    if verbose and not getattr(_lookup, "unanswered", False):
+    if verbose and not unanswered:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} MusicBrainz does not answer"
-              f"{f' ({error})' if error is not None else ''} - going on without it")
+              f"{f' ({_failure(error)})' if error is not None else ''} - going on without it")
     _lookup.unanswered = True
     return None
+
+
+def _minutes(seconds: float) -> str:
+    return f"{seconds / 60:.0f} min" if seconds >= 120 else f"{seconds:.0f} s"
 
 
 def search_musicbrainz(title: str, artist, quick: bool = False, duration: float | None = None) -> SongInfo:
@@ -199,6 +378,9 @@ def search_musicbrainz(title: str, artist, quick: bool = False, duration: float 
     _lookup.failed_seconds = 0.0
     _lookup.budget = QUICK_FAILED_REQUESTS_SECONDS if quick else FAILED_REQUESTS_SECONDS
     _lookup.pauses = QUICK_RETRY_PAUSES_SECONDS if quick else RETRY_PAUSES_SECONDS
+    _lookup.server_error_seconds = 0.0
+    _lookup.server_error_budget = QUICK_SERVER_ERROR_SECONDS if quick else SERVER_ERROR_SECONDS
+    _lookup.server_error_pauses = QUICK_SERVER_ERROR_PAUSES_SECONDS if quick else SERVER_ERROR_PAUSES_SECONDS
     _lookup.unanswered = False
     musicbrainzngs.set_useragent("UltraSinger", Settings.APP_VERSION, "https://github.com/rakuri255/UltraSinger")
 
@@ -246,13 +428,14 @@ def search_musicbrainz(title: str, artist, quick: bool = False, duration: float 
             print(f"{ULTRASINGER_HEAD} {red_highlighted('No match found')}")
         # Keep what we were given: a known artist is better than "Unknown Artist"
         # (the lyrics lookup and the output name depend on it).
-        return SongInfo(title=origin_title, artist=origin_artist or _UNKNOWN_ARTIST)
+        return SongInfo(title=origin_title, artist=origin_artist or _UNKNOWN_ARTIST,
+                        unanswered=bool(_lookup.unanswered))
 
     recording = recordings[0]
     artist = recording['artist-credit-phrase']
     title = recording['title']
     if quick:
-        return SongInfo(title=title, artist=artist)
+        return SongInfo(title=title, artist=artist, found=True)
     print(
         f"{ULTRASINGER_HEAD} Found data on Musicbrainz: Artist={blue_highlighted(artist)} Title={blue_highlighted(title)}")
 
@@ -264,7 +447,8 @@ def search_musicbrainz(title: str, artist, quick: bool = False, duration: float 
     genres = __get_genres(recording)
     image_data, image_url = __get_image(releases)
 
-    return SongInfo(title=title, artist=artist, year=year, genres=genres, cover_image_data=image_data, cover_url=image_url)
+    return SongInfo(title=title, artist=artist, year=year, genres=genres, cover_image_data=image_data,
+                    cover_url=image_url, found=True)
 
 
 def _releases_of(recordings) -> list:
