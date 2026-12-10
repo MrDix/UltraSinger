@@ -22,11 +22,15 @@ What can go wrong:
 - A clock set back: the last request seems to lie in the future. No process
   waits more than ``MIN_INTERVAL_SECONDS`` for its turn (the one before wrote
   its time just before its request), whatever the file says.
-- A lock that is not free within ``LOCK_WAIT_SECONDS`` (or the shorter wait
-  that a request asks for), or a settings folder or file that cannot be used:
-  the turn is kept within this process only, and that is reported once. The
-  file is not tried again for ``FILE_PAUSE_SECONDS``: a lock that stays
-  taken (a frozen holder) does not hold up every request for the whole wait.
+- A lock that is not free for long enough to show a stuck holder (two
+  intervals and ``STUCK_MARGIN_SECONDS``, at most ``LOCK_WAIT_SECONDS``), or
+  a settings folder or file that cannot be used: the turn is kept within this
+  process only, and that is reported once. The file is not tried again for
+  ``FILE_PAUSE_SECONDS``: a lock that stays taken (a frozen holder) does not
+  hold up every request for the whole wait.
+- A request that asks for a shorter wait (the GUI's quick lookup) and does not
+  get the lock within it: it does not get its turn (``NoTurn``); the file
+  stays in use, since a holder that just waits its turn looks the same.
 - Requests of this process that wait for each other longer than that wait: the
   request does not get its turn and is not made (``NoTurn``, a failed request
   for the caller).
@@ -50,6 +54,9 @@ MIN_INTERVAL_SECONDS = 1.1
 LOCK_WAIT_SECONDS = 30.0
 # Seconds the turn file is not tried again after it could not be used
 FILE_PAUSE_SECONDS = 60.0
+# Seconds beyond two intervals that a wait for the turn file's lock must last
+# before its holder counts as stuck (see SharedRateLimit._stuck_after)
+STUCK_MARGIN_SECONDS = 1.0
 # The turn file in the settings folder
 TURN_FILE_NAME = "song_database_turn.lock"
 
@@ -121,12 +128,27 @@ class SharedRateLimit:
                         # (a time that cannot be written is reported, see _take_turn: the turn was had)
                         return self._take_turn(_later(_read_time(fd), self._local_last),
                                                lambda now: _write_time(fd, now))
-                except OSError as e:  # the turn file cannot be used (LockTimeout included)
-                    self._file_unusable_until = self._monotonic() + FILE_PAUSE_SECONDS
-                    self._report(e)
+                except LockTimeout as e:
+                    if remaining < self._stuck_after():
+                        # Too short a wait to tell a stuck holder from one that waits its
+                        # turn: this request is not made, and the file stays in use
+                        raise NoTurn(f"no turn for the request within {lock_wait:.1f} s") from e
+                    self._file_unusable(e)
+                except OSError as e:  # the turn file cannot be used
+                    self._file_unusable(e)
             return self._take_turn(self._local_last, lambda now: None)
         finally:
             self._local_lock.release()
+
+    def _stuck_after(self) -> float:
+        """Seconds of waiting for the turn file's lock that show its holder
+        to be stuck: a holder keeps it for at most one interval, two holders
+        before this one for two (but no more than the whole lock wait)."""
+        return min(self.lock_wait, 2 * self.interval + STUCK_MARGIN_SECONDS)
+
+    def _file_unusable(self, error: OSError) -> None:
+        self._file_unusable_until = self._monotonic() + FILE_PAUSE_SECONDS
+        self._report(error)
 
     def _file_usable(self) -> bool:
         if self._file_unusable_until is None:

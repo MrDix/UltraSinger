@@ -434,13 +434,15 @@ _COLLABORATION_RE = re.compile(r"\s*(?:,|&|\+|\bx\b|\band\b|\bfeat\.?|\bft\.?|\b
 def _same_name(name: str, channel_artist: str) -> bool:
     """Whether ``name`` is the artist name of a channel (without its
     additions, see ``artist_from_channel``): the same letters and digits,
-    case, spaces and punctuation aside, except that a channel name in capitals only ("HOME",
-    a curator rather than an artist "Home") needs the name in capitals as
-    well."""
-    if not name.strip() or _plain(name) != _plain(channel_artist):
+    case, spaces and punctuation aside (a name without any is no name),
+    except that a one-word channel name in capitals only ("HOME", a curator
+    rather than an artist "Home") needs the name in capitals as well. A
+    longer channel name in capitals ("MAIN SINGER") is an artist's."""
+    plain = _plain(name)
+    if not plain or plain != _plain(channel_artist):
         return False
     letters = [c for c in channel_artist if c.isalpha()]
-    if len(letters) > 1 and all(c.isupper() for c in letters):
+    if len(channel_artist.split()) == 1 and len(letters) > 1 and all(c.isupper() for c in letters):
         return all(c.isupper() for c in name if c.isalpha())
     return True
 

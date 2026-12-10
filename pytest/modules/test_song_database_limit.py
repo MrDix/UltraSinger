@@ -150,10 +150,28 @@ class TestALockThatStaysTaken(unittest.TestCase):
         _, took = self._timed_wait()
         self.assertGreaterEqual(took, 0.15)  # the file is tried again
 
-    def test_a_request_may_wait_less_for_the_lock(self):
+    def test_a_short_wait_does_not_take_a_holder_for_stuck(self):
+        """A quick lookup that waits less than a holder may keep the lock (one waiting its
+        turn) does not get its turn, and the file stays in use: no warning, no pause of the file."""
         self.limit.lock_wait = 30
-        _, took = self._timed_wait(lock_wait=0.05)
-        self.assertLess(took, 2)
+        for lock_wait in (0.0, 0.05):
+            with self.subTest(lock_wait=lock_wait):
+                out = io.StringIO()
+                started = time.monotonic()
+                with redirect_stdout(out), self.assertRaises(NoTurn):
+                    self.limit.wait(lock_wait=lock_wait)
+                self.assertLess(time.monotonic() - started, 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIsNone(self.limit._file_unusable_until)
+
+    def test_a_wait_long_enough_takes_the_holder_for_stuck(self):
+        self.limit.lock_wait = 30
+        self.limit.interval = 0.05  # (two intervals and the margin: 1.1 s)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(self.limit.wait(lock_wait=1.2), 0.0)
+        self.assertIsNotNone(self.limit._file_unusable_until)
+        self.assertIn("in use for too long", out.getvalue())
 
     def test_no_turn_when_the_other_requests_of_the_process_take_too_long(self):
         self.assertTrue(self.limit._local_lock.acquire())

@@ -1625,6 +1625,14 @@ class TestArtistOfTheChannel(unittest.TestCase):
         # An artist whose name is written in capitals in the title as well
         self.assertEqual(self._names("Home - BAND", "BAND"), ("BAND", "Home"))
 
+    def test_a_channel_without_letters_or_digits(self):
+        for channel in ("???", "✨✨", "- - -"):
+            with self.subTest(channel=channel):
+                self.assertEqual(self._names("Main Singer - !!!", channel), ("Main Singer", "!!!"))
+
+    def test_an_artist_channel_of_several_words_in_capitals(self):
+        self.assertEqual(self._names("Blue Sky - Main Singer", "MAIN SINGER"), ("Main Singer", "Blue Sky"))
+
     def test_one_of_several_artists_is_the_channel(self):
         for artist in ("Main Singer feat. Blue Sky", "Main Singer & Blue Sky", "Main Singer, Blue Sky",
                        "Main Singer x Blue Sky", "Main Singer and Blue Sky"):
