@@ -206,9 +206,6 @@ class TestGetMusicInfos(unittest.TestCase):
         print(f"Failed: {failed} | Success: {success} Count: {count}")
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 class TestCoverArt404Detection(unittest.TestCase):
     """Routine 404s are detected via the real HTTP status, not str(e)."""
@@ -1149,7 +1146,7 @@ class TestCoverArchiveErrors(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         for name, value in (("failed_seconds", 0.0), ("server_error_seconds", 0.0),
-                            ("cover_server_error_seconds", 0.0), ("unanswered", False), ("deadline", None),
+                            ("cover_server_error_seconds", 0.0), ("unanswered", False),
                             ("server_error_budget", musicbrainz_client.SERVER_ERROR_SECONDS),
                             ("server_error_pauses", musicbrainz_client.SERVER_ERROR_PAUSES_SECONDS)):
             setattr(musicbrainz_client._lookup, name, value)
@@ -1196,7 +1193,7 @@ class TestQuickDeadline(unittest.TestCase):
         # Separate budgets would have gone on until 21 s
         self.assertLess(self.clock.now, musicbrainz_client.QUICK_LOOKUP_SECONDS)
         self.assertLess(max(calls), musicbrainz_client.QUICK_LOOKUP_SECONDS)
-        self.assertIsNone(musicbrainz_client._lookup.deadline)  # it ends with the lookup
+        self.assertIsNone(_lookup_budget().remaining())  # it ends with the lookup
 
     def test_a_request_without_a_turn_is_a_failed_request(self):
         import importlib
@@ -1229,9 +1226,9 @@ class _Opener:
         return _Response(answer)
 
 
-class TestEveryRequestWaitsItsTurn(unittest.TestCase):
-    """All requests of musicbrainzngs, to the song database and to the cover archive, and each
-    of their tries, wait their turn among all UltraSinger processes (see song_database_limit)."""
+class _LibraryRequests(unittest.TestCase):
+    """Requests through musicbrainzngs with a URL opener of the test, turns that are counted,
+    and a clock of musicbrainz_client that only the test and the recorded pauses move."""
 
     def setUp(self):
         import importlib
@@ -1245,14 +1242,33 @@ class TestEveryRequestWaitsItsTurn(unittest.TestCase):
         patcher = patch.object(self.limit, "wait", side_effect=wait)
         patcher.start()
         self.addCleanup(patcher.stop)
-        for target, value in ((musicbrainzngs.musicbrainz, "do_rate_limit"), (musicbrainzngs.musicbrainz.time, "sleep")):
-            patcher = patch.object(target, value, False if value == "do_rate_limit" else (lambda s: None))
+        patcher = patch.object(musicbrainzngs.musicbrainz, "do_rate_limit", False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.clock = _Clock()
+        self.sleeps = []
+        sleep = self.clock.sleep
+        self.clock.sleep = lambda seconds: (self.sleeps.append(seconds), sleep(seconds))
+        # The tests import musicbrainz_client as src.modules, the modules it uses import it
+        # as modules: the copy whose _safe_read the library calls is the one that counts
+        import sys
+        self.client = sys.modules[musicbrainzngs.musicbrainz._safe_read.__module__]
+        for client in {id(c): c for c in (musicbrainz_client, self.client)}.values():
+            patcher = patch.object(client, "time", self.clock)
             patcher.start()
             self.addCleanup(patcher.stop)
         musicbrainzngs.set_useragent("UltraSinger", "test", "https://example.invalid")
 
     def _with_opener(self, opener):
         return patch.object(musicbrainzngs.compat, "build_opener", return_value=opener)
+
+    def _deadline(self, seconds):
+        return _lookup_budget().deadline(seconds, monotonic=self.clock.monotonic)
+
+
+class TestEveryRequestWaitsItsTurn(_LibraryRequests):
+    """All requests of musicbrainzngs, to the song database and to the cover archive, and each
+    of their tries, wait their turn among all UltraSinger processes (see song_database_limit)."""
 
     def test_the_library_uses_the_turn_taking_read(self):
         installed = musicbrainzngs.musicbrainz._safe_read
@@ -1402,41 +1418,88 @@ class TestReviewFindings(unittest.TestCase):
         self.assertFalse(info.unanswered)
 
 
-class TestTriesWithinTheDeadline(TestEveryRequestWaitsItsTurn):
-    """Finding 2: after the quick lookup's deadline no try is made, also not one that
-    musicbrainzngs makes again by itself; a request already sent may end."""
-
-    def setUp(self):
-        super().setUp()
-        self.now = [0.0]
-
-    def _deadline(self, seconds):
-        return _lookup_budget().deadline(seconds, monotonic=lambda: self.now[0])
+class TestTriesWithinTheDeadline(_LibraryRequests):
+    """After the quick lookup's deadline no try is made, also not one after a transient
+    failure (findings 2 and 5); a request already sent may end. The pauses before tries again
+    are made here, and one that does not fit is not waited."""
 
     def test_no_try_after_the_deadline_with_a_free_turn(self):
         opener = _Opener(b"jpeg")
         with self._deadline(15), self._with_opener(opener):
-            self.now[0] = 16
+            self.clock.now = 16
             with self.assertRaises(musicbrainzngs.NetworkError) as raised:
                 musicbrainzngs.get_image_front("release-id")
         self.assertEqual(opener.calls, 0)
         self.assertEqual(self.turns, 0)
         self.assertIn("time of the lookup is up", musicbrainz_client._failure(raised.exception))
 
-    def test_the_library_makes_no_try_again_after_the_deadline(self):
+    def _slow_opener(self, seconds, *answers):
+        clock = self.clock
+
         class SlowOpener(_Opener):
             def open(opener, *args, **kwargs):
-                self.now[0] += 13  # a read that times out late
+                clock.now += seconds  # a read that times out late
                 return _Opener.open(opener, *args, **kwargs)
-        opener = SlowOpener(socket.timeout("timed out"), socket.timeout("timed out"), b"jpeg")
+        return SlowOpener(*answers)
+
+    def test_a_pause_that_does_not_fit_is_not_waited(self):
+        """A read that times out at 14 s: no pause of 2 s, the request fails at once."""
+        opener = self._slow_opener(14, socket.timeout("timed out"), b"jpeg")
         with self._deadline(15), self._with_opener(opener), self.assertRaises(musicbrainzngs.NetworkError):
             musicbrainzngs.get_image_front("release-id")
-        # The first try at 0 s, the second at 13 s (still in time), none at 26 s
-        self.assertEqual(opener.calls, 2)
+        self.assertEqual(opener.calls, 1)
+        self.assertEqual(self.sleeps, [])
+        self.assertEqual(self.clock.now, 14)
+
+    def test_pauses_that_fit_are_waited(self):
+        opener = self._slow_opener(3, socket.timeout("timed out"), socket.timeout("timed out"), b"jpeg")
+        with self._deadline(15), self._with_opener(opener):
+            self.assertEqual(musicbrainzngs.get_image_front("release-id"), b"jpeg")
+        # Tries at 0, 5 and 12 s (each 3 s long), pauses of 2 and 4 s between them
+        self.assertEqual(self.sleeps, [2, 4])
+        self.assertEqual(self.clock.now, 15)
+
+    def test_the_library_makes_no_try_again_after_the_deadline(self):
+        opener = self._slow_opener(13, socket.timeout("timed out"), socket.timeout("timed out"), b"jpeg")
+        with self._deadline(15), self._with_opener(opener), self.assertRaises(musicbrainzngs.NetworkError):
+            musicbrainzngs.get_image_front("release-id")
+        # The try at 0 s timed out at 13 s: the pause of 2 s does not fit in the 2 s left
+        self.assertEqual(opener.calls, 1)
+        self.assertEqual(self.sleeps, [])
+
+    def test_without_a_deadline_the_tries_are_those_of_the_library(self):
+        opener = _Opener(*[socket.timeout("timed out")] * 8)
+        with self._with_opener(opener), self.assertRaises(musicbrainzngs.NetworkError) as raised:
+            musicbrainzngs.get_image_front("release-id")
+        self.assertEqual(opener.calls, 8)
+        self.assertEqual(self.sleeps, [2, 4, 6, 8, 10, 12, 14])
+        self.assertIn("retried 8 times", str(raised.exception))
+
+    def test_a_reset_connection_is_tried_again(self):
+        reset = ConnectionResetError(104, "Connection reset by peer")
+        opener = _Opener(reset, b"jpeg")
+        with self._with_opener(opener):
+            self.assertEqual(musicbrainzngs.get_image_front("release-id"), b"jpeg")
+        self.assertEqual((opener.calls, self.sleeps), (2, [2]))
+
+    def test_the_pauses_count_as_failed_time_also_before_a_success(self):
+        opener = _Opener(socket.timeout("timed out"), socket.timeout("timed out"), b"jpeg")
+        client = self.client
+        for name, value in (("failed_seconds", 0.0), ("unanswered", False),
+                            ("budget", client.FAILED_REQUESTS_SECONDS), ("pauses", client.RETRY_PAUSES_SECONDS)):
+            setattr(client._lookup, name, value)
+            self.addCleanup(setattr, client._lookup, name, value)
+        with self._with_opener(opener):
+            result = client.__dict__["__musicbrainz_request"](lambda: musicbrainzngs.get_image_front("release-id"))
+        self.assertEqual(result, b"jpeg")
+        self.assertEqual(client._lookup.failed_seconds, 6)
 
     def test_tries_in_time_are_made(self):
         opener = _Opener(b"jpeg")
         with self._deadline(15), self._with_opener(opener):
-            self.now[0] = 14
+            self.clock.now = 14
             self.assertEqual(musicbrainzngs.get_image_front("release-id"), b"jpeg")
         self.assertEqual(opener.calls, 1)
+
+if __name__ == "__main__":
+    unittest.main()

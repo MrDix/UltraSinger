@@ -1585,9 +1585,6 @@ class TestCoverOfLiveRecording(unittest.TestCase):
                          ("https://thumb.example/info.jpg", True, "https://thumb.example/info.jpg"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestArtistOfTheChannel(unittest.TestCase):
     """A video title "A - B" without artist and track metadata: B is the artist when the
@@ -1725,3 +1722,7 @@ class TestReviewFindingsOfTheSwapRule(unittest.TestCase):
         self.assertIsNotNone(seen[0])
         self.assertIsNone(seen[1])
         self.assertIsNone(budget.remaining())
+
+
+if __name__ == "__main__":
+    unittest.main()

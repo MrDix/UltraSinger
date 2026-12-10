@@ -94,15 +94,41 @@ class TestSharedRateLimit(unittest.TestCase):
         self.addCleanup(os.close, fd)
         self.assertTrue(file_lock.try_lock(fd))
         self.addCleanup(file_lock.unlock, fd)
-        limit = self._limit(lock_wait=0.1)
+        # (a clock that only the test moves: the result does not depend on how long the
+        # waits take on a busy machine)
+        limit = self._limit(lock_wait=0.1, monotonic=lambda: 0.0)
         out = io.StringIO()
         started = time.monotonic()
         with redirect_stdout(out):
-            self.assertEqual(limit.wait(), 0.0)
+            self.assertEqual(limit.wait(), 0.0)  # all of the lock wait: the holder is stuck
             self.assertAlmostEqual(limit.wait(), 1.1)
         self.assertLess(time.monotonic() - started, 5)
+        self.assertIsNotNone(limit._file_unusable_until)
         self.assertIn("in use for too long", out.getvalue())
         self.assertEqual(out.getvalue().count("Warning"), 1)
+
+    def test_a_full_lock_wait_finds_the_holder_stuck_however_long_the_process_waited(self):
+        """The time spent for the other requests of the process counts as waiting for the
+        turn: a request that waited its whole lock wait finds the holder stuck."""
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT)
+        self.addCleanup(os.close, fd)
+        self.assertTrue(file_lock.try_lock(fd))
+        self.addCleanup(file_lock.unlock, fd)
+        now = [0.0]
+        limit = self._limit(lock_wait=0.1, monotonic=lambda: now[0])
+        class SlowLock:
+            """The lock of the other requests of the process, free only after most of the wait."""
+
+            def acquire(self, timeout=-1):
+                now[0] += 0.08
+                return True
+
+            def release(self):
+                pass
+        limit._local_lock = SlowLock()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(limit.wait(), 0.0)
+        self.assertIsNotNone(limit._file_unusable_until)
 
     def test_the_pace_goes_on_when_the_file_works_again(self):
         not_a_folder = self.folder / "file"
@@ -361,9 +387,6 @@ class TestAcrossProcesses(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")  # the shared turn, not the fallback
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 def _lookup_budget():
     import importlib
@@ -464,3 +487,7 @@ class TestTheRecordOfTheTurnFile(unittest.TestCase):
         self.assertIn("cannot be spaced out", out.getvalue())
         # The half record is no time
         self.assertEqual(self.limit.wait(), 1.1)  # (the pace within the process)
+
+
+if __name__ == "__main__":
+    unittest.main()

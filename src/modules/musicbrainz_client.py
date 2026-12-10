@@ -140,7 +140,9 @@ def __clean_string(s: str) -> str:
 # server_error_pauses, the same for server errors (see
 # SERVER_ERROR_SECONDS); unanswered, whether a request got no answer at all
 # (then "nothing found" is not known); waited, the seconds that the current
-# request waited for its turns (see song_database_limit);
+# request waited for its turns (see song_database_limit); inner_pauses, the
+# seconds of its pauses before tries again after transient failures (see
+# _safe_read);
 # cover_server_error_seconds, the seconds that server errors of the cover
 # search took (see COVER_SERVER_ERROR_SECONDS). Each pause counts at once
 # for the kind of failure that it follows. The deadline of a quick lookup is
@@ -280,17 +282,54 @@ def _expect_time_left() -> None:
         raise NoTurn("the time of the lookup is up")
 
 
-def _safe_read(opener, req, body=None, *args, **kwargs):
+def _safe_read(opener, req, body=None, max_retries=8, retry_delay_delta=2.0):
     """musicbrainzngs' ``_safe_read`` (which makes every request of it, to
-    the song database and to the cover archive), with two changes: each try
-    waits its turn among all UltraSinger processes (see song_database_limit),
-    and a server error is not tried again within it (8 times in about a
-    minute) but raised at once as NetworkError(message, HTTPError):
-    __musicbrainz_request tries it again, with longer pauses."""
-    try:
-        return _library_safe_read(_TurnTakingOpener(opener), req, body, *args, **kwargs)
-    except _ServerError as e:
-        raise musicbrainzngs.musicbrainz.NetworkError(f"HTTP {e.http_error.code}", e.http_error) from e.http_error
+    the song database and to the cover archive), with its tries made here:
+
+    - Each try waits its turn among all UltraSinger processes (see
+      song_database_limit), and none is made after a quick lookup's deadline
+      (see lookup_budget).
+    - A server error is not tried again here (the library did, 8 times in
+      about a minute) but raised at once as NetworkError(message, HTTPError):
+      __musicbrainz_request tries it again, with longer pauses.
+    - A transient failure (a read that timed out, a bad status line, an
+      unknown HTTP error, a reset connection) is tried again as the library
+      did, up to ``max_retries`` tries with pauses of 2, 4, 6 ... s; a pause
+      that does not fit in what the lookup has left is not waited: the
+      request fails at once. The pauses count as failed time (see
+      _lookup.inner_pauses).
+    """
+    turn_opener = _TurnTakingOpener(opener)
+    last = None
+    tries = 0
+    for retry_num in range(max_retries):
+        if retry_num:
+            pause = retry_num * retry_delay_delta
+            left = lookup_budget.remaining()
+            if left is not None and pause >= left:
+                break
+            slept = time.monotonic()
+            time.sleep(pause)
+            _lookup.inner_pauses = getattr(_lookup, "inner_pauses", 0.0) + time.monotonic() - slept
+        tries += 1
+        try:
+            # One try of the library: its error handling, without its own tries again
+            return _library_safe_read(turn_opener, req, body, 1, retry_delay_delta)
+        except _ServerError as e:
+            raise musicbrainzngs.musicbrainz.NetworkError(f"HTTP {e.http_error.code}", e.http_error)                 from e.http_error
+        except musicbrainzngs.musicbrainz.NetworkError as e:
+            if not _library_gave_up(e):
+                raise  # (not transient: unreachable, or no turn)
+            last = e
+    raise musicbrainzngs.musicbrainz.NetworkError(f"retried {tries} times", getattr(last, "cause", None))
+
+
+def _library_gave_up(error) -> bool:
+    """Whether the library's ``_safe_read`` ran out of tries ("retried 1
+    times", the cause the transient failure of the try), rather than failing
+    for good at once."""
+    message = getattr(error, "message", None)
+    return isinstance(message, str) and message.startswith("retried ")
 
 
 # Installed once, also when this module is imported under two names (the
@@ -371,12 +410,22 @@ def __musicbrainz_request(func, verbose: bool = True, cover: bool = False):
             charge(pause_kind, time.monotonic() - slept)
         started = time.monotonic()
         _lookup.waited = 0.0
+        _lookup.inner_pauses = 0.0
+        inner = 0.0
         try:
-            with _socket_timeout(REQUEST_TIMEOUT_SECONDS):
-                return func()
+            try:
+                with _socket_timeout(REQUEST_TIMEOUT_SECONDS):
+                    return func()
+            finally:
+                # The pauses of the tries again after transient failures (see _safe_read)
+                # count as failed time, also before a try that succeeded
+                inner = getattr(_lookup, "inner_pauses", 0.0)
+                _lookup.inner_pauses = 0.0
+                if inner:
+                    charge("failed", inner)
         except musicbrainzngs.musicbrainz.NetworkError as e:
             # Unreachable, silent, busy or broken (or no turn for it)
-            took = time.monotonic() - started
+            took = time.monotonic() - started - inner
             error = e
             if _is_server_error(_http_status(e)):
                 charge("server", took)
@@ -390,7 +439,7 @@ def __musicbrainz_request(func, verbose: bool = True, cover: bool = False):
                 pause_kind = "server"
                 continue
             charge("failed", took)
-            if took - getattr(_lookup, "waited", 0.0) >= SLOW_FAILURE_SECONDS:
+            if took + inner - getattr(_lookup, "waited", 0.0) >= SLOW_FAILURE_SECONDS:
                 # musicbrainzngs tried it again already, for up to a few minutes: the
                 # database is silent, and the lookup asks it nothing more
                 _lookup.failed_seconds = max(_lookup.failed_seconds, budget)

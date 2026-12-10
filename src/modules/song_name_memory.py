@@ -105,6 +105,12 @@ def _lock_wait() -> Optional[float]:
     return min(LOCK_WAIT_SECONDS, left) if left > 0 else None
 
 
+def _out_of_time() -> bool:
+    """Whether a quick lookup's time is up (see lookup_budget): it writes no
+    name any more."""
+    return lookup_budget.remaining() == 0
+
+
 def _failed(error: OSError) -> None:
     """A read or write of the file that failed: reported, unless only the
     time of a quick lookup ran out while it waited for the lock."""
@@ -127,13 +133,16 @@ def remember(video_id: str, song: SongInfo) -> None:
     song found and this one did not (the GUI's quick lookup asks for
     neither) are kept. The time it was found is renewed at most once in
     REFRESH_SECONDS when nothing else changes (the file is not written for
-    every lookup)."""
+    every lookup). A quick lookup writes nothing once its time is up, also
+    when it ran out while waiting for the lock or reading."""
     wait = _lock_wait()
     if not video_id or not song.artist or not song.title or wait is None:
         return
     try:
         path, lock = _paths()
         with locked_file(lock, wait):
+            if _out_of_time():
+                return
             videos = _read(path)
             entry = {field: getattr(song, field) for field in _FIELDS}
             before = videos.get(video_id) or {}
@@ -149,6 +158,8 @@ def remember(video_id: str, song: SongInfo) -> None:
             if len(videos) > MAX_VIDEOS:
                 newest = sorted(videos, key=lambda key: _saved(videos[key]), reverse=True)[:MAX_VIDEOS]
                 videos = {key: videos[key] for key in newest}
+            if _out_of_time():  # (reading took the rest of a quick lookup's time)
+                return
             _write(path, videos)
     except OSError as e:  # the settings folder or the files in it cannot be used
         _failed(e)

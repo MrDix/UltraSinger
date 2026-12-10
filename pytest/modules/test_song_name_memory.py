@@ -1,5 +1,6 @@
 """Test the song names remembered for videos."""
 
+import contextlib
 import io
 import json
 import threading
@@ -155,9 +156,6 @@ class TestWithMemory(unittest.TestCase):
         self.assertIs(song_name_memory.with_memory("", given), given)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestWithinTheQuickLookupsTime(unittest.TestCase):
     """Finding 7: the remembered names of a quick lookup do not wait longer than it has left."""
@@ -201,6 +199,32 @@ class TestWithinTheQuickLookupsTime(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 1)
         self.assertEqual(out.getvalue(), "")
 
+    def test_no_write_once_the_time_ran_out_while_reading(self):
+        """The time is asked again after the lock and before the write."""
+        now = [0.0]
+        read = song_name_memory._read
+
+        def slow_read(path):
+            now[0] = 15  # the rest of the quick lookup's time
+            return read(path)
+        with self.budget.deadline(15, monotonic=lambda: now[0]),                 patch.object(song_name_memory, "_read", side_effect=slow_read):
+            song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist"))
+        self.assertIsNone(song_name_memory.remembered("vid1"))
+        self.assertFalse((self.folder / song_name_memory.MEMORY_FILE_NAME).exists())
+
+    def test_no_read_once_the_time_ran_out_while_waiting_for_the_lock(self):
+        now = [0.0]
+        locked_file = song_name_memory.locked_file
+
+        @contextlib.contextmanager
+        def slow_lock(path, timeout):
+            with locked_file(path, timeout) as fd:
+                now[0] = 15
+                yield fd
+        with self.budget.deadline(15, monotonic=lambda: now[0]),                 patch.object(song_name_memory, "locked_file", side_effect=slow_lock),                 patch.object(song_name_memory, "_read") as read:
+            song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist"))
+        read.assert_not_called()
+
     def test_a_taken_lock_costs_no_more_than_the_time_left(self):
         import importlib
         import os
@@ -216,3 +240,7 @@ class TestWithinTheQuickLookupsTime(unittest.TestCase):
             self.assertIsNone(song_name_memory.remembered("vid1"))
         self.assertLess(time.monotonic() - started, 2)
         self.assertEqual(out.getvalue(), "")  # (the time ran out: no failure)
+
+
+if __name__ == "__main__":
+    unittest.main()

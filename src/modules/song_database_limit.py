@@ -159,7 +159,11 @@ class SharedRateLimit:
                 except NoTurn:
                     raise  # (no failure of the file, whatever raised it)
                 except LockTimeout as e:
-                    if not self._missed_lock(file_wait_started, remaining):
+                    # The time this request waited for its turn: for the other requests of
+                    # this process, then for the file, which it waited for all the time it
+                    # had left (by the timeout, whatever the clocks say)
+                    spent = (file_wait_started - started) + remaining
+                    if not self._missed_lock(started, spent):
                         # Too short a wait to tell a stuck holder from one that waits its
                         # turn: this request is not made, and the file stays in use
                         raise NoTurn(f"no turn for the request within {lock_wait:.1f} s") from e
@@ -173,14 +177,17 @@ class SharedRateLimit:
             self._local_lock.release()
 
     def _stuck_after(self) -> float:
-        """Seconds of waiting for the turn file's lock that show its holder
-        to be stuck: a holder keeps it for at most one interval, two holders
-        before this one for two (but no more than the whole lock wait)."""
+        """Seconds of waiting for a turn that show the holder of the turn
+        file's lock to be stuck: a holder keeps it for at most one interval,
+        two holders before this one for two (but no more than the whole lock
+        wait: a request that waited all of it without the lock finds the
+        holder stuck)."""
         return min(self.lock_wait, 2 * self.interval + STUCK_MARGIN_SECONDS)
 
     def _missed_lock(self, wait_started: float, waited: float) -> bool:
-        """Note a try for the turn file's lock (begun at ``wait_started``,
-        ``waited`` seconds long) that failed; whether its holder is stuck:
+        """Note a wait for the turn (begun at ``wait_started``, ``waited``
+        seconds long in all, the turn file's lock included) that did not get
+        the turn file's lock; whether its holder is stuck:
         this one wait was long enough to show it (see _stuck_after), or all
         tries have failed for STUCK_SECONDS at least (and longer than that
         wait), however short each was (the quick lookups of the GUI never
