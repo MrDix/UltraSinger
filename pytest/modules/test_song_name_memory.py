@@ -172,15 +172,34 @@ class TestWithinTheQuickLookupsTime(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.budget = importlib.import_module("modules.lookup_budget")
 
-    def test_no_time_left_leaves_the_file_alone(self):
+    def test_no_time_left_still_reads_a_free_file_once(self):
+        """The song database used up the badge's time: the name remembered by a conversion is
+        still taken when the file is free at once, and nothing is written."""
         song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist"))
         now = [0.0]
         with self.budget.deadline(15, monotonic=lambda: now[0]):
             now[0] = 15
-            self.assertIsNone(song_name_memory.remembered("vid1"))
+            self.assertEqual(song_name_memory.remembered("vid1").title, "Song Title")
             song_name_memory.remember("vid2", SongInfo(title="Song Title", artist="Artist"))
         self.assertIsNone(song_name_memory.remembered("vid2"))
-        self.assertIsNotNone(song_name_memory.remembered("vid1"))
+
+    def test_no_time_left_and_a_taken_lock(self):
+        import importlib
+        import os
+        file_lock = importlib.import_module("modules.file_lock")
+        song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist"))
+        fd = os.open(self.folder / song_name_memory.LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT)
+        self.addCleanup(os.close, fd)
+        self.assertTrue(file_lock.try_lock(fd))
+        self.addCleanup(file_lock.unlock, fd)
+        now = [0.0]
+        out = io.StringIO()
+        started = time.monotonic()
+        with self.budget.deadline(15, monotonic=lambda: now[0]), redirect_stdout(out):
+            now[0] = 15
+            self.assertIsNone(song_name_memory.remembered("vid1"))
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(out.getvalue(), "")
 
     def test_a_taken_lock_costs_no_more_than_the_time_left(self):
         import importlib

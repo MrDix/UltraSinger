@@ -395,6 +395,20 @@ class TestTurnsWithinTheLookupsTime(unittest.TestCase):
         self.assertEqual(self.clock.waits, [])
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_a_pace_that_does_not_fit_is_no_failure_of_the_file(self):
+        """A quick lookup with less than one interval left right after its own request: no
+        turn, but no pause of the file and no warning either."""
+        self.limit.wait()
+        out = io.StringIO()
+        with self._deadline(0.5), redirect_stdout(out), self.assertRaises(NoTurn):
+            self.limit.wait(3)
+        self.assertIsNone(self.limit._file_unusable_until)
+        self.assertEqual(out.getvalue(), "")
+        # The next request uses the turn file as before
+        self.clock.now += 2
+        self.limit.wait()
+        self.assertAlmostEqual(float(self.path.read_bytes()), self.clock.now)
+
     def test_a_turn_that_fits_is_taken(self):
         self.limit.wait()
         with self._deadline(15):

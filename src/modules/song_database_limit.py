@@ -144,13 +144,20 @@ class SharedRateLimit:
             if self._file_usable():
                 file_wait_started = self._monotonic()
                 remaining = max(0.0, lock_wait - (file_wait_started - started))
+                no_turn = None
                 try:
                     with locked_file(self._path(), remaining) as fd:
                         self._lock_missed_since = None
-                        # (a time that cannot be written pauses the file, see _take_turn: the turn
-                        # was had)
-                        return self._take_turn(_later(_read_time(fd), self._local_last),
-                                               lambda now: _write_time(fd, now))
+                        last = _later(_read_time(fd), self._local_last)
+                        # A pace that does not fit is no failure of the file: it is told
+                        # outside of the handlers of its errors (below)
+                        no_turn = self._no_turn_for(self._pace(last))
+                        if no_turn is None:
+                            # (a time that cannot be written pauses the file, see _take_turn:
+                            # the turn was had)
+                            return self._take_turn(last, lambda now: _write_time(fd, now))
+                except NoTurn:
+                    raise  # (no failure of the file, whatever raised it)
                 except LockTimeout as e:
                     if not self._missed_lock(file_wait_started, remaining):
                         # Too short a wait to tell a stuck holder from one that waits its
@@ -159,6 +166,8 @@ class SharedRateLimit:
                     self._file_unusable(e)
                 except OSError as e:  # the turn file cannot be used
                     self._file_unusable(e)
+                if no_turn is not None:
+                    raise no_turn
             return self._take_turn(self._local_last, lambda now: None)
         finally:
             self._local_lock.release()
@@ -195,6 +204,22 @@ class SharedRateLimit:
             return True
         return False
 
+    def _pace(self, last: float | None) -> float:
+        """Seconds until ``interval`` seconds after the request at ``last``
+        (at most ``interval``)."""
+        if last is None:
+            return 0.0
+        return min(max(0.0, last + self.interval - self._clock()), self.interval)
+
+    @staticmethod
+    def _no_turn_for(waited: float) -> NoTurn | None:
+        """NoTurn when a wait of ``waited`` seconds for the pace does not fit
+        in what the lookup has left (see ``lookup_budget``), else None."""
+        allowed = lookup_budget.remaining()
+        if allowed is not None and waited >= allowed:
+            return NoTurn(f"the lookup has {allowed:.1f} s left, the turn comes in {waited:.1f} s")
+        return None
+
     def _take_turn(self, last: float | None, write: Callable[[float], None]) -> float:
         """Wait until ``interval`` seconds after the request at ``last`` (at
         most ``interval`` seconds), then ``write`` the time of this one. A
@@ -204,12 +229,10 @@ class SharedRateLimit:
             NoTurn: That wait does not fit in what the lookup has left (see
                 ``lookup_budget``): nothing is waited for or written.
         """
-        waited = 0.0
-        if last is not None:
-            waited = min(max(0.0, last + self.interval - self._clock()), self.interval)
-        allowed = lookup_budget.remaining()
-        if allowed is not None and waited >= allowed:
-            raise NoTurn(f"the lookup has {allowed:.1f} s left, the turn comes in {waited:.1f} s")
+        waited = self._pace(last)
+        no_turn = self._no_turn_for(waited)
+        if no_turn is not None:
+            raise no_turn
         if waited > 0:
             self._sleep(waited)
         now = self._clock()

@@ -160,11 +160,15 @@ def _saved(entry: dict) -> float:
 
 
 def remembered(video_id: str) -> Optional[SongInfo]:
-    """The song name remembered for the video ``video_id``, or None (also
-    when a quick lookup has no time left for it, see _lock_wait)."""
-    wait = _lock_wait()
-    if not video_id or wait is None:
+    """The song name remembered for the video ``video_id``, or None. A
+    quick lookup without time left (see _lock_wait) still looks once, when
+    the file is free at once: the badge names a video as a conversion
+    would, also after a silent song database used up its time."""
+    if not video_id:
         return None
+    wait = _lock_wait()
+    if wait is None:
+        wait = 0.0
     try:
         path, lock = _paths()
         with locked_file(lock, wait):
