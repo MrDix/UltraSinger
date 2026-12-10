@@ -276,10 +276,11 @@ def print_help() -> None:
                                 the --ptakf_refit/--disable_ptakf_refit flags below still override it.
     --ptakf_refit               (advanced) Force the ptAKF chart refit on (overrides --chart_style)
     --disable_ptakf_refit       (advanced) Force the ptAKF chart refit off (overrides --chart_style)
-    --ptakf_refit_min_note_ms   Merge refit notes shorter than this when score-neutral >> ((default) is 100)
+    --ptakf_refit_min_note_ms   Merge refit notes shorter than this when score-neutral; one that is left and
+                                hits fewer than two beats is left out (0: keep all) >> ((default) is 100)
     --ptakf_refit_fill          (legacy) Explicitly enable refit fill (now the default)
     --disable_ptakf_refit_fill  Disable charting sung regions outside all notes (ad-libs, vocalises,
-                                melisma tails; enabled by default when the refit is on)
+                                melisma tails, as freestyle "~" lines; enabled by default when the refit is on)
     --ptakf_refit_fill_min_ms   Minimum uncharted voiced run length before it is filled >> ((default) is 300)
     --disable_score             Skip the score calculation (internal + game score) at the end of the
                                 conversion. Scoring is enabled by default
@@ -379,6 +380,12 @@ def print_help() -> None:
     --disable_line_splitting  Keep the lines as the lyrics (or the pauses found) give them. Enabled by
                             default: lines are split at pauses of the singing (0.25 s or more) and lines
                             longer than 3 s at their best pause, and repeated lines are split alike
+    --disable_notes_without_lyrics  With a segmentation model: give every note lyrics, as before. Enabled by
+                            default: notes in a gap of the lyrics (an intro vocalise, an ad-lib, a backing
+                            hook) stay without lyrics, as freestyle "~" notes in lines of their own,
+                            instead of pulling the next word onto them seconds early
+    --disable_held_note_joining  Keep a "~" note that repeats the pitch of the note before it without a rest.
+                            Enabled by default: such a note is joined to the note before
     --create_audio_chunks   Enable creation of audio chunks. Audio chunks are disabled by default.
     --disable_midi          Disable MIDI file creation. MIDI is created by default.
     --no_metadata_tags      Skip writing ID3/Vorbis tags (title/artist/year/genre/cover) to output

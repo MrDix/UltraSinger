@@ -93,6 +93,18 @@ EARLY_S = 2.0
 # words more than 1 s off fell from 4.37 % to 4.18 % (the same from 12 to 20).
 HOLD_S = 2.5
 HOLD_LOSS = 15.0
+# The first word of a line starts at most FIRST_WORD_EARLY_S before the line's
+# LRC time (after the offset): a line that starts earlier (its first word
+# stretched back over the held end of the line before) is aligned again from
+# there on, within its own end, and kept there unless the mean
+# log-probability of its tokens falls by more than FIRST_WORD_LOSS (None: no
+# bound). On the benchmark (96 songs) the share of words more than 1 s off
+# fell from 3.91 % to 3.36 %, that of first words more than 0.5 s early from
+# 8.2 % to 4.4 %; words within 0.1 s rose from 77.8 % to 78.3 % (46 songs up,
+# 13 down; bounds from 0.25 to 0.65 s and losses from 0.35 to 0.75 measured
+# about the same)
+FIRST_WORD_EARLY_S: Optional[float] = 0.5
+FIRST_WORD_LOSS = 0.5
 # Log-probability of the tokens on a frame without a usable model output
 UNUSABLE_TOKEN = -1e4
 # Line times from the words of a transcription: the sung seconds per word are
@@ -132,6 +144,13 @@ CHECKED_MOVE_S = 5.0
 # neighbour starts at most SURE_GAP_S after the end of the one before it
 # (with HOLD_S on the benchmark: 4.18 % -> 4.15 % of the words more than 1 s off)
 SURE_GAP_S = 3.0
+# A confirmed line moves (and is put back in order) only when at least this
+# many of its own words are in such sure pairs: a word heard alone pairs by
+# chance with the first word of the next line (a lone "I" before "I see"),
+# and with the pair before it counted as sure it moved a correct line 8 s.
+# On the benchmark (96 songs, with FIRST_WORD_EARLY_S) the words more than
+# 1 s off fell from 3.36 % to 3.23 % (line times changed in 8 songs)
+MOVE_OWN_WORDS = 2
 # Found lyrics that the singing does not have (another song, a few lines of
 # it only): fewer than POOR_HEARD_SHARE of the words of a transcription of at
 # least MIN_HEARD_WORDS words in a sure pair with them (see heard_share).
@@ -564,6 +583,7 @@ def _check_lines(em: _Emission, ranges: dict, lines: list[int], line_times: list
     choice = _moves(keep, placed, local)
     placements = {i: local[i] if choice[i] else placed[i] for i in keep}
     early = _early_moves(keep, placements, local, line_times, offset)
+    early += _bound_first_words(em, ranges, keep, line_times, placements, offset)
     # held lines that the hold moved, and lines moved to their window (a
     # line both held and moved counts once)
     moved = {i for i in keep if choice[i] or (i in windows and abs(placed[i].start - free[i].start) > MOVE_S)}
@@ -592,6 +612,35 @@ def _early_moves(lines: list[int], placements: dict, local: dict, line_times: li
         if not moved_now:
             return moved
         moved += moved_now
+
+
+def _bound_first_words(em: _Emission, ranges: dict, lines: list[int], line_times: list[float],
+                       placements: dict, offset: float) -> int:
+    """Aligns each line that starts more than FIRST_WORD_EARLY_S before its
+    LRC time (plus the offset) again, from there to its own end, and keeps it
+    there when the mean log-probability of its tokens falls by at most
+    FIRST_WORD_LOSS; returns how many lines it moved."""
+    if FIRST_WORD_EARLY_S is None:
+        return 0
+    moved = 0
+    for i in lines:
+        placed = placements[i]
+        bound = line_times[i] + offset - FIRST_WORD_EARLY_S
+        if placed.start >= bound:
+            continue
+        k0, k1 = ranges[i]
+        f0 = max(0, int(np.ceil(bound / em.frame_s)))
+        f1 = min(em.n_frames, int(round(placed.end / em.frame_s)))
+        if f1 - f0 <= k1 - k0:
+            continue
+        path = em.path(np.arange(k0, k1), f0, f1)
+        if path is None:
+            continue
+        again = em.placement(path, 0, k1 - k0)
+        if again.score >= placed.score - FIRST_WORD_LOSS:
+            placements[i] = again
+            moved += 1
+    return moved
 
 
 def _word_times(tokens: LyricsTokens, ranges: dict, placements: dict,
@@ -886,9 +935,11 @@ def checked_line_times(
              if (a + 1, b + 1) in pairs and lyric[keyed[a + 1]][0] == lyric[keyed[a]][0]]
     word_s = float(np.clip(statistics.median(steps), *WORD_S_RANGE)) if len(steps) >= WORD_STEPS else WORD_S
     confirmed = {}
+    own_words: dict[int, int] = {}  # line -> its words in a sure pair
     for a, b in sure:
         i, p, _ = lyric[keyed[a]]
         _, start, end = heard[b]
+        own_words[i] = own_words.get(i, 0) + 1
         if i not in confirmed and end - start <= LONG_WORD_S:
             confirmed[i] = max(0.0, start - p * word_s)
     order = sorted(confirmed)
@@ -896,6 +947,10 @@ def checked_line_times(
     if len(confirmed) < MIN_OFFSET_LINES:
         return None
     offset = statistics.median(confirmed[i] - line_times[i] for i in confirmed)
+    # Only lines with enough words of their own in sure pairs move; the others
+    # count for the offset and are checked like lines without such words
+    n_confirmed = len(confirmed)
+    confirmed = {i: t for i, t in confirmed.items() if own_words.get(i, 0) >= MOVE_OWN_WORDS}
     times = list(line_times)
     for i, t in confirmed.items():
         if abs(t - offset - line_times[i]) > CHECKED_MOVE_S:
@@ -933,7 +988,7 @@ def checked_line_times(
             # after the last confirmed line: counted on from it
             times[i] = times[prev] + (first_word[i] - first_word[prev]) * word_s
         respread += 1
-    return CheckedLineTimes([float(t) for t in times], float(offset), len(confirmed), moved, respread)
+    return CheckedLineTimes([float(t) for t in times], float(offset), n_confirmed, moved, respread)
 
 
 def passages_without_lyrics(

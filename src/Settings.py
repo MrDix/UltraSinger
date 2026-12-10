@@ -53,6 +53,8 @@ class Settings:
     segmentation_model_repo = None  # GitHub repository "owner/repo[/path]" to download the model from (cached locally); used when segmentation_model is not set. Its repository is also the one of the pitch context model and of the plugins
     segmentation_model_token = None  # Access token for a private model repository, or set ULTRASINGER_MODEL_TOKEN env var
     repository_plugins = False  # Download the plugins folder of the model repository and load its plugins (code that runs on this computer; only for a repository the user controls)
+    notes_without_lyrics = True  # With a segmentation model: notes in a gap of the lyrics may stay without lyrics (freestyle "~" notes in lines of their own) instead of pulling the next word onto them
+    join_held_repeats = True  # Join a "~" note to the note before it when it repeats its pitch without a rest
     lead_vocal_pitch = True  # With a segmentation model: note pitches from a lead-vocal stem (karaoke separation) when it kept most of the singing
     pitch_context = "off"  # off|balanced|strong: move segmentation-model notes by up to 2 semitones to the pitch their musical context suggests (needs pitch_context_model)
     pitch_context_model = None  # Path to a trained pitch context model (.npz, see tools/train_pitch_context.py); None = pitch_context.npz of the model repository, if one is set
@@ -88,7 +90,7 @@ class Settings:
     ptakf_refit = False  # Resolved from chart_style (singable->False, score->True) unless an explicit flag is passed
     ptakf_refit_explicit = False  # True once an explicit refit override flag was seen
     ptakf_refit_min_note_ms: float = 100.0  # Merge refit notes shorter than this when score-neutral
-    ptakf_refit_fill = True  # Also chart sung regions outside all notes (ad-libs, vocalises) as "~" notes (enabled by default)
+    ptakf_refit_fill = True  # Also chart sung regions outside all notes (ad-libs, vocalises) as freestyle "~" notes in lines of their own (enabled by default)
     ptakf_refit_fill_min_ms: float = 300.0  # Minimum uncharted voiced run length before it is filled
 
     # Golden notes (bonus notes worth double score in-game)

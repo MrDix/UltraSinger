@@ -283,6 +283,8 @@ def _compute_linebreak_indices(
     those of the split alone into ``pause_breaks`` (not those it makes
     for the maximum line length only). ``break_time(i)`` is the
     time of a line break after note ``i`` (see ``_merge_short_lines``).
+    Each run of notes without lyrics (``MidiSegment.no_lyrics``) gets lines
+    of its own on top of these breaks (see ``_no_lyrics_breaks``).
     """
     n = len(midi_segments)
     breaks: set[int] = set()
@@ -310,6 +312,7 @@ def _compute_linebreak_indices(
                 breaks.add(i)
             separated_word_silence = []
 
+    breaks |= _no_lyrics_breaks(midi_segments)
     before = set(breaks)
     if split_lines:
         length_breaks: set[int] = set()
@@ -320,6 +323,53 @@ def _compute_linebreak_indices(
     if split_lines and split_breaks is not None:
         # also the breaks of the safety net: its pieces are made as well
         split_breaks.update(breaks - before)
+    return breaks
+
+
+def _no_lyrics_breaks(midi_segments: list[MidiSegment]) -> set[int]:
+    """The line breaks that give each run of notes without lyrics
+    (``MidiSegment.no_lyrics``) lines of its own: before and after the run,
+    and within it at its pauses of at least ``_SPLIT_PAUSE_S`` and where a
+    piece would be longer than ``_SPLIT_LONG_LINE_S`` or than
+    ``_MAX_LINE_CHARS`` (at its longest pause). Such a run holds no word on,
+    so no word is cut there; the other line breaks never fall before a "~"."""
+    n = len(midi_segments)
+    breaks: set[int] = set()
+
+    def gap(k: int) -> float:
+        return midi_segments[k + 1].start - midi_segments[k].end
+
+    def split(a: int, b: int) -> None:
+        chars = len("".join(midi_segments[k].word for k in range(a, b + 1)).rstrip())
+        if a >= b or (midi_segments[b].end - midi_segments[a].start <= _SPLIT_LONG_LINE_S
+                      and chars <= _MAX_LINE_CHARS):
+            return
+        # the longest pause, of equal ones the one nearest the middle
+        k = max(range(a, b), key=lambda k: (round(gap(k), 3), -abs(2 * k + 1 - a - b)))
+        breaks.add(k)
+        split(a, k)
+        split(k + 1, b)
+
+    first = 0
+    while first < n:
+        if not midi_segments[first].no_lyrics:
+            first += 1
+            continue
+        last = first
+        while last + 1 < n and midi_segments[last + 1].no_lyrics:
+            last += 1
+        if first > 0:
+            breaks.add(first - 1)
+        if last < n - 1:
+            breaks.add(last)
+        start = first
+        for k in range(first, last):
+            if gap(k) >= _SPLIT_PAUSE_S:
+                breaks.add(k)
+                split(start, k)
+                start = k + 1
+        split(start, last)
+        first = last + 1
     return breaks
 
 
@@ -567,12 +617,19 @@ def _merge_short_lines(
     a neighbour across such a break, and a line that was not split does not
     join such a piece: the first words of a line of the lyrics never join
     the line before it, nor its last words the line after it. A break of
-    ``kept_breaks`` (a pause the line was split at) is never taken out.
+    ``kept_breaks`` (a pause the line was split at) is never taken out. A
+    line of notes without lyrics (``MidiSegment.no_lyrics``) neither joins a
+    neighbour nor takes one in.
     """
     n = len(midi_segments)
 
     def text(a: int, b: int) -> str:
         return "".join(midi_segments[k].word for k in range(a, b + 1)).strip()
+
+    def without_lyrics(a: int, b: int) -> bool:
+        # a line of notes without lyrics: it stays a line of its own, so it
+        # never holds a word of a line next to it on
+        return all(midi_segments[k].no_lyrics for k in range(a, b + 1))
 
     changed = True
     while changed:
@@ -580,15 +637,15 @@ def _merge_short_lines(
         bounds = sorted(breaks)
         lines = list(zip([0] + [i + 1 for i in bounds], bounds + [n - 1]))
         for k, (a, b) in enumerate(lines):
-            if len(text(a, b).replace("~", " ").split()) > max_words:
+            if len(text(a, b).replace("~", " ").split()) > max_words or without_lyrics(a, b):
                 continue
             if a == 0 or b == n - 1 or break_time(b) - break_time(a - 1) >= min_shown_s:
                 continue
             options = []
-            if k > 0:
+            if k > 0 and not without_lyrics(*lines[k - 1]):
                 pa, _ = lines[k - 1]
                 options.append((midi_segments[a].start - midi_segments[a - 1].end, a - 1, pa, b))
-            if k + 1 < len(lines):
+            if k + 1 < len(lines) and not without_lyrics(*lines[k + 1]):
                 _, nb = lines[k + 1]
                 options.append((midi_segments[b + 1].start - midi_segments[b].end, b, a, nb))
             if split_breaks and (a - 1 in split_breaks or b in split_breaks):

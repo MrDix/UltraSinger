@@ -87,7 +87,7 @@ def lock_pitches(segments: list[MidiSegment], notes) -> int:
     Returns the number of locked segments."""
     locked = 0
     for seg, note in zip(segments, notes, strict=True):
-        if note.freestyle:
+        if note.freestyle or seg.note_type == "F":
             continue
         seg.pitch_locked = note.voiced >= LOCK_VOICED_SHARE
         seg.check_midi = note.check_midi
@@ -106,6 +106,7 @@ def segment_with_model(
     force_cpu: bool = False,
     split_words: bool = True,
     heard_words: list[tuple[str, float, float]] | None = None,
+    without_lyrics: bool = True,
 ) -> ModelSegmentation | None:
     """Predict notes on the separated vocal and place the existing lyrics onto them.
 
@@ -126,7 +127,9 @@ def segment_with_model(
     whole, not in syllables. With ``heard_words``, the words of a
     transcription as (text, start s, end s), a word starts where it was heard
     when a note begins there and none where the alignment put the word (see
-    ``heard_starts``).
+    ``heard_starts``). With ``without_lyrics``, notes in a gap of the lyrics
+    may stay without them, as freestyle notes in lines of their own (see
+    ``lyrics.place_lyrics``), instead of pulling the next word onto them.
     """
     if not model_path or not os.path.isfile(model_path):
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} segmentation model not found: "
@@ -139,7 +142,9 @@ def segment_with_model(
     try:
         from modules.Segmentation.decode import decode_notes
         from modules.Segmentation.features import analyse_vocal, load_vocal, model_input
-        from modules.Segmentation.lyrics import place_lyrics, split_freestyle_at_words, syllables_from_segments
+        from modules.Segmentation.lyrics import (
+            place_lyrics, split_freestyle_at_words, syllables_from_segments, without_lyrics_count,
+        )
         from modules.Segmentation.model import predict
 
         # Read the vocal without checking first that it exists: such a check once
@@ -175,7 +180,7 @@ def segment_with_model(
                 print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the word starts were not compared with "
                       f"the transcription ({e!r})")
         notes = split_freestyle_at_words(notes, syllables)
-        segments = place_lyrics(notes, syllables)
+        segments = place_lyrics(notes, syllables, without_lyrics=without_lyrics)
         if not segments:
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} lyrics could not be placed onto the "
                   f"model notes - keeping word-based notes")
@@ -184,6 +189,10 @@ def segment_with_model(
         freestyle = sum(1 for s in segments if s.note_type == "F")
         print(f"{ULTRASINGER_HEAD} Model segmentation: {len(segments)} notes "
               f"({freestyle} freestyle, {locked} with a well-tracked pitch) from {len(syllables)} syllables")
+        unsung = without_lyrics_count(segments, notes)
+        if unsung:
+            print(f"{ULTRASINGER_HEAD} {unsung} notes in gaps of the lyrics stay without lyrics "
+                  f"(freestyle notes in lines of their own)")
         pipeline_numbers.note(pipeline_numbers.MODEL_SEGMENTATION, len(segments), freestyle, locked, len(syllables))
         if heard_starts:
             print(f"{ULTRASINGER_HEAD} {heard_starts} words start where the transcription heard them")

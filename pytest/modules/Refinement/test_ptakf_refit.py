@@ -411,3 +411,111 @@ class TestRefitNotesPtakfPitchFrames:
         refit_notes_ptakf(
             segments, "does_not_exist.wav", 120.0, pitch_frames=frames,
         )
+
+
+# ---------------------------------------------------------------------------
+# refit_notes_ptakf — octave of the note a piece was cut from, fill notes
+# ---------------------------------------------------------------------------
+
+class TestRefitOctaveAndFill:
+    """The refit keeps the pitch class the game hears, in the octave of the note
+    it was cut from; fill notes become freestyle lines of their own."""
+
+    def test_piece_keeps_the_octave_of_its_note(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="test ")]
+        frames = [{"tone": 12} for _ in range(200)]  # the detector hears C3: an octave low
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, pitch_frames=frames)
+        assert [s.note for s in result] == ["C4"]
+
+    def test_pitch_class_comes_from_the_detector(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="test ")]
+        frames = [{"tone": 2} for _ in range(200)]  # D2: the class D, nearest C4 is D4
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, pitch_frames=frames)
+        assert [s.note for s in result] == ["D4"]
+
+    def test_fill_notes_are_freestyle_lines_of_their_own(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="one "),
+                    MidiSegment(note="C4", start=3.0, end=3.5, word="two ")]
+        frames = [{"tone": 24} for _ in range(int(3.6 / ptakf_refit._HOP_SEC))]
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, fill=True, pitch_frames=frames)
+        texted = [s for s in result if s.word.strip() != "~"]
+        assert [s.word for s in texted] == ["one ", "two "]
+        fills = [s for s in result if s.word.strip() == "~"]
+        assert fills and all(s.note_type == "F" and s.word == "~ " and s.no_lyrics for s in fills)
+        # marked, not given line breaks: the writer makes their lines
+        assert not any(s.line_break_after for s in result)
+        assert not any(s.no_lyrics for s in texted)
+
+    def test_a_note_without_lyrics_stays_marked(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="~ ", note_type="F", no_lyrics=True),
+                    MidiSegment(note="C4", start=1.5, end=2.0, word="sung ")]
+        frames = [{"tone": 24} for _ in range(400)]
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, pitch_frames=frames)
+        assert result[0].no_lyrics and not result[-1].no_lyrics
+
+    def test_no_fill_inside_a_word(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="hel"),
+                    MidiSegment(note="C4", start=3.0, end=3.5, word="lo ")]
+        frames = [{"tone": 24} for _ in range(int(3.6 / ptakf_refit._HOP_SEC))]
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, fill=True, pitch_frames=frames)
+        between = [s for s in result if 1.5 < s.start < 3.0]
+        assert between == []
+
+
+class TestDropShortPieces:
+    def test_short_piece_with_one_hit_is_left_out(self):
+        from modules.Refinement.ptakf_refit import _drop_short_pieces
+        tones = [10, 10, 10, 10, 5, 7, 12, 12, 12, 12]
+        segs = [(0, 4, 46), (4, 2, 41), (6, 4, 48)]  # the middle piece hits 1 of its 2 beats
+        assert _drop_short_pieces(segs, tones, 3.0) == [(0, 4, 46), (6, 4, 48)]
+
+    def test_the_first_piece_and_long_pieces_stay(self):
+        from modules.Refinement.ptakf_refit import _drop_short_pieces
+        tones = [5, 7, 10, 10, 10, 10]
+        segs = [(0, 2, 41), (2, 4, 46)]
+        assert _drop_short_pieces(segs, tones, 3.0) == segs
+        assert _drop_short_pieces(segs, tones, 0.0) == segs
+
+
+class TestFillOctaveAfterNotesWithoutLyrics:
+    def test_a_note_without_lyrics_sets_the_octave_of_the_fill_after_it(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="one "),
+                    MidiSegment(note="C5", start=1.6, end=2.0, word="~ ", note_type="F", no_lyrics=True)]
+        frames = [{"tone": 12} for _ in range(int(3.6 / ptakf_refit._HOP_SEC))]  # class C everywhere
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, fill=True, pitch_frames=frames)
+        fills_after = [s for s in result if s.start > 2.0 and s.no_lyrics]
+        assert fills_after and all(s.note == "C5" for s in fills_after)
+
+
+class TestNoFillInsideAWord:
+    """A fill run never stands where it would cut a word: also not before a "~" that holds the
+    word before it on, when that word's last note already ends with a space."""
+
+    @staticmethod
+    def _refit(second_word):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="one "),
+                    MidiSegment(note="C4", start=3.0, end=3.5, word=second_word)]
+        frames = [{"tone": 24} for _ in range(int(3.6 / ptakf_refit._HOP_SEC))]  # voiced everywhere
+        return refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, fill=True, pitch_frames=frames)
+
+    def test_no_fill_before_a_continuation_of_the_word(self):
+        result = self._refit("~ ")
+        assert [s for s in result if 1.5 < s.start < 3.0] == []
+
+    def test_the_fill_stays_before_a_new_word(self):
+        result = self._refit("two ")
+        between = [s for s in result if 1.5 < s.start < 3.0]
+        assert between and all(s.no_lyrics and s.note_type == "F" for s in between)
+
+    def test_the_predicate(self):
+        from modules.Refinement.ptakf_refit import _fill_cuts_a_word
+        word_end = [0, 4, "C4", "one ", ":", False, False, False]
+        mid_word = [0, 4, "C4", "hel", ":", False, False, False]
+        hold = [8, 4, "C4", "~ ", ":", False, False, False]
+        no_lyrics = [8, 4, "C4", "~ ", "F", False, False, True]
+        new_word = [8, 4, "C4", "two ", ":", False, False, False]
+        assert _fill_cuts_a_word(mid_word, new_word)
+        assert _fill_cuts_a_word(word_end, hold)
+        assert not _fill_cuts_a_word(word_end, no_lyrics)
+        assert not _fill_cuts_a_word(word_end, new_word)
+        assert not _fill_cuts_a_word(None, new_word) and not _fill_cuts_a_word(word_end, None)

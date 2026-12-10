@@ -14,6 +14,7 @@ from src.modules.Midi.midi_creator import (
     confidence_weighted_median_note,
     create_midi_segments_from_transcribed_data,
     find_nearest_index,
+    join_held_repeats,
 )
 from src.modules.Pitcher.pitched_data import PitchedData
 
@@ -895,6 +896,76 @@ class TestCreateMidiSegmentsFromTranscribedData(unittest.TestCase):
     def test_empty_transcription_gives_no_notes(self):
         pitched = PitchedData([0.0, 0.016], [440.0, 440.0], [0.9, 0.9])
         self.assertEqual(create_midi_segments_from_transcribed_data([], pitched), [])
+
+
+
+class TestJoinHeldRepeats(unittest.TestCase):
+    """A "~" on the pitch of the note before it, without a rest, joins that note."""
+
+    def test_same_pitch_without_rest_joins(self):
+        segs = [MidiSegment("C4", 0.0, 0.5, "mind"), MidiSegment("C4", 0.5, 0.9, "~ "),
+                MidiSegment("D4", 1.0, 1.4, "now ")]
+        out, joined = join_held_repeats(segs)
+        self.assertEqual(joined, 1)
+        self.assertEqual([(s.word, s.start, s.end) for s in out], [("mind ", 0.0, 0.9), ("now ", 1.0, 1.4)])
+
+    def test_other_pitch_rest_or_type_stays(self):
+        segs = [MidiSegment("C4", 0.0, 0.5, "a"), MidiSegment("D4", 0.5, 0.9, "~"),  # other pitch
+                MidiSegment("D4", 1.2, 1.4, "~"),  # after a rest
+                MidiSegment("D4", 1.4, 1.6, "~ ", "F"),  # freestyle
+                MidiSegment("D4", 1.6, 1.8, "b ")]  # a syllable of its own
+        out, joined = join_held_repeats(segs)
+        self.assertEqual(joined, 0)
+        self.assertEqual(len(out), 5)
+
+    def test_a_chain_joins_into_one_note_with_its_line_break(self):
+        segs = [MidiSegment("E4", 0.0, 0.3, "oh"), MidiSegment("E4", 0.32, 0.6, "~"),
+                MidiSegment("E4", 0.62, 0.9, "~ ", line_break_after=True), MidiSegment("E4", 1.5, 1.8, "yes ")]
+        out, joined = join_held_repeats(segs)
+        self.assertEqual(joined, 2)
+        self.assertEqual(out[0].word, "oh ")
+        self.assertAlmostEqual(out[0].end, 0.9)
+        self.assertTrue(out[0].line_break_after)
+        self.assertEqual(out[1].word, "yes ")
+
+
+class TestSurePitchKeepsOctave(unittest.TestCase):
+    """Notes whose pitch two tracks agree on keep their octave in the octave passes."""
+
+    @staticmethod
+    def _phrase_high(sure):
+        # a middle part around C4, then a phrase an octave above the song's middle (C5..E5)
+        segs = [MidiSegment(librosa.midi_to_note(60 + k % 3), 0.5 * k, 0.5 * k + 0.4, "la ") for k in range(12)]
+        high = [MidiSegment(librosa.midi_to_note(72 + k % 3), 6.0 + 0.5 * k, 6.4 + 0.5 * k, "la ") for k in range(3)]
+        for s in high:
+            s.pitch_locked = sure
+            s.check_midi = int(librosa.note_to_midi(s.note)) if sure else None
+        return segs + high
+
+    def test_phrase_of_sure_notes_is_not_folded(self):
+        segs = correct_octave_outliers(self._phrase_high(True), phrase_aware=True)
+        self.assertEqual([int(librosa.note_to_midi(s.note)) for s in segs[-3:]], [72, 73, 74])
+
+    def test_unconfirmed_phrase_is_moved_as_before(self):
+        segs = correct_octave_outliers(self._phrase_high(False), phrase_aware=True)
+        self.assertNotEqual([int(librosa.note_to_midi(s.note)) for s in segs[-3:]], [72, 73, 74])
+
+    def test_a_check_pitch_in_another_octave_confirms_nothing(self):
+        from src.modules.Midi.midi_creator import _sure_pitch
+        seg = MidiSegment("C5", 0.0, 0.5, "la ")
+        seg.pitch_locked, seg.check_midi = True, 60
+        self.assertFalse(_sure_pitch(seg, 72))
+        self.assertTrue(_sure_pitch(seg, 61))
+
+
+class TestJoinAcrossLines(unittest.TestCase):
+
+    def test_no_join_across_a_line_break(self):
+        segs = [MidiSegment("C4", 0.0, 0.5, "mind", line_break_after=True), MidiSegment("C4", 0.5, 0.9, "~ ")]
+        out, joined = join_held_repeats(segs)
+        self.assertEqual(joined, 0)
+        self.assertEqual(len(out), 2)
+        self.assertTrue(out[0].line_break_after)
 
 
 if __name__ == "__main__":

@@ -607,7 +607,7 @@ class TestSegmenter:
         monkeypatch.setattr(feats, "load_vocal", lambda p: np.zeros(16000, np.float32))
         monkeypatch.setattr(feats, "analyse_vocal", lambda y: _analysis(200))
         monkeypatch.setattr(dec, "decode_notes", lambda *a, **k: _notes((0.0, 0.5)))
-        monkeypatch.setattr(seg_lyrics, "place_lyrics", lambda notes, syl: [])
+        monkeypatch.setattr(seg_lyrics, "place_lyrics", lambda notes, syl, **kwargs: [])
         assert segmenter.segment_with_model([_seg("hello ", 0, 1)], str(vocal), str(model), "en") is None
 
     def test_success_path(self, tmp_path, monkeypatch, fake_hyphen):

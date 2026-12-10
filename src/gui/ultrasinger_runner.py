@@ -591,6 +591,10 @@ class UltraSingerRunner(QObject):
             args.append("--disable_phoneme_word_starts")
         if config.get("disable_heard_word_starts"):
             args.append("--disable_heard_word_starts")
+        if config.get("disable_notes_without_lyrics"):
+            args.append("--disable_notes_without_lyrics")
+        if config.get("disable_held_note_joining"):
+            args.append("--disable_held_note_joining")
         if config.get("disable_denoise_track_noise"):
             args.append("--disable_denoise_track_noise")
         if not config.get("hyphenation", True):

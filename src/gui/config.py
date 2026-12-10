@@ -52,6 +52,8 @@ _DEFAULTS = {
     "disable_onset_correction": False,
     "disable_phoneme_word_starts": False,
     "disable_heard_word_starts": False,
+    "disable_notes_without_lyrics": False,
+    "disable_held_note_joining": False,
     "disable_denoise_track_noise": False,
     "denoise_nr": 20,
     "denoise_nf": -80,
