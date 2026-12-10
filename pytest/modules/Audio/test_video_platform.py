@@ -1585,5 +1585,144 @@ class TestCoverOfLiveRecording(unittest.TestCase):
                          ("https://thumb.example/info.jpg", True, "https://thumb.example/info.jpg"))
 
 
+
+class TestArtistOfTheChannel(unittest.TestCase):
+    """A video title "A - B" without artist and track metadata: B is the artist when the
+    channel is named after B and not after A."""
+
+    @staticmethod
+    def _names(title, channel):
+        artist, track, _, _ = video_platform.video_title_from_info(
+            {"title": title, "channel": channel}, verbose=False)
+        return artist, track
+
+    def test_artist_before_the_dash(self):
+        self.assertEqual(self._names("Some Artist - Song Title", "Some Artist"), ("Some Artist", "Song Title"))
+
+    def test_artist_after_the_dash(self):
+        self.assertEqual(self._names("Song Title - Some Artist", "Some Artist"), ("Some Artist", "Song Title"))
+        self.assertEqual(self._names("Song Title - Some Artist (Official Video)", "SomeArtistVEVO"),
+                         ("Some Artist", "Song Title"))
+
+    def test_a_channel_named_after_neither(self):
+        self.assertEqual(self._names("Song Title - Some Artist", "Music Label Records"),
+                         ("Song Title", "Some Artist"))
+        self.assertEqual(self._names("Song Title - Some Artist", ""), ("Song Title", "Some Artist"))
+
+    def test_a_channel_named_after_both(self):
+        self.assertEqual(self._names("Echo - Echo Live", "Echo"), ("Echo", "Echo Live"))
+
+    def test_a_channel_with_more_words_is_no_match(self):
+        for channel in ("Blue Sky Music", "Blue Sky Live", "Blue Sky Records"):
+            with self.subTest(channel=channel):
+                self.assertEqual(self._names("Main Singer - Blue Sky", channel), ("Main Singer", "Blue Sky"))
+
+    def test_a_curator_channel_in_capitals(self):
+        self.assertEqual(self._names("Main Singer - Home", "HOME"), ("Main Singer", "Home"))
+        # An artist whose name is written in capitals in the title as well
+        self.assertEqual(self._names("Home - BAND", "BAND"), ("BAND", "Home"))
+
+    def test_a_channel_without_letters_or_digits(self):
+        for channel in ("???", "✨✨", "- - -"):
+            with self.subTest(channel=channel):
+                self.assertEqual(self._names("Main Singer - !!!", channel), ("Main Singer", "!!!"))
+
+    def test_an_artist_channel_of_several_words_in_capitals(self):
+        self.assertEqual(self._names("Blue Sky - Main Singer", "MAIN SINGER"), ("Main Singer", "Blue Sky"))
+
+    def test_one_of_several_artists_is_the_channel(self):
+        for artist in ("Main Singer feat. Blue Sky", "Main Singer & Blue Sky", "Main Singer, Blue Sky",
+                       "Main Singer x Blue Sky", "Main Singer and Blue Sky"):
+            with self.subTest(artist=artist):
+                self.assertEqual(self._names(f"{artist} - Blue Sky", "Blue Sky"), (artist, "Blue Sky"))
+
+    def test_metadata_wins(self):
+        artist, track, _, _ = video_platform.video_title_from_info(
+            {"title": "Song Title - Some Artist", "channel": "Song Title",
+             "artist": "Some Artist", "track": "Song Title"}, verbose=False)
+        self.assertEqual((artist, track), ("Some Artist", "Song Title"))
+
+
+class TestRememberedSongName(unittest.TestCase):
+    """The name that the song database gave a video stands in when it does not answer a later
+    lookup of the same video."""
+
+    def test_a_later_lookup_without_an_answer(self):
+        found = SongInfo(title="Song Title", artist="Some Artist", year="1999", found=True)
+        given = SongInfo(title="Some Artist", artist="Song Title", unanswered=True)
+        out = io.StringIO()
+        with patch.object(video_platform, "search_musicbrainz", side_effect=[found, given]), redirect_stdout(out):
+            first = video_platform.find_song("Song Title", "Some Artist", "Song Title - Some Artist (Live)",
+                                             video_id="vid1")
+            second = video_platform.find_song("Song Title", "Some Artist", "Song Title - Some Artist (Live)",
+                                              video_id="vid1")
+        self.assertEqual((first.artist, first.title), ("Some Artist", "Song Title (Live)"))
+        # The live mark still comes from the video title
+        self.assertEqual((second.artist, second.title, second.year), ("Some Artist", "Song Title (Live)", "1999"))
+        self.assertIn("found before", out.getvalue())
+
+    def test_another_video_is_named_as_given(self):
+        found = SongInfo(title="Song Title", artist="Some Artist", found=True)
+        given = SongInfo(title="Other Title", artist="Other Artist", unanswered=True)
+        with patch.object(video_platform, "search_musicbrainz", side_effect=[found, given]), \
+                redirect_stdout(io.StringIO()):
+            video_platform.find_song("Some Artist", "Song Title", "Some Artist - Song Title", video_id="vid1")
+            other = video_platform.find_song("Other Artist", "Other Title", "Other Artist - Other Title",
+                                             video_id="vid2")
+        self.assertEqual((other.artist, other.title), ("Other Artist", "Other Title"))
+
+    def test_the_key_names_the_site(self):
+        from src.modules.song_name_memory import video_key
+        self.assertEqual(video_key({"id": "abc", "extractor_key": "SiteA"}), "SiteA:abc")
+        self.assertEqual(video_key({"id": "abc"}), "abc")
+        self.assertEqual(video_key({"extractor_key": "SiteA"}), "")
+
+    def test_the_download_passes_the_video_key(self):
+        with patch.object(video_platform, "find_song", side_effect=RuntimeError("stop")) as find, \
+                patch.object(video_platform, "get_video_info",
+                             return_value={"title": "A - B", "id": "vid9", "extractor_key": "SiteA"}), \
+                self.assertRaises(RuntimeError):
+            video_platform.download_from_video_platform("https://fakeUrl", "out")
+        self.assertEqual(find.call_args.kwargs["video_id"], "SiteA:vid9")
+
+    def test_the_download_passes_the_video_id(self):
+        with patch.object(video_platform, "find_song", side_effect=RuntimeError("stop")) as find, \
+                patch.object(video_platform, "get_video_info", return_value={"title": "A - B", "id": "vid9"}), \
+                self.assertRaises(RuntimeError):
+            video_platform.download_from_video_platform("https://fakeUrl", "out")
+        self.assertEqual(find.call_args.kwargs["video_id"], "vid9")
+
+
+class TestReviewFindingsOfTheSwapRule(unittest.TestCase):
+    """Finding 1: the names of several artists are split at whole words only."""
+
+    def test_featuring_is_split_whole(self):
+        self.assertEqual(video_platform._COLLABORATION_RE.split("Main Singer featuring Blue Sky"),
+                         ["Main Singer", "Blue Sky"])
+        self.assertEqual(TestArtistOfTheChannel._names("Main Singer featuring Blue Sky - Blue Sky", "Blue Sky"),
+                         ("Main Singer featuring Blue Sky", "Blue Sky"))
+
+    def test_a_name_with_feat_inside_is_not_split(self):
+        self.assertEqual(video_platform._COLLABORATION_RE.split("Feathers"), ["Feathers"])
+        self.assertEqual(TestArtistOfTheChannel._names("Feathers - Hers", "Hers"), ("Hers", "Feathers"))
+
+    def test_the_quick_lookup_of_a_video_has_one_deadline_for_all(self):
+        """Finding 7: the remembered names are part of the quick lookup's deadline."""
+        import importlib
+        budget = importlib.import_module("modules.lookup_budget")
+        seen = []
+
+        def with_memory(video_id, song, quick=False):
+            seen.append(budget.remaining())
+            return song
+        with patch.object(video_platform, "search_musicbrainz", return_value=SongInfo(title="T", artist="A")), \
+                patch.object(video_platform, "with_memory", side_effect=with_memory):
+            video_platform.find_song("A", "T", "A - T", quick=True, video_id="vid1")
+            video_platform.find_song("A", "T", "A - T", quick=False, video_id="vid1")
+        self.assertIsNotNone(seen[0])
+        self.assertIsNone(seen[1])
+        self.assertIsNone(budget.remaining())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -269,10 +269,12 @@ class _FormatProbeWorker(QObject):
         """
         try:
             from modules.Audio.video_platform import find_song, video_title_from_info
+            from modules.song_name_memory import video_key
             from modules.lrclib_client import find_lyrics, other_recording
             artist, title, video_title, _language = video_title_from_info(info, verbose=False)
             song = find_song(artist, title, video_title, quick=True, duration=duration,
-                             description=info.get("description") or "")
+                             description=info.get("description") or "",
+                             video_id=video_key(info))
             if self._cancelled:  # no lyrics lookup any more
                 return ""
             if not song.artist or not song.title:
