@@ -44,6 +44,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from modules import lookup_budget
 from modules.console_colors import ULTRASINGER_HEAD, gold_highlighted
 from modules.file_lock import LockTimeout, locked_file
 
@@ -120,11 +121,22 @@ class SharedRateLimit:
         the turn file's, after which the turn is kept within this process,
         and that of the other requests of this process.
 
+        Within a lookup with a deadline (see ``lookup_budget``), the locks are
+        waited for no longer than it has left, and a turn whose wait for the
+        pace does not fit in what is left then is not taken.
+
         Raises:
             NoTurn: The other requests of this process kept their lock for
-                ``lock_wait`` seconds: this one is not to be made.
+                ``lock_wait`` seconds, or the lookup's time is up or does not
+                leave the wait for the pace: this one is not to be made (and
+                no turn is taken for it).
         """
         lock_wait = self.lock_wait if lock_wait is None else max(0.0, min(lock_wait, self.lock_wait))
+        allowed = lookup_budget.remaining()
+        if allowed is not None:
+            if allowed <= 0:
+                raise NoTurn("the time of the lookup is up")
+            lock_wait = min(lock_wait, allowed)
         started = self._monotonic()
         if not self._local_lock.acquire(timeout=lock_wait):
             raise NoTurn(f"no turn for the request within {lock_wait:.0f} s")
@@ -135,7 +147,8 @@ class SharedRateLimit:
                 try:
                     with locked_file(self._path(), remaining) as fd:
                         self._lock_missed_since = None
-                        # (a time that cannot be written is reported, see _take_turn: the turn was had)
+                        # (a time that cannot be written pauses the file, see _take_turn: the turn
+                        # was had)
                         return self._take_turn(_later(_read_time(fd), self._local_last),
                                                lambda now: _write_time(fd, now))
                 except LockTimeout as e:
@@ -184,18 +197,27 @@ class SharedRateLimit:
 
     def _take_turn(self, last: float | None, write: Callable[[float], None]) -> float:
         """Wait until ``interval`` seconds after the request at ``last`` (at
-        most ``interval`` seconds), then ``write`` the time of this one."""
+        most ``interval`` seconds), then ``write`` the time of this one. A
+        time that cannot be written makes the turn file unusable for a while.
+
+        Raises:
+            NoTurn: That wait does not fit in what the lookup has left (see
+                ``lookup_budget``): nothing is waited for or written.
+        """
         waited = 0.0
         if last is not None:
             waited = min(max(0.0, last + self.interval - self._clock()), self.interval)
-            if waited > 0:
-                self._sleep(waited)
+        allowed = lookup_budget.remaining()
+        if allowed is not None and waited >= allowed:
+            raise NoTurn(f"the lookup has {allowed:.1f} s left, the turn comes in {waited:.1f} s")
+        if waited > 0:
+            self._sleep(waited)
         now = self._clock()
         self._local_last = now
         try:
             write(now)
         except OSError as e:
-            self._report(e)
+            self._file_unusable(e)
         return waited
 
     def _report(self, error: Exception) -> None:
@@ -207,12 +229,20 @@ class SharedRateLimit:
               f"spaced out with other UltraSinger processes ({why}) - this process keeps its own pace")
 
 
+# The record of the turn file: the time of the last request, ended by a line
+# break. Without the line break it is no record (a write that broke off).
+_RECORD_END = b"\n"
+
+
 def _read_time(fd: int) -> float | None:
-    """The time in the turn file, or None when it holds none."""
+    """The time in the turn file, or None when it holds none (also half a
+    record, or one of an older form)."""
     os.lseek(fd, 0, os.SEEK_SET)
     data = os.read(fd, 64)
+    if not data.endswith(_RECORD_END) or data.count(_RECORD_END) != 1:
+        return None
     try:
-        value = float(data.decode("ascii").strip())
+        value = float(data[:-len(_RECORD_END)].decode("ascii"))
     except (UnicodeDecodeError, ValueError):
         return None
     return value if value == value and value not in (float("inf"), float("-inf")) else None
@@ -224,9 +254,20 @@ def _later(a: float | None, b: float | None) -> float | None:
 
 
 def _write_time(fd: int, now: float) -> None:
+    """Write the record of the time ``now`` (see _RECORD_END), all of it.
+
+    Raises:
+        OSError: It could not be written whole.
+    """
+    record = f"{now:.6f}".encode("ascii") + _RECORD_END
     os.lseek(fd, 0, os.SEEK_SET)
     os.ftruncate(fd, 0)
-    os.write(fd, f"{now:.6f}".encode("ascii"))
+    written = 0
+    while written < len(record):
+        count = os.write(fd, record[written:])
+        if count <= 0:
+            raise OSError(f"the turn file took {written} of {len(record)} bytes")
+        written += count
 
 
 def _turn_file() -> Path:

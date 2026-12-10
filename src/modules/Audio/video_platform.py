@@ -22,7 +22,7 @@ from modules.ProcessData import MediaInfo
 from modules.Audio.bpm import get_bpm_from_file
 from modules.console_colors import ULTRASINGER_HEAD, gold_highlighted, red_highlighted
 from modules.Image.image_helper import save_image
-from modules.musicbrainz_client import SongInfo, search_musicbrainz
+from modules.musicbrainz_client import SongInfo, quick_lookup_deadline, search_musicbrainz
 from modules.name_matching import (
     artist_from_channel,
     is_special_version,
@@ -428,7 +428,7 @@ def ordered_by_channel(artist: str, title: str, channel: str) -> tuple[str, str]
 
 
 # What joins the names of several artists
-_COLLABORATION_RE = re.compile(r"\s*(?:,|&|\+|\bx\b|\band\b|\bfeat\.?|\bft\.?|\bfeaturing\b)\s*", re.IGNORECASE)
+_COLLABORATION_RE = re.compile(r"\s*(?:,|&|\+|\b(?:x|and|featuring|feat|ft)\b\.?)\s*", re.IGNORECASE)
 
 
 def _same_name(name: str, channel_artist: str) -> bool:
@@ -468,7 +468,9 @@ def find_song(artist: str, title: str, video_title: str, quick: bool = False,
     ``video_id`` (its key, see ``song_name_memory.video_key``): when it does
     not answer a later lookup of the same video, that name is taken instead
     of the one given."""
-    song_info = with_memory(video_id, search_musicbrainz(title, artist, quick=quick, duration=duration), quick)
+    # A quick lookup ends within its deadline, the remembered names included
+    with quick_lookup_deadline(quick):
+        song_info = with_memory(video_id, search_musicbrainz(title, artist, quick=quick, duration=duration), quick)
 
     # The song database may re-introduce suffixes that were already stripped
     # from the yt-dlp metadata (e.g. "(live)" when the video is not actually

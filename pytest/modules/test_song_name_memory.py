@@ -3,6 +3,7 @@
 import io
 import json
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -156,3 +157,43 @@ class TestWithMemory(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWithinTheQuickLookupsTime(unittest.TestCase):
+    """Finding 7: the remembered names of a quick lookup do not wait longer than it has left."""
+
+    def setUp(self):
+        import importlib
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        patcher = patch.object(song_name_memory, "settings_dir", lambda: self.folder)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.budget = importlib.import_module("modules.lookup_budget")
+
+    def test_no_time_left_leaves_the_file_alone(self):
+        song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist"))
+        now = [0.0]
+        with self.budget.deadline(15, monotonic=lambda: now[0]):
+            now[0] = 15
+            self.assertIsNone(song_name_memory.remembered("vid1"))
+            song_name_memory.remember("vid2", SongInfo(title="Song Title", artist="Artist"))
+        self.assertIsNone(song_name_memory.remembered("vid2"))
+        self.assertIsNotNone(song_name_memory.remembered("vid1"))
+
+    def test_a_taken_lock_costs_no_more_than_the_time_left(self):
+        import importlib
+        import os
+        file_lock = importlib.import_module("modules.file_lock")
+        song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist"))
+        fd = os.open(self.folder / song_name_memory.LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT)
+        self.addCleanup(os.close, fd)
+        self.assertTrue(file_lock.try_lock(fd))
+        self.addCleanup(file_lock.unlock, fd)
+        out = io.StringIO()
+        started = time.monotonic()
+        with self.budget.deadline(0.3), redirect_stdout(out):
+            self.assertIsNone(song_name_memory.remembered("vid1"))
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(out.getvalue(), "")  # (the time ran out: no failure)

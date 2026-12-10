@@ -1694,3 +1694,34 @@ class TestRememberedSongName(unittest.TestCase):
                 self.assertRaises(RuntimeError):
             video_platform.download_from_video_platform("https://fakeUrl", "out")
         self.assertEqual(find.call_args.kwargs["video_id"], "vid9")
+
+
+class TestReviewFindingsOfTheSwapRule(unittest.TestCase):
+    """Finding 1: the names of several artists are split at whole words only."""
+
+    def test_featuring_is_split_whole(self):
+        self.assertEqual(video_platform._COLLABORATION_RE.split("Main Singer featuring Blue Sky"),
+                         ["Main Singer", "Blue Sky"])
+        self.assertEqual(TestArtistOfTheChannel._names("Main Singer featuring Blue Sky - Blue Sky", "Blue Sky"),
+                         ("Main Singer featuring Blue Sky", "Blue Sky"))
+
+    def test_a_name_with_feat_inside_is_not_split(self):
+        self.assertEqual(video_platform._COLLABORATION_RE.split("Feathers"), ["Feathers"])
+        self.assertEqual(TestArtistOfTheChannel._names("Feathers - Hers", "Hers"), ("Hers", "Feathers"))
+
+    def test_the_quick_lookup_of_a_video_has_one_deadline_for_all(self):
+        """Finding 7: the remembered names are part of the quick lookup's deadline."""
+        import importlib
+        budget = importlib.import_module("modules.lookup_budget")
+        seen = []
+
+        def with_memory(video_id, song, quick=False):
+            seen.append(budget.remaining())
+            return song
+        with patch.object(video_platform, "search_musicbrainz", return_value=SongInfo(title="T", artist="A")), \
+                patch.object(video_platform, "with_memory", side_effect=with_memory):
+            video_platform.find_song("A", "T", "A - T", quick=True, video_id="vid1")
+            video_platform.find_song("A", "T", "A - T", quick=False, video_id="vid1")
+        self.assertIsNotNone(seen[0])
+        self.assertIsNone(seen[1])
+        self.assertIsNone(budget.remaining())

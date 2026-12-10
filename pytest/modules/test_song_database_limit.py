@@ -73,7 +73,7 @@ class TestSharedRateLimit(unittest.TestCase):
                 self.clock.now += 10
 
     def test_a_clock_set_back_does_not_block_for_long(self):
-        self.path.write_text(f"{self.clock.now + 3600:.6f}")
+        self.path.write_bytes(f"{self.clock.now + 3600:.6f}\n".encode("ascii"))
         self.assertAlmostEqual(self._limit().wait(), 1.1)
         # and the time of this request replaces the one in the future
         self.assertAlmostEqual(float(self.path.read_text()), self.clock.now)
@@ -363,3 +363,90 @@ class TestAcrossProcesses(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _lookup_budget():
+    import importlib
+    return importlib.import_module("modules.lookup_budget")
+
+
+class TestTurnsWithinTheLookupsTime(unittest.TestCase):
+    """Finding 5: a turn whose wait for the pace does not fit in what the lookup has left is
+    not taken: nothing is waited for or written."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "turn.lock"
+        self.clock = _Clock()
+        self.limit = SharedRateLimit(lambda: self.path, interval=1.1, clock=self.clock.time, sleep=self.clock.sleep)
+        self.now = [0.0]
+
+    def _deadline(self, seconds):
+        return _lookup_budget().deadline(seconds, monotonic=lambda: self.now[0])
+
+    def test_the_wait_for_the_pace_must_fit(self):
+        self.limit.wait()  # the request before, just now
+        before = self.path.read_bytes()
+        with self._deadline(15):
+            self.now[0] = 14.1  # 0.9 s left, the turn comes in 1.1 s
+            with self.assertRaises(NoTurn):
+                self.limit.wait()
+        self.assertEqual(self.clock.waits, [])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_a_turn_that_fits_is_taken(self):
+        self.limit.wait()
+        with self._deadline(15):
+            self.now[0] = 13
+            self.assertAlmostEqual(self.limit.wait(), 1.1)
+
+    def test_no_turn_once_the_time_is_up(self):
+        with self._deadline(15):
+            self.now[0] = 15
+            with self.assertRaises(NoTurn):
+                self.limit.wait()
+        self.assertFalse(self.path.exists())
+
+
+class TestTheRecordOfTheTurnFile(unittest.TestCase):
+    """Finding 6: the time is written whole, and half a record is no record."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "turn.lock"
+        self.clock = _Clock()
+        self.limit = SharedRateLimit(lambda: self.path, interval=1.1, clock=self.clock.time, sleep=self.clock.sleep)
+
+    def test_half_a_record_is_no_request_before(self):
+        for content in (b"1000.0", b"10", b"1000.000000\n1000.0\n", b"\n"):
+            with self.subTest(content=content):
+                self.path.write_bytes(content)
+                self.assertEqual(self.limit.wait(), 0.0)
+                self.clock.now += 10
+
+    def test_a_short_write_goes_on_until_the_record_is_whole(self):
+        import importlib
+        limit_module = importlib.import_module("src.modules.song_database_limit")
+        write = os.write
+        with patch.object(limit_module.os, "write", side_effect=lambda fd, data: write(fd, data[:3])):
+            self.limit.wait()
+        self.assertEqual(self.path.read_bytes(), f"{self.clock.now:.6f}\n".encode("ascii"))
+
+    def test_a_record_that_cannot_be_written_whole_makes_the_file_unusable(self):
+        import importlib
+        limit_module = importlib.import_module("src.modules.song_database_limit")
+        write = os.write
+        calls = []
+
+        def stalling(fd, data):
+            calls.append(1)
+            return write(fd, data[:3]) if len(calls) == 1 else 0
+        out = io.StringIO()
+        with patch.object(limit_module.os, "write", side_effect=stalling), redirect_stdout(out):
+            self.limit.wait()
+        self.assertIsNotNone(self.limit._file_unusable_until)
+        self.assertIn("cannot be spaced out", out.getvalue())
+        # The half record is no time
+        self.assertEqual(self.limit.wait(), 1.1)  # (the pace within the process)

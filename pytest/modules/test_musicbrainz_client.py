@@ -1345,3 +1345,98 @@ class TestCoverRequests(unittest.TestCase):
         # No list of the release without a front cover, and no request after the first cover
         self.assertEqual(front.call_count, 2)
         image_list.assert_called_once_with('r1')
+
+
+def _lookup_budget():
+    """The lookup_budget module that musicbrainz_client uses (imported as modules.lookup_budget)."""
+    import importlib
+    return importlib.import_module("modules.lookup_budget")
+
+
+class TestReviewFindings(unittest.TestCase):
+    """Budgets and deadlines, by the scenarios of the review."""
+
+    def setUp(self):
+        self.clock = _Clock()
+        self.pauses = []
+        sleep = self.clock.sleep
+        self.clock.sleep = lambda seconds: (self.pauses.append(seconds) if seconds else None, sleep(seconds))
+        patcher = patch.object(musicbrainz_client, "time", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name, value in (("failed_seconds", 0.0), ("server_error_seconds", 0.0),
+                            ("cover_server_error_seconds", 0.0), ("unanswered", False),
+                            ("budget", musicbrainz_client.FAILED_REQUESTS_SECONDS),
+                            ("pauses", musicbrainz_client.RETRY_PAUSES_SECONDS),
+                            ("server_error_budget", musicbrainz_client.SERVER_ERROR_SECONDS),
+                            ("server_error_pauses", musicbrainz_client.SERVER_ERROR_PAUSES_SECONDS)):
+            setattr(musicbrainz_client._lookup, name, value)
+            self.addCleanup(setattr, musicbrainz_client._lookup, name, value)
+
+    def test_pauses_before_a_successful_try_count_for_the_cover_budget(self):
+        """Finding 3: front image and image list each answer 503 with Retry-After 10 once: not 20 s
+        of pauses against the cover search's 15 s."""
+        get_image = musicbrainz_client.__dict__["__get_image"]
+        listing = {'images': [{'front': True, 'image': 'https://cover.example/r0.jpg'}]}
+        with patch('musicbrainzngs.get_image_front', side_effect=[_server_error(503, "10"), b"jpeg"]), \
+                patch('musicbrainzngs.get_image_list', side_effect=[_server_error(503, "10"), listing]), \
+                redirect_stdout(io.StringIO()):
+            get_image([{'id': 'r0', 'status': 'Official'}])
+        self.assertEqual(self.pauses, [10])
+        self.assertLessEqual(sum(self.pauses), musicbrainz_client.COVER_SERVER_ERROR_SECONDS)
+        self.assertLessEqual(self.clock.now, musicbrainz_client.COVER_SERVER_ERROR_SECONDS)
+
+    def test_a_server_error_pause_stays_a_server_error_pause(self):
+        """Finding 4: 503 pauses of 30, 60 and 120 s and then a dropped connection: the 120 s do not
+        count as failed time, and the search in the other order is still made."""
+        answers = [_server_error(503)] * 3 + [musicbrainzngs.NetworkError("connection reset"),
+                                              {'recording-count': 0, 'recording-list': []},
+                                              {'recording-count': 0, 'recording-list': []}]
+        with patch('musicbrainzngs.search_recordings', side_effect=answers) as search, \
+                redirect_stdout(io.StringIO()):
+            info = search_musicbrainz('Wanted Title', 'Wanted Artist')
+        self.assertEqual(self.pauses, [30, 60, 120, 2])
+        self.assertEqual(search.call_count, 6)
+        self.assertEqual(musicbrainz_client._lookup.failed_seconds, 2)
+        self.assertEqual(musicbrainz_client._lookup.server_error_seconds, 210)
+        self.assertFalse(info.unanswered)
+
+
+class TestTriesWithinTheDeadline(TestEveryRequestWaitsItsTurn):
+    """Finding 2: after the quick lookup's deadline no try is made, also not one that
+    musicbrainzngs makes again by itself; a request already sent may end."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = [0.0]
+
+    def _deadline(self, seconds):
+        return _lookup_budget().deadline(seconds, monotonic=lambda: self.now[0])
+
+    def test_no_try_after_the_deadline_with_a_free_turn(self):
+        opener = _Opener(b"jpeg")
+        with self._deadline(15), self._with_opener(opener):
+            self.now[0] = 16
+            with self.assertRaises(musicbrainzngs.NetworkError) as raised:
+                musicbrainzngs.get_image_front("release-id")
+        self.assertEqual(opener.calls, 0)
+        self.assertEqual(self.turns, 0)
+        self.assertIn("time of the lookup is up", musicbrainz_client._failure(raised.exception))
+
+    def test_the_library_makes_no_try_again_after_the_deadline(self):
+        class SlowOpener(_Opener):
+            def open(opener, *args, **kwargs):
+                self.now[0] += 13  # a read that times out late
+                return _Opener.open(opener, *args, **kwargs)
+        opener = SlowOpener(socket.timeout("timed out"), socket.timeout("timed out"), b"jpeg")
+        with self._deadline(15), self._with_opener(opener), self.assertRaises(musicbrainzngs.NetworkError):
+            musicbrainzngs.get_image_front("release-id")
+        # The first try at 0 s, the second at 13 s (still in time), none at 26 s
+        self.assertEqual(opener.calls, 2)
+
+    def test_tries_in_time_are_made(self):
+        opener = _Opener(b"jpeg")
+        with self._deadline(15), self._with_opener(opener):
+            self.now[0] = 14
+            self.assertEqual(musicbrainzngs.get_image_front("release-id"), b"jpeg")
+        self.assertEqual(opener.calls, 1)

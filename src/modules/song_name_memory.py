@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Optional
 
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted
-from modules.file_lock import locked_file
+from modules import lookup_budget
+from modules.file_lock import LockTimeout, locked_file
 from modules.musicbrainz_client import SongInfo
 from modules.song_database_limit import settings_dir
 
@@ -93,6 +94,25 @@ def _write(path: Path, videos: dict) -> None:
         raise
 
 
+def _lock_wait() -> Optional[float]:
+    """Seconds to wait for the lock of the file: LOCK_WAIT_SECONDS, within a
+    lookup with a deadline (the GUI's quick lookup, see lookup_budget) no
+    longer than it has left; None when its time is up (the file is left
+    alone)."""
+    left = lookup_budget.remaining()
+    if left is None:
+        return LOCK_WAIT_SECONDS
+    return min(LOCK_WAIT_SECONDS, left) if left > 0 else None
+
+
+def _failed(error: OSError) -> None:
+    """A read or write of the file that failed: reported, unless only the
+    time of a quick lookup ran out while it waited for the lock."""
+    if isinstance(error, LockTimeout) and lookup_budget.remaining() is not None:
+        return
+    _report(error)
+
+
 def _report(error: Exception) -> None:
     global _reported
     if not _reported:
@@ -108,11 +128,12 @@ def remember(video_id: str, song: SongInfo) -> None:
     neither) are kept. The time it was found is renewed at most once in
     REFRESH_SECONDS when nothing else changes (the file is not written for
     every lookup)."""
-    if not video_id or not song.artist or not song.title:
+    wait = _lock_wait()
+    if not video_id or not song.artist or not song.title or wait is None:
         return
     try:
         path, lock = _paths()
-        with locked_file(lock, LOCK_WAIT_SECONDS):
+        with locked_file(lock, wait):
             videos = _read(path)
             entry = {field: getattr(song, field) for field in _FIELDS}
             before = videos.get(video_id) or {}
@@ -130,7 +151,7 @@ def remember(video_id: str, song: SongInfo) -> None:
                 videos = {key: videos[key] for key in newest}
             _write(path, videos)
     except OSError as e:  # the settings folder or the files in it cannot be used
-        _report(e)
+        _failed(e)
 
 
 def _saved(entry: dict) -> float:
@@ -139,15 +160,17 @@ def _saved(entry: dict) -> float:
 
 
 def remembered(video_id: str) -> Optional[SongInfo]:
-    """The song name remembered for the video ``video_id``, or None."""
-    if not video_id:
+    """The song name remembered for the video ``video_id``, or None (also
+    when a quick lookup has no time left for it, see _lock_wait)."""
+    wait = _lock_wait()
+    if not video_id or wait is None:
         return None
     try:
         path, lock = _paths()
-        with locked_file(lock, LOCK_WAIT_SECONDS):
+        with locked_file(lock, wait):
             entry = _read(path).get(video_id)
     except OSError as e:
-        _report(e)
+        _failed(e)
         return None
     if entry is None:
         return None
