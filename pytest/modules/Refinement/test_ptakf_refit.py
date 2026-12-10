@@ -485,3 +485,37 @@ class TestFillOctaveAfterNotesWithoutLyrics:
         result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, fill=True, pitch_frames=frames)
         fills_after = [s for s in result if s.start > 2.0 and s.no_lyrics]
         assert fills_after and all(s.note == "C5" for s in fills_after)
+
+
+class TestNoFillInsideAWord:
+    """A fill run never stands where it would cut a word: also not before a "~" that holds the
+    word before it on, when that word's last note already ends with a space."""
+
+    @staticmethod
+    def _refit(second_word):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="one "),
+                    MidiSegment(note="C4", start=3.0, end=3.5, word=second_word)]
+        frames = [{"tone": 24} for _ in range(int(3.6 / ptakf_refit._HOP_SEC))]  # voiced everywhere
+        return refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, fill=True, pitch_frames=frames)
+
+    def test_no_fill_before_a_continuation_of_the_word(self):
+        result = self._refit("~ ")
+        assert [s for s in result if 1.5 < s.start < 3.0] == []
+
+    def test_the_fill_stays_before_a_new_word(self):
+        result = self._refit("two ")
+        between = [s for s in result if 1.5 < s.start < 3.0]
+        assert between and all(s.no_lyrics and s.note_type == "F" for s in between)
+
+    def test_the_predicate(self):
+        from modules.Refinement.ptakf_refit import _fill_cuts_a_word
+        word_end = [0, 4, "C4", "one ", ":", False, False, False]
+        mid_word = [0, 4, "C4", "hel", ":", False, False, False]
+        hold = [8, 4, "C4", "~ ", ":", False, False, False]
+        no_lyrics = [8, 4, "C4", "~ ", "F", False, False, True]
+        new_word = [8, 4, "C4", "two ", ":", False, False, False]
+        assert _fill_cuts_a_word(mid_word, new_word)
+        assert _fill_cuts_a_word(word_end, hold)
+        assert not _fill_cuts_a_word(word_end, no_lyrics)
+        assert not _fill_cuts_a_word(word_end, new_word)
+        assert not _fill_cuts_a_word(None, new_word) and not _fill_cuts_a_word(word_end, None)

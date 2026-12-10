@@ -331,13 +331,24 @@ def _plan_fill_segments(
     return fills
 
 
+def _fill_cuts_a_word(before: list | None, after: list | None) -> bool:
+    """Whether a run of fill notes between the planned notes ``before`` and
+    ``after`` (None: no note there) would stand inside a word: the note before
+    does not end its word (no space at its end, no line break after it), or
+    the note after holds the word before on (its text starts with "~", and it
+    is no note without lyrics). Its lines of its own would cut the word in two."""
+    if before is not None and not before[3].endswith(" ") and not before[5]:
+        return True
+    return after is not None and after[3].lstrip().startswith("~") and not after[7]
+
+
 def _fill_lines(planned: list[list]) -> tuple[list[list], int]:
     """The fill notes of ``planned`` (sorted by beat; a fill note holds its MIDI
     pitch) as freestyle "~" notes without lyrics (the writer puts them in
     lines of their own), each in the octave nearest the note before it. A run
-    of fill notes after a note that does not end a word is left out: it would
-    cut the word in two lines. Returns the notes and the number of fill notes
-    kept."""
+    of fill notes inside a word (see ``_fill_cuts_a_word``) is left out: it
+    would cut the word in two lines. Returns the notes and the number of fill
+    notes kept."""
     out: list[list] = []
     kept = 0
     prev_midi = None  # pitch of the note before (a kept fill note counts)
@@ -355,7 +366,8 @@ def _fill_lines(planned: list[list]) -> tuple[list[list], int]:
         while run_end + 1 < len(planned) and planned[run_end + 1][6]:
             run_end += 1
         before = out[-1] if out else None
-        if before is not None and not before[3].endswith(" ") and not before[5]:
+        after = planned[run_end + 1] if run_end + 1 < len(planned) else None
+        if _fill_cuts_a_word(before, after):
             k = run_end + 1
             continue
         for fill in planned[k:run_end + 1]:
