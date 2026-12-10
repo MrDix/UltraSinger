@@ -7,6 +7,7 @@ looks like when *absent*) are checked against a fresh `Settings()` instance
 instead of relying on the shared singleton being untouched by other tests.
 """
 
+import os
 import unittest
 
 from src.Settings import Settings
@@ -511,6 +512,42 @@ class TestRefineGapFlag(unittest.TestCase):
         settings = init_settings(["-i", "test.mp3", "--disable_refine_gap"])
         self.assertFalse(settings.refine_gap)
         self.assertTrue(init_settings(["-i", "test.mp3"]).refine_gap)
+
+
+class TestHeldNoteJoiningOnRepitch(unittest.TestCase):
+    """Joined holds are fewer notes: not when an UltraStar txt is re-pitched, whose writer needs a
+    pitch for every note line of the original."""
+
+    def test_truth_table(self):
+        from src.UltraSinger import held_note_joining_wanted
+        self.assertTrue(held_note_joining_wanted(True, False))
+        self.assertFalse(held_note_joining_wanted(True, True))
+        self.assertFalse(held_note_joining_wanted(False, False))
+
+    def test_two_notes_of_a_txt_stay_two(self):
+        import tempfile
+        from src.modules.Midi.MidiSegment import MidiSegment
+        from src.modules.Midi.midi_creator import join_held_repeats
+        from src.modules.Ultrastar.ultrastar_writer import create_repitched_txt_from_ultrastar_data
+        from src.UltraSinger import held_note_joining_wanted
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "in.txt")
+            with open(source, "w", encoding="utf-8") as f:
+                f.write("\n".join(["#TITLE:T", "#ARTIST:A", "#MP3:a.mp3", "#BPM:300", "#GAP:0",
+                                    ": 0 4 12 la", ": 4 4 12 ~ ", "E", ""]))
+            segments = [MidiSegment("C4", 0.0, 0.2, "la"), MidiSegment("C4", 0.2, 0.4, "~ ")]
+            # joined, the re-pitch writer would miss a pitch for the second note line
+            joined, count = join_held_repeats([MidiSegment(s.note, s.start, s.end, s.word) for s in segments])
+            self.assertEqual((len(joined), count), (1, 1))
+            with self.assertRaises(IndexError):
+                create_repitched_txt_from_ultrastar_data(source, [12], os.path.join(folder, "joined.txt"))
+            # on the re-pitch path (ignore_audio) the notes are not joined, and the chart is written whole
+            if held_note_joining_wanted(True, True):
+                segments, _ = join_held_repeats(segments)
+            out = os.path.join(folder, "out.txt")
+            create_repitched_txt_from_ultrastar_data(source, [14] * len(segments), out)
+            with open(out, encoding="utf-8") as f:
+                self.assertEqual(sum(1 for line in f if line.startswith(":")), 2)
 
 
 class TestOctaveConsistencyFlags(unittest.TestCase):

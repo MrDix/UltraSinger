@@ -475,3 +475,13 @@ class TestDropShortPieces:
         segs = [(0, 2, 41), (2, 4, 46)]
         assert _drop_short_pieces(segs, tones, 3.0) == segs
         assert _drop_short_pieces(segs, tones, 0.0) == segs
+
+
+class TestFillOctaveAfterNotesWithoutLyrics:
+    def test_a_note_without_lyrics_sets_the_octave_of_the_fill_after_it(self):
+        segments = [MidiSegment(note="C4", start=1.0, end=1.5, word="one "),
+                    MidiSegment(note="C5", start=1.6, end=2.0, word="~ ", note_type="F", no_lyrics=True)]
+        frames = [{"tone": 12} for _ in range(int(3.6 / ptakf_refit._HOP_SEC))]  # class C everywhere
+        result = refit_notes_ptakf(segments, "does_not_exist.wav", 120.0, fill=True, pitch_frames=frames)
+        fills_after = [s for s in result if s.start > 2.0 and s.no_lyrics]
+        assert fills_after and all(s.note == "C5" for s in fills_after)

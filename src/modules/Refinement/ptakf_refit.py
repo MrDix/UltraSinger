@@ -344,7 +344,9 @@ def _fill_lines(planned: list[list]) -> tuple[list[list], int]:
     k = 0
     while k < len(planned):
         if not planned[k][6]:
-            if planned[k][4] not in ("F", "R", "G"):
+            # (a note without lyrics is sung on its pitch: it counts, unlike a
+            # freestyle or rap note without one)
+            if planned[k][4] not in ("F", "R", "G") or planned[k][7]:
                 prev_midi = int(librosa.note_to_midi(planned[k][2]))
             out.append(planned[k])
             k += 1

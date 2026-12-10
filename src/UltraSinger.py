@@ -1180,7 +1180,7 @@ def run() -> tuple[str, Score, Score]:
 
     # A "~" that repeats the pitch of the note before it without a rest only
     # cuts one sung tone in two: joined to that note, on the final pitches
-    if settings.join_held_repeats:
+    if held_note_joining_wanted(settings.join_held_repeats, settings.ignore_audio):
         process_data.midi_segments, _ = join_held_repeats(process_data.midi_segments)
 
     # Golden notes — mark long held notes the singing stays on, spread over
@@ -1662,6 +1662,14 @@ def octave_consistency_wanted(setting: bool | None, model_segmentation_used: boo
     octave outlier pass leaves the scattered wrong-octave notes to it.
     """
     return model_segmentation_used if setting is None else setting
+
+
+def held_note_joining_wanted(setting: bool, ignore_audio: bool) -> bool:
+    """Whether to join the "~" notes on the pitch of the note before
+    (``join_held_repeats``). Not when an UltraStar txt is re-pitched
+    (``ignore_audio``): its writer keeps every note line of the original and
+    needs one pitch for each, so the notes must not be fewer."""
+    return setting and not ignore_audio
 
 
 def _limit_text(value: int, unit: str) -> str:
