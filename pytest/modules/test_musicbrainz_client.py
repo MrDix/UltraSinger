@@ -14,6 +14,10 @@ from src.modules import musicbrainz_client
 from src.modules.musicbrainz_client import search_musicbrainz
 
 
+# The tries of a lookup with a server error, counted for the progress line: none yet
+# (and no start: the progress line counts the server errors' time)
+_NO_TRIES = (("server_error_seconds_tries", 0), ("cover_server_error_seconds_tries", 0), ("started", None))
+
 class TestGetMusicInfos(unittest.TestCase):
 
     @patch('musicbrainzngs.search_artists')
@@ -783,7 +787,7 @@ class TestRequestLimits(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         for name, value in (("failed_seconds", 0.0), ("budget", musicbrainz_client.FAILED_REQUESTS_SECONDS),
-                            ("pauses", musicbrainz_client.RETRY_PAUSES_SECONDS), ("unanswered", False)):
+                            ("pauses", musicbrainz_client.RETRY_PAUSES_SECONDS), ("unanswered", False), *_NO_TRIES):
             setattr(musicbrainz_client._lookup, name, value)
             self.addCleanup(setattr, musicbrainz_client._lookup, name, value)
 
@@ -1011,7 +1015,7 @@ class TestServerErrors(unittest.TestCase):
                    else musicbrainz_client.SERVER_ERROR_SECONDS),
                   ("server_error_pauses", musicbrainz_client.QUICK_SERVER_ERROR_PAUSES_SECONDS if quick
                    else musicbrainz_client.SERVER_ERROR_PAUSES_SECONDS),
-                  ("unanswered", False))
+                  ("unanswered", False), *_NO_TRIES)
         for name, value in values:
             setattr(musicbrainz_client._lookup, name, value)
             self.addCleanup(setattr, musicbrainz_client._lookup, name, value)
@@ -1020,21 +1024,43 @@ class TestServerErrors(unittest.TestCase):
     def _request(func, verbose=True):
         return musicbrainz_client.__dict__["__musicbrainz_request"](func, verbose)
 
-    def test_a_busy_server_is_asked_again_for_about_ten_minutes(self):
+    def test_a_busy_server_is_asked_again_for_about_twenty_minutes(self):
         out = io.StringIO()
         with patch('musicbrainzngs.get_release_group_by_id', side_effect=_server_error(503)) as group, \
                 redirect_stdout(out):
             self.assertIsNone(self._request(lambda: musicbrainzngs.get_release_group_by_id('g')))
-        # Not given up after a minute: 30, 60 and then 120 s again and again, within 10 minutes
-        self.assertEqual(self.pauses, [30, 60, 120, 120, 120, 120])
-        self.assertEqual(group.call_count, 7)
+        # Not given up after a minute: every 15 s, within 20 minutes (80 tries)
+        self.assertEqual(self.pauses, [15] * 79)
+        self.assertEqual(group.call_count, 80)
         self.assertLessEqual(self.clock.now, musicbrainz_client.SERVER_ERROR_SECONDS)
-        self.assertGreater(self.clock.now, 9 * 60)
+        self.assertGreater(self.clock.now, 19 * 60)
         self.assertTrue(musicbrainz_client._lookup.unanswered)
         text = out.getvalue()
-        self.assertEqual(text.count("trying again in"), 6)
-        self.assertIn("trying again in 30 s (for up to 10 min in all)", text)
+        self.assertEqual(text.count("trying again in"), 79)
+        # Each line says how far the lookup is, so that a long wait does not look like a hang
+        self.assertIn("trying again in 15 s (try 2 at 0:15 of up to 20 min)", text)
+        self.assertIn("trying again in 15 s (try 10 at 2:15 of up to 20 min)", text)
+        self.assertIn("trying again in 15 s (try 80 at 19:45 of up to 20 min)", text)
         self.assertIn("MusicBrainz does not answer (HTTP 503 (busy / rate limited))", text)
+
+    def test_a_remembered_name_makes_the_wait_short(self):
+        musicbrainz_client._lookup.server_error_budget = musicbrainz_client.server_error_budget(fallback=True)
+        with patch('musicbrainzngs.get_release_group_by_id', side_effect=_server_error(503)) as group, \
+                redirect_stdout(io.StringIO()):
+            self.assertIsNone(self._request(lambda: musicbrainzngs.get_release_group_by_id('g')))
+        self.assertEqual(self.pauses, [15] * 3)
+        self.assertEqual(group.call_count, 4)
+        self.assertLessEqual(self.clock.now, musicbrainz_client.FALLBACK_SERVER_ERROR_SECONDS)
+        self.assertTrue(musicbrainz_client._lookup.unanswered)
+
+    def test_the_budget_of_each_kind_of_lookup(self):
+        budget = musicbrainz_client.server_error_budget
+        self.assertEqual(budget(), musicbrainz_client.SERVER_ERROR_SECONDS)
+        self.assertEqual(budget(fallback=True), musicbrainz_client.FALLBACK_SERVER_ERROR_SECONDS)
+        # The quick lookup has seconds only, a name remembered or not
+        self.assertEqual(budget(quick=True), musicbrainz_client.QUICK_SERVER_ERROR_SECONDS)
+        self.assertEqual(budget(quick=True, fallback=True), musicbrainz_client.QUICK_SERVER_ERROR_SECONDS)
+        self.assertLess(musicbrainz_client.FALLBACK_SERVER_ERROR_SECONDS, musicbrainz_client.SERVER_ERROR_SECONDS)
 
     def test_a_server_that_answers_again_is_no_failure(self):
         answers = [_server_error(503), _server_error(502), {'release-group': {}}]
@@ -1042,7 +1068,7 @@ class TestServerErrors(unittest.TestCase):
         with patch('musicbrainzngs.get_release_group_by_id', side_effect=answers), redirect_stdout(out):
             self.assertEqual(self._request(lambda: musicbrainzngs.get_release_group_by_id('g')),
                              {'release-group': {}})
-        self.assertEqual(self.pauses, [30, 60])
+        self.assertEqual(self.pauses, [15, 15])
         self.assertFalse(musicbrainz_client._lookup.unanswered)
         self.assertNotIn("does not answer", out.getvalue())
         self.assertIn("HTTP 502 (bad gateway)", out.getvalue())
@@ -1052,8 +1078,8 @@ class TestServerErrors(unittest.TestCase):
         with patch('musicbrainzngs.get_release_group_by_id', side_effect=answers), redirect_stdout(io.StringIO()):
             self.assertEqual(self._request(lambda: musicbrainzngs.get_release_group_by_id('g')),
                              {'release-group': {}})
-        # The server's 200 s, and the own 60 s rather than its 5 s
-        self.assertEqual(self.pauses, [200, 60])
+        # The server's 200 s, and the own 15 s rather than its 5 s
+        self.assertEqual(self.pauses, [200, 15])
 
     def test_retry_after_has_a_limit(self):
         answers = [_server_error(503, "86400"), {'release-group': {}}]
@@ -1146,7 +1172,7 @@ class TestCoverArchiveErrors(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         for name, value in (("failed_seconds", 0.0), ("server_error_seconds", 0.0),
-                            ("cover_server_error_seconds", 0.0), ("unanswered", False),
+                            ("cover_server_error_seconds", 0.0), ("unanswered", False), *_NO_TRIES,
                             ("server_error_budget", musicbrainz_client.SERVER_ERROR_SECONDS),
                             ("server_error_pauses", musicbrainz_client.SERVER_ERROR_PAUSES_SECONDS)):
             setattr(musicbrainz_client._lookup, name, value)
@@ -1335,7 +1361,7 @@ class TestEveryRequestWaitsItsTurn(_LibraryRequests):
                 raise answer
             return answer
         values = (("failed_seconds", 0.0), ("budget", musicbrainz_client.FAILED_REQUESTS_SECONDS),
-                  ("pauses", musicbrainz_client.RETRY_PAUSES_SECONDS), ("unanswered", False))
+                  ("pauses", musicbrainz_client.RETRY_PAUSES_SECONDS), ("unanswered", False), *_NO_TRIES)
         for name, value in values:
             setattr(musicbrainz_client._lookup, name, value)
             self.addCleanup(setattr, musicbrainz_client._lookup, name, value)
@@ -1381,7 +1407,7 @@ class TestReviewFindings(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         for name, value in (("failed_seconds", 0.0), ("server_error_seconds", 0.0),
-                            ("cover_server_error_seconds", 0.0), ("unanswered", False),
+                            ("cover_server_error_seconds", 0.0), ("unanswered", False), *_NO_TRIES,
                             ("budget", musicbrainz_client.FAILED_REQUESTS_SECONDS),
                             ("pauses", musicbrainz_client.RETRY_PAUSES_SECONDS),
                             ("server_error_budget", musicbrainz_client.SERVER_ERROR_SECONDS),
@@ -1403,7 +1429,7 @@ class TestReviewFindings(unittest.TestCase):
         self.assertLessEqual(self.clock.now, musicbrainz_client.COVER_SERVER_ERROR_SECONDS)
 
     def test_a_server_error_pause_stays_a_server_error_pause(self):
-        """Finding 4: 503 pauses of 30, 60 and 120 s and then a dropped connection: the 120 s do not
+        """Finding 4: 503 pauses of 15 s and then a dropped connection: the last 15 s do not
         count as failed time, and the search in the other order is still made."""
         answers = [_server_error(503)] * 3 + [musicbrainzngs.NetworkError("connection reset"),
                                               {'recording-count': 0, 'recording-list': []},
@@ -1411,11 +1437,29 @@ class TestReviewFindings(unittest.TestCase):
         with patch('musicbrainzngs.search_recordings', side_effect=answers) as search, \
                 redirect_stdout(io.StringIO()):
             info = search_musicbrainz('Wanted Title', 'Wanted Artist')
-        self.assertEqual(self.pauses, [30, 60, 120, 2])
+        self.assertEqual(self.pauses, [15, 15, 15, 2])
         self.assertEqual(search.call_count, 6)
         self.assertEqual(musicbrainz_client._lookup.failed_seconds, 2)
-        self.assertEqual(musicbrainz_client._lookup.server_error_seconds, 210)
+        self.assertEqual(musicbrainz_client._lookup.server_error_seconds, 45)
         self.assertFalse(info.unanswered)
+
+    def test_the_progress_line_counts_from_the_start_of_the_lookup(self):
+        """A first search that took 8 s and then a 503: the next try is made 23 s into the
+        lookup, not 15 s (the server errors' time alone)."""
+        answers = iter([{'recording-count': 0, 'recording-list': []}, _server_error(503),
+                        {'recording-count': 0, 'recording-list': []}])
+
+        def search(*args, **kwargs):
+            answer = next(answers)
+            if isinstance(answer, dict) and self.clock.now == 0:
+                self.clock.now += 8
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        out = io.StringIO()
+        with patch('musicbrainzngs.search_recordings', side_effect=search), redirect_stdout(out):
+            search_musicbrainz('Wanted Title', 'Wanted Artist')
+        self.assertIn("trying again in 15 s (try 2 at 0:23 of up to 20 min)", out.getvalue())
 
 
 class TestTriesWithinTheDeadline(_LibraryRequests):
@@ -1485,7 +1529,7 @@ class TestTriesWithinTheDeadline(_LibraryRequests):
     def test_the_pauses_count_as_failed_time_also_before_a_success(self):
         opener = _Opener(socket.timeout("timed out"), socket.timeout("timed out"), b"jpeg")
         client = self.client
-        for name, value in (("failed_seconds", 0.0), ("unanswered", False),
+        for name, value in (("failed_seconds", 0.0), ("unanswered", False), *_NO_TRIES,
                             ("budget", client.FAILED_REQUESTS_SECONDS), ("pauses", client.RETRY_PAUSES_SECONDS)):
             setattr(client._lookup, name, value)
             self.addCleanup(setattr, client._lookup, name, value)

@@ -60,8 +60,10 @@ class TestUltraStarParser(unittest.TestCase):
         chart.artist, chart.title = "Artist", "What?"
         found = SimpleNamespace(cover_image_data=image.getvalue(), cover_url="https://example.com/cover.jpg")
         with tempfile.TemporaryDirectory() as tmp, \
-                patch("modules.musicbrainz_client.search_musicbrainz", return_value=found):
+                patch("modules.musicbrainz_client.search_musicbrainz", return_value=found) as lookup:
             _fetch_musicbrainz_cover(chart, tmp)
+            # The chart is named already: a busy song database is not waited for long
+            self.assertIs(lookup.call_args.kwargs["fallback"], True)
             self.assertEqual(chart.cover, "Artist - What [CO].jpg")
             self.assertTrue(os.path.isfile(os.path.join(tmp, chart.cover)))
         self.assertEqual(chart.coverUrl, "https://example.com/cover.jpg")

@@ -1384,7 +1384,7 @@ class TestSongLookup(unittest.TestCase):
 
     def test_the_length_of_the_video(self):
         lookup, extract_info = self._lookup({"title": "Artist - Title - Chapter 2", "duration": 238})
-        lookup.assert_called_once_with("Title - Chapter 2", "Artist", quick=False, duration=238)
+        lookup.assert_called_once_with("Title - Chapter 2", "Artist", quick=False, duration=238, fallback=False)
         # The title and the length come from one extraction
         extract_info.assert_called_once_with("https://fakeUrl", download=False)
 
@@ -1706,13 +1706,31 @@ class TestReviewFindingsOfTheSwapRule(unittest.TestCase):
         self.assertEqual(video_platform._COLLABORATION_RE.split("Feathers"), ["Feathers"])
         self.assertEqual(TestArtistOfTheChannel._names("Feathers - Hers", "Hers"), ("Hers", "Feathers"))
 
+    def test_a_remembered_name_makes_the_lookup_wait_short(self):
+        """A full lookup of a video whose name is remembered does not wait long for a busy
+        song database, and the name read before the lookup is the one that stands in; the
+        quick lookup does not ask the memory first (it has seconds only)."""
+        before = SongInfo(title="Song Title", artist="Artist", year="1999")
+        for quick, known, expected in ((False, before, True), (False, None, False), (True, before, False)):
+            with self.subTest(quick=quick, known=known), \
+                    patch.object(video_platform, "search_musicbrainz",
+                                 return_value=SongInfo(title="T", artist="A")) as lookup, \
+                    patch.object(video_platform, "full_name", return_value=known) as asked, \
+                    patch.object(video_platform, "with_memory",
+                                 side_effect=lambda v, song, quick=False, fallback=None: song) as memory, \
+                    redirect_stdout(io.StringIO()):
+                video_platform.find_song("A", "T", "A - T", quick=quick, video_id="vid1")
+            self.assertIs(lookup.call_args.kwargs["fallback"], expected)
+            self.assertEqual(asked.called, not quick)
+            self.assertIs(memory.call_args.args[3], None if quick else known)
+
     def test_the_quick_lookup_of_a_video_has_one_deadline_for_all(self):
         """Finding 7: the remembered names are part of the quick lookup's deadline."""
         import importlib
         budget = importlib.import_module("modules.lookup_budget")
         seen = []
 
-        def with_memory(video_id, song, quick=False):
+        def with_memory(video_id, song, quick=False, fallback=None):
             seen.append(budget.remaining())
             return song
         with patch.object(video_platform, "search_musicbrainz", return_value=SongInfo(title="T", artist="A")), \

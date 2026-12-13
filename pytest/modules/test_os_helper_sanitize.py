@@ -103,7 +103,7 @@ class TestLongInputFileName:
             copy(original, target)
         monkeypatch.setattr(os_helper, "copy", recorded_copy)
         monkeypatch.setattr(us, "search_musicbrainz",
-                            lambda title, artist, duration=None: SongInfo(title="Title", artist="Artist"))
+                            lambda title, artist, duration=None, fallback=False: SongInfo(title="Title", artist="Artist"))
         monkeypatch.setattr(us, "is_video_file", lambda path: False)
         monkeypatch.setattr(us.settings, "input_file_path", str(source))
         monkeypatch.setattr(us.settings, "output_folder_path", str(tmp_path / "out"))
@@ -123,7 +123,7 @@ class TestLiveMarkOfLocalFile:
         source = tmp_path / "audio.mp3"
         source.write_bytes(b"ID3")
         monkeypatch.setattr(us, "search_musicbrainz",
-                            lambda title, artist, duration=None: SongInfo(title="Title", artist="Artist"))
+                            lambda title, artist, duration=None, fallback=False: SongInfo(title="Title", artist="Artist"))
         monkeypatch.setattr(us, "is_video_file", lambda path: False)
         monkeypatch.setattr(us.settings, "input_file_path", str(source))
         monkeypatch.setattr(us.settings, "output_folder_path", str(tmp_path / "out"))
@@ -160,7 +160,12 @@ class TestRememberedNameOfLocalFile:
 
         answers = [SongInfo(title="Song Title", artist="Some Artist", year="1999", found=True),
                    SongInfo(title="Some Artist", artist="Song Title", unanswered=True)]
-        monkeypatch.setattr(us, "search_musicbrainz", lambda title, artist, duration=None: answers.pop(0))
+        fallbacks = []
+
+        def lookup(title, artist, duration=None, fallback=False):
+            fallbacks.append(fallback)
+            return answers.pop(0)
+        monkeypatch.setattr(us, "search_musicbrainz", lookup)
         monkeypatch.setattr(us, "is_video_file", lambda path: False)
         monkeypatch.setattr(us.settings, "output_folder_path", str(tmp_path / "out"))
         names = []
@@ -173,3 +178,6 @@ class TestRememberedNameOfLocalFile:
                 video_id="vid1")
             names.append((media_info.artist, media_info.title, media_info.year))
         assert names == [("Some Artist", "Song Title", "1999")] * 2
+        # The first lookup has no name to fall back on and may wait long for a busy song
+        # database; the second one has the name the first one found
+        assert fallbacks == [False, True]
