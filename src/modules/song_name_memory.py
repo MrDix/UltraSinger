@@ -132,7 +132,7 @@ def remember(video_id: str, song: SongInfo, full: bool = False) -> None:
     ``video_key``). A year or genres that the earlier lookup of the same
     song found and this one did not (the GUI's quick lookup asks for
     neither) are kept, and so is the mark that a full lookup (``full``, not
-    the GUI's quick one) found the name (see ``is_remembered``). The time
+    the GUI's quick one) found the name (see ``full_name``). The time
     it was found is renewed at most once in REFRESH_SECONDS when nothing
     else changes (the file is not written for every lookup). A quick lookup
     writes nothing once its time is up, also when it ran out while waiting
@@ -197,7 +197,10 @@ def _entry(video_id: str) -> Optional[dict]:
 def remembered(video_id: str) -> Optional[SongInfo]:
     """The song name remembered for the video ``video_id``, or None (see
     ``_entry``)."""
-    entry = _entry(video_id)
+    return _song(_entry(video_id))
+
+
+def _song(entry: Optional[dict]) -> Optional[SongInfo]:
     if entry is None:
         return None
 
@@ -207,21 +210,25 @@ def remembered(video_id: str) -> Optional[SongInfo]:
     return SongInfo(title=entry["title"], artist=entry["artist"], year=text("year"), genres=text("genres"))
 
 
-def is_remembered(video_id: str) -> bool:
-    """Whether a full lookup found a name for the video ``video_id`` before:
-    then a lookup of it need not wait long for a busy song database (see
-    ``musicbrainz_client.FALLBACK_SERVER_ERROR_SECONDS``). A name that only
-    the GUI's quick lookup found does not count: it has no year and no
-    genres, which the conversion would lose."""
+def full_name(video_id: str) -> Optional[SongInfo]:
+    """The name that a full lookup found for the video ``video_id`` before,
+    or None: with it, a lookup of the video need not wait long for a busy
+    song database (see ``musicbrainz_client.FALLBACK_SERVER_ERROR_SECONDS``),
+    and it stands in when the song database does not answer (pass it to
+    ``with_memory``: what another process remembers in the meantime does not
+    take its place). A name that only the GUI's quick lookup found does not
+    count: it has no year and no genres, which the conversion would lose."""
     entry = _entry(video_id)
-    return entry is not None and entry.get("full") is True
+    return _song(entry) if entry is not None and entry.get("full") is True else None
 
 
-def with_memory(video_id: str, song: SongInfo, quick: bool = False) -> SongInfo:
+def with_memory(video_id: str, song: SongInfo, quick: bool = False,
+                fallback: Optional[SongInfo] = None) -> SongInfo:
     """The song of a lookup for the video ``video_id``: a name that the
     song database gave is remembered; when it did not answer, the name
     remembered for the video stands in for "named as given" (``quick``
-    reports nothing)."""
+    reports nothing): ``fallback``, the name read before the lookup (see
+    ``full_name``), else the one remembered now."""
     if not video_id:
         return song
     if song.found:
@@ -229,7 +236,7 @@ def with_memory(video_id: str, song: SongInfo, quick: bool = False) -> SongInfo:
         return song
     if not song.unanswered:
         return song  # (the song database answered: no such song)
-    known = remembered(video_id)
+    known = fallback if fallback is not None else remembered(video_id)
     if known is None:
         return song
     if not quick:

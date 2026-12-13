@@ -15,7 +15,8 @@ from src.modules.musicbrainz_client import search_musicbrainz
 
 
 # The tries of a lookup with a server error, counted for the progress line: none yet
-_NO_TRIES = (("server_error_seconds_tries", 0), ("cover_server_error_seconds_tries", 0))
+# (and no start: the progress line counts the server errors' time)
+_NO_TRIES = (("server_error_seconds_tries", 0), ("cover_server_error_seconds_tries", 0), ("started", None))
 
 class TestGetMusicInfos(unittest.TestCase):
 
@@ -1441,6 +1442,24 @@ class TestReviewFindings(unittest.TestCase):
         self.assertEqual(musicbrainz_client._lookup.failed_seconds, 2)
         self.assertEqual(musicbrainz_client._lookup.server_error_seconds, 45)
         self.assertFalse(info.unanswered)
+
+    def test_the_progress_line_counts_from_the_start_of_the_lookup(self):
+        """A first search that took 8 s and then a 503: the next try is made 23 s into the
+        lookup, not 15 s (the server errors' time alone)."""
+        answers = iter([{'recording-count': 0, 'recording-list': []}, _server_error(503),
+                        {'recording-count': 0, 'recording-list': []}])
+
+        def search(*args, **kwargs):
+            answer = next(answers)
+            if isinstance(answer, dict) and self.clock.now == 0:
+                self.clock.now += 8
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        out = io.StringIO()
+        with patch('musicbrainzngs.search_recordings', side_effect=search), redirect_stdout(out):
+            search_musicbrainz('Wanted Title', 'Wanted Artist')
+        self.assertIn("trying again in 15 s (try 2 at 0:23 of up to 20 min)", out.getvalue())
 
 
 class TestTriesWithinTheDeadline(_LibraryRequests):

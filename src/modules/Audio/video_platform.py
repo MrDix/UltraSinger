@@ -30,7 +30,7 @@ from modules.name_matching import (
     with_cover_mark,
     with_live_mark,
 )
-from modules.song_name_memory import is_remembered, video_key, with_memory
+from modules.song_name_memory import full_name, video_key, with_memory
 from modules.ffmpeg_helper import separate_audio_video
 
 
@@ -471,10 +471,12 @@ def find_song(artist: str, title: str, video_title: str, quick: bool = False,
     minute only (see ``FALLBACK_SERVER_ERROR_SECONDS``)."""
     # A quick lookup ends within its deadline, the remembered names included
     with quick_lookup_deadline(quick):
-        # (a quick lookup has seconds only, whether a name is remembered or not)
-        known = not quick and is_remembered(video_id)
+        # The name a full lookup found before, read before the lookup: it stands in
+        # when there is no answer (a quick lookup has seconds only, whether a name is
+        # remembered or not)
+        known = None if quick else full_name(video_id)
         song_info = with_memory(video_id, search_musicbrainz(title, artist, quick=quick, duration=duration,
-                                                             fallback=known), quick)
+                                                             fallback=known is not None), quick, known)
 
     # The song database may re-introduce suffixes that were already stripped
     # from the yt-dlp metadata (e.g. "(live)" when the video is not actually

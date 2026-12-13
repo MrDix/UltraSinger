@@ -400,6 +400,12 @@ def __musicbrainz_request(func, verbose: bool = True, cover: bool = False):
     def tries():
         return getattr(_lookup, f"{server_key}_tries", 0)
 
+    # The seconds since the lookup began, for the progress line (without a start: the
+    # server errors' time)
+    def elapsed():
+        started = getattr(_lookup, "started", None)
+        return spent("server") if started is None else time.monotonic() - started
+
     retries = server_retries = 0
     error = None
     # The pause before the next try, and the kind of failure it follows (its ledger)
@@ -418,7 +424,7 @@ def __musicbrainz_request(func, verbose: bool = True, cover: bool = False):
         if pause:
             if pause_kind == "server" and verbose:
                 print(f"{ULTRASINGER_HEAD} {server[0].upper()}{server[1:]} is busy ({_failure(error)}) - trying "
-                      f"again in {pause:.0f} s (try {tries() + 1} at {_clock(spent('server') + pause)} "
+                      f"again in {pause:.0f} s (try {tries() + 1} at {_clock(elapsed() + pause)} "
                       f"of up to {_minutes(server_budget)})")
             slept = time.monotonic()
             time.sleep(pause)
@@ -555,6 +561,7 @@ def _search_musicbrainz(title: str, artist, quick: bool = False, duration: float
     _lookup.server_error_budget = server_error_budget(quick, fallback)
     _lookup.server_error_pauses = QUICK_SERVER_ERROR_PAUSES_SECONDS if quick else SERVER_ERROR_PAUSES_SECONDS
     _lookup.cover_server_error_seconds = 0.0
+    _lookup.started = time.monotonic()
     _lookup.server_error_seconds_tries = 0
     _lookup.cover_server_error_seconds_tries = 0
     _lookup.unanswered = False

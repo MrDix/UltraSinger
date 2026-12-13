@@ -3305,12 +3305,15 @@ def infos_from_audio_video_input_file(
             artist = basename_without_ext.split(" - ", 1)[0]
         title = file_title
 
-    from modules.song_name_memory import is_remembered, with_memory
+    from modules.song_name_memory import full_name, with_memory
+    # The name a full lookup found for the video before, read before the lookup: it
+    # stands in when there is no answer
+    known = full_name(video_id)
     song_info = search_musicbrainz(title, artist or None,
                                    duration=duration or get_duration(settings.input_file_path),
-                                   fallback=is_remembered(video_id))
+                                   fallback=known is not None)
     if video_id:
-        song_info = with_memory(video_id, song_info)
+        song_info = with_memory(video_id, song_info, fallback=known)
     # As for a video URL input (-i, see find_song): the song lookup may
     # re-introduce suffixes that the video title (without a video: the file
     # name) does not have; a cover keeps the cover mark of the video title, of
