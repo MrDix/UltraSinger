@@ -309,7 +309,9 @@ def _fetch_musicbrainz_cover(
         basename: str | None = None,
 ) -> None:
     """Try to download a cover image from MusicBrainz (looked up by the chart's
-    own artist and title), saved as ``<basename> [CO].jpg``."""
+    own artist and title), saved as ``<basename> [CO].jpg``. The chart is
+    already named, and a busy song database is not waited for long (see
+    ``FALLBACK_SERVER_ERROR_SECONDS``): the cover is not worth minutes."""
     try:
         from modules.musicbrainz_client import search_musicbrainz
         from modules.Image.image_helper import save_image
@@ -318,6 +320,7 @@ def _fetch_musicbrainz_cover(
         song_info = search_musicbrainz(
             ultrastar_class.title.strip(),
             ultrastar_class.artist.strip(),
+            fallback=True,
         )
         if song_info.cover_image_data:
             # A name that is valid as a file name: the song folder's

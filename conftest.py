@@ -63,14 +63,17 @@ def _private_settings(tmp_path_factory, monkeypatch):
             continue
         monkeypatch.setattr(sources_module, "_SETTINGS_DIR", folder)
         monkeypatch.setattr(sources_module, "_loaded_sources", {})
-    # The turn file of the song database's requests and the song names found for
-    # videos lie in the settings folder as well; no test waits for a turn
+    # The turn file of the song database's requests, the song names found for
+    # videos and the id of the installation lie in the settings folder as well;
+    # no test waits for a turn, and each test has an id of its own
     for package in ("src.modules", "modules"):
-        for name in ("song_database_limit", "song_name_memory"):
+        for name in ("song_database_limit", "song_name_memory", "instance_id"):
             try:
                 module = importlib.import_module(f"{package}.{name}")
             except ImportError:
                 continue
             monkeypatch.setattr(module, "settings_dir", lambda: folder)
+            if name == "instance_id":
+                monkeypatch.setattr(module, "_id", None)
             if name == "song_database_limit":
                 monkeypatch.setattr(module.song_database, "interval", 0.0)

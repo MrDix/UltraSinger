@@ -3291,7 +3291,8 @@ def infos_from_audio_video_input_file(
     ``thumbnail_url``, from the video's info), as for a video URL input.
     The name found is remembered for the --video_url video (its key
     ``video_id``, see ``song_name_memory.video_key``), and taken when the
-    song database does not answer a later lookup of it.
+    song database does not answer a later lookup of it (which then waits
+    for a busy song database for a minute only).
     """
     basename = os.path.basename(settings.input_file_path)
     basename_without_ext = os.path.splitext(basename)[0]
@@ -3304,10 +3305,11 @@ def infos_from_audio_video_input_file(
             artist = basename_without_ext.split(" - ", 1)[0]
         title = file_title
 
+    from modules.song_name_memory import is_remembered, with_memory
     song_info = search_musicbrainz(title, artist or None,
-                                   duration=duration or get_duration(settings.input_file_path))
+                                   duration=duration or get_duration(settings.input_file_path),
+                                   fallback=is_remembered(video_id))
     if video_id:
-        from modules.song_name_memory import with_memory
         song_info = with_memory(video_id, song_info)
     # As for a video URL input (-i, see find_song): the song lookup may
     # re-introduce suffixes that the video title (without a video: the file

@@ -62,19 +62,28 @@ QUICK_RETRY_PAUSES_SECONDS = (1, 2, 4)
 # A failed request that took at least this long failed slowly (the wait for
 # its turn, see song_database_limit, aside)
 SLOW_FAILURE_SECONDS = 5
-# The pauses before the next try of a request that the server answered with
+# The pause before the next try of a request that the server answered with
 # an error of its own (HTTP 5xx, or 429): mostly "503", when it is busy or
 # more than one request per second came from this address. That passes, but
-# can take minutes: the request is tried again after each pause, the last one
-# again and again, while the server errors of the lookup took less than
-# SERVER_ERROR_SECONDS. musicbrainzngs no longer tries such a request again by
-# itself (it did, 8 times within about a minute, and the lookup then gave up:
-# the song was named as given). A "Retry-After" of the server makes the pause
-# at least that long (at most RETRY_AFTER_MAX_SECONDS).
-SERVER_ERROR_PAUSES_SECONDS = (30, 60, 120)
+# can take many minutes: in 400 conversions, about one try in eight after a
+# 503 was answered, however long the lookup had been waiting already, and a
+# quarter of the lookups that tried again every 2 minutes for 10 minutes got
+# no answer. The request is tried again every 15 s (far below the one request
+# per second that the song database allows), while the server errors of the
+# lookup took less than SERVER_ERROR_SECONDS. musicbrainzngs no longer tries
+# such a request again by itself (it did, 8 times within about a minute, and
+# the lookup then gave up: the song was named as given). A "Retry-After" of
+# the server makes the pause at least that long (at most
+# RETRY_AFTER_MAX_SECONDS).
+SERVER_ERROR_PAUSES_SECONDS = (15,)
 # The seconds that the server errors of a lookup may take, their pauses
-# included: about 10 minutes (30 + 60 + 4 x 120 s of pauses)
-SERVER_ERROR_SECONDS = 600
+# included: 20 minutes (up to 80 tries)
+SERVER_ERROR_SECONDS = 1200
+# The same for a lookup that has a name to fall back on: a video whose name a
+# full lookup found before (see song_name_memory), or the cover search of a
+# chart that is already named. When the song database does not answer, that
+# name stands in, so the lookup does not wait long for it
+FALLBACK_SERVER_ERROR_SECONDS = 60
 # The same for the quick lookup, whose badge must not wait for long
 QUICK_SERVER_ERROR_PAUSES_SECONDS = (2, 4)
 QUICK_SERVER_ERROR_SECONDS = 15
@@ -353,7 +362,8 @@ def __musicbrainz_request(func, verbose: bool = True, cover: bool = False):
     FAILED_REQUESTS_SECONDS). A server error (HTTP 503 and the like) is tried
     again after each pause of SERVER_ERROR_PAUSES_SECONDS, the last one again
     and again, or after the server's "Retry-After", while the server errors
-    of the lookup took less than SERVER_ERROR_SECONDS. A request that is
+    of the lookup took less than its budget for them (SERVER_ERROR_SECONDS,
+    or less, see ``server_error_budget``). A request that is
     given up marks the lookup as unanswered, and its later requests are tried
     once only (none after a slow failure, or once the server errors used up
     their time). A request of the cover search (``cover``) has the shorter
@@ -385,6 +395,11 @@ def __musicbrainz_request(func, verbose: bool = True, cover: bool = False):
     def charge(kind, seconds):
         setattr(_lookup, ledgers[kind][0], spent(kind) + seconds)
 
+    # The tries of the lookup's requests that got a server error, for the progress line
+    # (counted with the ledger, so that a later request of the lookup goes on counting)
+    def tries():
+        return getattr(_lookup, f"{server_key}_tries", 0)
+
     retries = server_retries = 0
     error = None
     # The pause before the next try, and the kind of failure it follows (its ledger)
@@ -403,7 +418,8 @@ def __musicbrainz_request(func, verbose: bool = True, cover: bool = False):
         if pause:
             if pause_kind == "server" and verbose:
                 print(f"{ULTRASINGER_HEAD} {server[0].upper()}{server[1:]} is busy ({_failure(error)}) - trying "
-                      f"again in {pause:.0f} s (for up to {_minutes(server_budget)} in all)")
+                      f"again in {pause:.0f} s (try {tries() + 1} at {_clock(spent('server') + pause)} "
+                      f"of up to {_minutes(server_budget)})")
             slept = time.monotonic()
             time.sleep(pause)
             # (charged now, whatever the next try brings)
@@ -429,6 +445,7 @@ def __musicbrainz_request(func, verbose: bool = True, cover: bool = False):
             error = e
             if _is_server_error(_http_status(e)):
                 charge("server", took)
+                setattr(_lookup, f"{server_key}_tries", tries() + 1)
                 if not server_pauses:  # (the lookup has given up a request before)
                     break
                 pause = server_pauses[min(server_retries, len(server_pauses) - 1)]
@@ -467,6 +484,12 @@ def __musicbrainz_request(func, verbose: bool = True, cover: bool = False):
     return None
 
 
+def _clock(seconds: float) -> str:
+    """``seconds`` as minutes and seconds ("2:05")."""
+    whole = int(round(seconds))
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
 def _minutes(seconds: float) -> str:
     return f"{seconds / 60:.0f} min" if seconds >= 120 else f"{seconds:.0f} s"
 
@@ -480,14 +503,33 @@ def quick_lookup_deadline(quick: bool = True):
     return lookup_budget.deadline(QUICK_LOOKUP_SECONDS if quick else None, monotonic=lambda: time.monotonic())
 
 
-def search_musicbrainz(title: str, artist, quick: bool = False, duration: float | None = None) -> SongInfo:
+def search_musicbrainz(title: str, artist, quick: bool = False, duration: float | None = None,
+                       fallback: bool = False) -> SongInfo:
     """The song in the song database (see ``_search_musicbrainz``), a quick
     lookup within its deadline (see ``quick_lookup_deadline``)."""
     with quick_lookup_deadline(quick):
-        return _search_musicbrainz(title, artist, quick, duration)
+        return _search_musicbrainz(title, artist, quick, duration, fallback)
 
 
-def _search_musicbrainz(title: str, artist, quick: bool = False, duration: float | None = None) -> SongInfo:
+def server_error_budget(quick: bool = False, fallback: bool = False) -> float:
+    """The seconds that the server errors of a lookup may take (see
+    SERVER_ERROR_SECONDS): a quick one's, a full one's with a name to fall
+    back on (``fallback``), or a full one's without."""
+    if quick:
+        return QUICK_SERVER_ERROR_SECONDS
+    return FALLBACK_SERVER_ERROR_SECONDS if fallback else SERVER_ERROR_SECONDS
+
+
+def user_agent() -> tuple[str, str, str]:
+    """The app, version and contact that name UltraSinger to the song
+    database; the version carries the id of the installation (see
+    ``instance_id``)."""
+    from modules.instance_id import instance_id
+    return "UltraSinger", f"{Settings.APP_VERSION}+{instance_id()}", "https://github.com/MrDix/UltraSinger"
+
+
+def _search_musicbrainz(title: str, artist, quick: bool = False, duration: float | None = None,
+                        fallback: bool = False) -> SongInfo:
     """The song in the song database: its artist, title, year, genres and cover.
 
     When nothing matches a title with a description after a dash ("Title -
@@ -498,7 +540,10 @@ def _search_musicbrainz(title: str, artist, quick: bool = False, duration: float
     length of the audio (see ``SAME_RECORDING_S``) names the song, which all
     recordings of its title date. ``quick`` only looks up the artist and the
     title, and reports nothing (for the GUI's lyrics badge, which names the
-    song as a conversion does).
+    song as a conversion does). ``fallback``: the caller has a name to fall
+    back on (a remembered one, see song_name_memory, or a chart's own), so a
+    busy song database is not waited for long (see
+    FALLBACK_SERVER_ERROR_SECONDS).
     """
     # Musicbrainz API documentation
     # https://python-musicbrainzngs.readthedocs.io/en/latest/api/
@@ -507,11 +552,13 @@ def _search_musicbrainz(title: str, artist, quick: bool = False, duration: float
     _lookup.budget = QUICK_FAILED_REQUESTS_SECONDS if quick else FAILED_REQUESTS_SECONDS
     _lookup.pauses = QUICK_RETRY_PAUSES_SECONDS if quick else RETRY_PAUSES_SECONDS
     _lookup.server_error_seconds = 0.0
-    _lookup.server_error_budget = QUICK_SERVER_ERROR_SECONDS if quick else SERVER_ERROR_SECONDS
+    _lookup.server_error_budget = server_error_budget(quick, fallback)
     _lookup.server_error_pauses = QUICK_SERVER_ERROR_PAUSES_SECONDS if quick else SERVER_ERROR_PAUSES_SECONDS
     _lookup.cover_server_error_seconds = 0.0
+    _lookup.server_error_seconds_tries = 0
+    _lookup.cover_server_error_seconds_tries = 0
     _lookup.unanswered = False
-    musicbrainzngs.set_useragent("UltraSinger", Settings.APP_VERSION, "https://github.com/rakuri255/UltraSinger")
+    musicbrainzngs.set_useragent(*user_agent())
 
     # remove from search_string "official video"
     # todo: do we need filter?

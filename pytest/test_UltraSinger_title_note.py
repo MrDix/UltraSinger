@@ -71,7 +71,9 @@ class TestFileInput:
         source.write_bytes(b"ID3")
         lookups = []
 
-        def lookup(title, artist, duration=None):
+        def lookup(title, artist, duration=None, fallback=False):
+            # (a file without a video has no remembered name: the lookup may wait long)
+            assert fallback is False
             lookups.append((artist, title))
             return SongInfo(title="Title", artist="Artist")
         monkeypatch.setattr(us, "search_musicbrainz", lookup)
@@ -146,7 +148,7 @@ class TestUltraStarTxtInput:
         with patch("modules.musicbrainz_client.search_musicbrainz",
                    return_value=SongInfo(title="Title", artist="Artist")) as lookup:
             _fetch_musicbrainz_cover(chart, str(tmp_path), "Artist - Title [confidence on]")
-        lookup.assert_called_once_with("Title", "Artist")
+        lookup.assert_called_once_with("Title", "Artist", fallback=True)
 
     def test_the_repitched_chart_gets_the_note_in_its_title(self, tmp_path):
         source = tmp_path / "song.txt"
@@ -287,7 +289,7 @@ class TestUltraStarTxtTitleAsItIs:
             basename, folder, _, parsed, _ = parse_ultrastar_txt(
                 str(source / "Artist - Song (Live).txt"), str(tmp_path / "out"), title_note="(Live)")
         assert parsed.title == "Song (Live)"
-        lookup.assert_called_once_with("Song (Live)", "Artist")
+        lookup.assert_called_once_with("Song (Live)", "Artist", fallback=True)
         assert basename == "Artist - Song (Live) (Live)"
         assert os.path.basename(folder) == basename
         assert os_helper.noted_title(parsed.title, "(Live)") == "Song (Live) (Live)"  # the #TITLE

@@ -150,6 +150,27 @@ class TestWithMemory(unittest.TestCase):
         given = SongInfo(title="Other Title", artist="Other Artist")
         self.assertIs(song_name_memory.with_memory("vid1", given), given)
 
+    def test_whether_a_name_is_remembered(self):
+        self.assertFalse(song_name_memory.is_remembered("vid1"))
+        song_name_memory.with_memory("vid1", SongInfo(title="Song Title", artist="Artist", found=True))
+        self.assertTrue(song_name_memory.is_remembered("vid1"))
+        self.assertFalse(song_name_memory.is_remembered("vid2"))
+        self.assertFalse(song_name_memory.is_remembered(""))
+
+    def test_a_name_of_the_quick_lookup_alone_does_not_count(self):
+        """The GUI's badge finds no year and no genres: a conversion still waits for the song
+        database, rather than lose them after a minute."""
+        song_name_memory.with_memory("vid1", SongInfo(title="Song Title", artist="Artist", found=True), quick=True)
+        self.assertIsNotNone(song_name_memory.remembered("vid1"))
+        self.assertFalse(song_name_memory.is_remembered("vid1"))
+        # A full lookup marks it; the badge finding the same name again keeps the mark
+        song_name_memory.with_memory("vid1", SongInfo(title="Song Title", artist="Artist", year="1999", found=True))
+        song_name_memory.with_memory("vid1", SongInfo(title="Song Title", artist="Artist", found=True), quick=True)
+        self.assertTrue(song_name_memory.is_remembered("vid1"))
+        # Another name found by the badge alone does not count
+        song_name_memory.with_memory("vid1", SongInfo(title="Other Title", artist="Artist", found=True), quick=True)
+        self.assertFalse(song_name_memory.is_remembered("vid1"))
+
     def test_nothing_remembered(self):
         given = SongInfo(title="Song Title", artist="Artist", unanswered=True)
         self.assertIs(song_name_memory.with_memory("vid1", given), given)
