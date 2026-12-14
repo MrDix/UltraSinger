@@ -3289,10 +3289,11 @@ def infos_from_audio_video_input_file(
     the length of the --video_url video, or else the length of the file.
     The cover of a live recording is the video's thumbnail (at
     ``thumbnail_url``, from the video's info), as for a video URL input.
-    The name found is remembered for the --video_url video (its key
-    ``video_id``, see ``song_name_memory.video_key``), and taken when the
-    song database does not answer a later lookup of it (which then waits
-    for a busy song database for a minute only).
+    The lookup is that of ``song_lookup.look_up`` for the --video_url
+    video (its key ``video_id``, see ``song_name_memory.video_key``): not
+    made again within a day, and a name found for the video before is taken
+    when the song database does not answer (which is then waited for a
+    minute only).
     """
     basename = os.path.basename(settings.input_file_path)
     basename_without_ext = os.path.splitext(basename)[0]
@@ -3305,15 +3306,11 @@ def infos_from_audio_video_input_file(
             artist = basename_without_ext.split(" - ", 1)[0]
         title = file_title
 
-    from modules.song_name_memory import full_name, with_memory
-    # The name a full lookup found for the video before, read before the lookup: it
-    # stands in when there is no answer
-    known = full_name(video_id)
-    song_info = search_musicbrainz(title, artist or None,
-                                   duration=duration or get_duration(settings.input_file_path),
-                                   fallback=known is not None)
-    if video_id:
-        song_info = with_memory(video_id, song_info, fallback=known)
+    from modules.song_lookup import look_up
+    # Not looked up again for the video within a day, nor while another UltraSinger
+    # looks it up; a name found for it before stands in when there is no answer
+    song_info = look_up(video_id, title, artist or None,
+                        duration or get_duration(settings.input_file_path), search=search_musicbrainz)
     # As for a video URL input (-i, see find_song): the song lookup may
     # re-introduce suffixes that the video title (without a video: the file
     # name) does not have; a cover keeps the cover mark of the video title, of

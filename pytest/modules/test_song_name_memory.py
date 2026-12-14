@@ -277,3 +277,79 @@ class TestWithinTheQuickLookupsTime(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCompleteLookups(unittest.TestCase):
+    """A complete lookup (see SongInfo.complete) is taken as it is for a day."""
+
+    QUERY = {"artist": "Artist", "title": "Song Title", "duration": 215}
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patcher = patch.object(song_name_memory, "settings_dir", lambda: Path(folder.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _complete(self, **fields):
+        song = SongInfo(title="Song Title", artist="Artist", year="1999", genres="pop,", found=True, complete=True,
+                        cover_releases=["r1", "r2"])
+        for name, value in fields.items():
+            setattr(song, name, value)
+        return song
+
+    def test_a_complete_lookup_is_fresh_for_a_day(self):
+        song_name_memory.remember("vid1", self._complete(), query=self.QUERY)
+        song, age = song_name_memory.fresh_lookup("vid1", self.QUERY)
+        self.assertEqual((song.artist, song.title, song.year, song.genres), ("Artist", "Song Title", "1999", "pop,"))
+        self.assertEqual(song.cover_releases, ["r1", "r2"])
+        self.assertTrue(song.found and song.complete)
+        self.assertLess(age, 60)
+        self.assertIsNone(song_name_memory.fresh_lookup("vid1", dict(self.QUERY, duration=230)))
+        self.assertIsNone(song_name_memory.fresh_lookup("vid2", self.QUERY))
+        for offset in (song_name_memory.FRESH_SECONDS + 1, -3600):  # (too old; a clock set back)
+            with self.subTest(offset=offset), \
+                    patch.object(song_name_memory.time, "time", return_value=time.time() + offset):
+                self.assertIsNone(song_name_memory.fresh_lookup("vid1", self.QUERY))
+        # It counts as found by a full lookup as well
+        self.assertEqual(song_name_memory.full_name("vid1").year, "1999")
+
+    def test_an_incomplete_lookup_is_not_fresh(self):
+        song_name_memory.remember("vid1", self._complete(complete=False), full=True, query=self.QUERY)
+        self.assertIsNone(song_name_memory.fresh_lookup("vid1", self.QUERY))
+        self.assertIsNotNone(song_name_memory.full_name("vid1"))
+
+    def test_an_incomplete_lookup_of_the_same_name_keeps_the_complete_one(self):
+        song_name_memory.remember("vid1", self._complete(), query=self.QUERY)
+        song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist", found=True))
+        song, _age = song_name_memory.fresh_lookup("vid1", self.QUERY)
+        self.assertEqual((song.year, song.cover_releases), ("1999", ["r1", "r2"]))
+        # Another name: the complete lookup is gone
+        song_name_memory.remember("vid1", SongInfo(title="Other Title", artist="Artist", found=True))
+        self.assertIsNone(song_name_memory.fresh_lookup("vid1", self.QUERY))
+
+    def test_a_complete_lookup_without_a_year_has_none(self):
+        song_name_memory.remember("vid1", self._complete(), query=self.QUERY)
+        song_name_memory.remember("vid1", self._complete(year=None, genres=None), query=self.QUERY)
+        song, _age = song_name_memory.fresh_lookup("vid1", self.QUERY)
+        self.assertEqual((song.year, song.genres), (None, None))
+
+    def test_the_search_is_kept_in_whole_seconds(self):
+        self.assertEqual(song_name_memory.search_query("Artist", "Title", 215.4),
+                         {"artist": "Artist", "title": "Title", "duration": 215})
+        self.assertEqual(song_name_memory.search_query("", "Title", None),
+                         {"artist": None, "title": "Title", "duration": None})
+
+    def test_a_time_ahead_of_the_clock_is_not_fresh(self):
+        with patch.object(song_name_memory.time, "time", return_value=time.time() + 3600):
+            song_name_memory.remember("vid1", self._complete(), query=self.QUERY)
+        self.assertIsNone(song_name_memory.fresh_lookup("vid1", self.QUERY))
+        # (a minute ahead is the clock's slack)
+        with patch.object(song_name_memory.time, "time", return_value=time.time() + 30):
+            song_name_memory.remember("vid2", self._complete(), query=self.QUERY)
+        self.assertIsNotNone(song_name_memory.fresh_lookup("vid2", self.QUERY))
+
+    def test_a_name_remembered_before_complete_lookups_is_not_fresh(self):
+        song_name_memory.remember("vid1", self._complete(complete=False), full=True)
+        self.assertIsNone(song_name_memory.fresh_lookup("vid1", self.QUERY))
+        self.assertEqual(song_name_memory.full_name("vid1").year, "1999")

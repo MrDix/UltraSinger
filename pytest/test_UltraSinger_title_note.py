@@ -71,7 +71,7 @@ class TestFileInput:
         source.write_bytes(b"ID3")
         lookups = []
 
-        def lookup(title, artist, duration=None, fallback=False):
+        def lookup(title, artist, duration=None, fallback=False, **kwargs):
             # (a file without a video has no remembered name: the lookup may wait long)
             assert fallback is False
             lookups.append((artist, title))
