@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication
 from src.gui import cookie_file
 from src.gui.browser_tab import BrowserTab, _FormatProbeWorker
 from src.gui.cookie_manager import CookieManager
+from src.gui.song_lookups import SongLookups
 from src.gui.ultrasinger_runner import ConversionWorker
 
 _app = QApplication.instance() or QApplication([])
@@ -173,6 +174,7 @@ class _ProbeHost:
             lambda directory: cookie_file.write_private_copy(directory, "cookies"))
         self.media_interceptor = MagicMock(get_po_token=MagicMock(return_value=""))
         self._probes = []
+        self._song_lookups = SongLookups()
         self.results = []
 
     def _on_format_probed(self, *args):

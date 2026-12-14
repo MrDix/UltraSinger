@@ -1145,7 +1145,7 @@ class TestVideoUrlNaming(unittest.TestCase):
                 patch("yt_dlp.YoutubeDL") as ydl, \
                 patch.object(us, "get_duration", return_value=file_length) as length_of_file, \
                 patch.object(us, "search_musicbrainz",
-                             side_effect=lambda title, artist, duration=None, fallback=False: SongInfo(title=title, artist=artist)) \
+                             side_effect=lambda title, artist, duration=None, fallback=False, **kwargs: SongInfo(title=title, artist=artist)) \
                 as lookup, \
                 patch.object(us, "is_video_file", return_value=False), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1163,7 +1163,8 @@ class TestVideoUrlNaming(unittest.TestCase):
 
             # The title and the length of the video come from one extraction
             extract_info.assert_called_once_with(url, download=False)
-            lookup.assert_called_once_with("Song: Title?", "Artist", duration=238, fallback=False)
+            lookup.assert_called_once_with("Song: Title?", "Artist", duration=238, fallback=False,
+                                           quiet=False, images=True, on_name=None, stop=None)
             length_of_file.assert_not_called()
             basename = us.os_helper.sanitize_filename("Artist - Song: Title?")
             self.assertEqual(process_data.basename, basename)
@@ -1181,7 +1182,8 @@ class TestVideoUrlNaming(unittest.TestCase):
                 _, _, lookup, extract_info, length_of_file = self._init(folder, info, file_length=238.5)
                 extract_info.assert_called_once()
                 length_of_file.assert_called_once_with(os.path.join(folder, "_intercepted_abc.mp3"))
-                lookup.assert_called_once_with("Title - Chapter 2", "Artist", duration=238.5, fallback=False)
+                lookup.assert_called_once_with("Title - Chapter 2", "Artist", duration=238.5, fallback=False,
+                                               quiet=False, images=True, on_name=None, stop=None)
 
 
 class TestCoverOfLiveVideoUrl(unittest.TestCase):
@@ -1466,7 +1468,8 @@ class TestLocalFileLookup(unittest.TestCase):
                         contextlib.redirect_stdout(io.StringIO()):
                     process_data = us.InitProcessData()
                 length_of_file.assert_called_once_with(source)
-                lookup.assert_called_once_with("Title - Chapter 2", "Artist", duration=file_length, fallback=False)
+                lookup.assert_called_once_with("Title - Chapter 2", "Artist", duration=file_length, fallback=False,
+                                               quiet=False, images=True, on_name=None, stop=None)
                 self.assertEqual(process_data.basename, "Artist - Title")
 
 

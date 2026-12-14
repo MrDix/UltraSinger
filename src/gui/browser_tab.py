@@ -34,6 +34,7 @@ from .cookie_file import remove_cookie_file, write_private_options
 from .cookie_manager import CookieManager
 from .media_interceptor import MediaInterceptor
 from .platform_signin import is_signin_host
+from .song_lookups import SongLookups
 
 logger = logging.getLogger(__name__)
 # The lyrics badge looks songs up in the song database. Its client library
@@ -110,12 +111,15 @@ class _FormatProbeWorker(QObject):
 
     def __init__(self, video_id: str, cookie_file: str = "",
                  options_file: str = "", parent: QObject | None = None, *,
-                 max_resolution: int = 0, max_fps: int = 0, probe_number: int = 0):
+                 max_resolution: int = 0, max_fps: int = 0, probe_number: int = 0,
+                 song_lookups: SongLookups | None = None):
         """``cookie_file`` (a private copy) and ``options_file`` (a private
         yt-dlp option file with the PO token) are for this probe only; it
         removes them. ``max_resolution`` and ``max_fps`` are the limits of a
         download (0 = none): the badge names the resolution a conversion
-        downloads when they make it lower than the best."""
+        downloads when they make it lower than the best. ``song_lookups``
+        are the song lookups of the browser (see ``_check_lrclib``); without
+        them, the probe has its own."""
         super().__init__(parent)
         self._video_id = video_id
         self._cookie_file = cookie_file
@@ -123,6 +127,7 @@ class _FormatProbeWorker(QObject):
         self._max_resolution = max_resolution
         self._max_fps = max_fps
         self._probe_number = probe_number
+        self._song_lookups = song_lookups if song_lookups is not None else SongLookups()
         self._process: subprocess.Popen | None = None
         self._cancelled = False
 
@@ -264,17 +269,28 @@ class _FormatProbeWorker(QObject):
         title from the video title (a live recording marked as such, also by its
         description), named as the song database names them and searched
         for lyrics, both with the video's length (``duration``,
-        in seconds). Silent (no console output), and without the song's
-        year, genres and cover.
+        in seconds). Silent (no console output). The song lookup runs on in
+        the background for what a conversion needs as well (see
+        ``song_lookups``); the badge waits a few seconds for the song's name
+        only, else it names the song as found for the video before, or as
+        given.
         """
         try:
-            from modules.Audio.video_platform import find_song, video_title_from_info
-            from modules.song_name_memory import video_key
+            from modules.Audio.video_platform import named_song, video_title_from_info
+            from modules.musicbrainz_client import QUICK_LOOKUP_SECONDS, SongInfo, UNKNOWN_ARTIST
+            from modules import lookup_budget
+            from modules.song_name_memory import remembered, video_key
             from modules.lrclib_client import find_lyrics, other_recording
-            artist, title, video_title, _language = video_title_from_info(info, verbose=False)
-            song = find_song(artist, title, video_title, quick=True, duration=duration,
-                             description=info.get("description") or "",
-                             video_id=video_key(info))
+            lookup = self._song_lookups.look_up(self._video_id, info, duration)
+            song = lookup.name(QUICK_LOOKUP_SECONDS, cancelled=lambda: self._cancelled)
+            if song is None and not self._cancelled:
+                # (with the marks of the video, as a conversion names it)
+                artist, title, video_title, _language = video_title_from_info(info, verbose=False)
+                # (the memory only when it is free at once: the badge has waited its time)
+                with lookup_budget.deadline(0):
+                    known = remembered(video_key(info))
+                given = known or SongInfo(title=title, artist=artist or UNKNOWN_ARTIST)
+                song = named_song(given, video_title, title, info.get("description") or "", verbose=False)
             if self._cancelled:  # no lyrics lookup any more
                 return ""
             if not song.artist or not song.title:
@@ -607,6 +623,8 @@ class BrowserTab(QWidget):
         self._profile.setUrlRequestInterceptor(self.media_interceptor)
         # Running format probes: (thread, worker)
         self._probes: list[tuple[threading.Thread, _FormatProbeWorker]] = []
+        # The song lookups of the videos shown, in the background (see song_lookups)
+        self._song_lookups = SongLookups()
 
         # Web page + view
         self._page = UltraSingerWebPage(self._profile, self, signin_allowed=signin_allowed)
@@ -736,6 +754,10 @@ class BrowserTab(QWidget):
                 "window.__ultrasingerSetProviderReady(true);"
             )
 
+        # The song lookups of the videos left stop, unless they are queued or named
+        # the song already (see song_lookups); a video page does so in its probe
+        if not self._current_video_id:
+            self._song_lookups.show("")
         # Probe available formats when navigating to a video page
         if self._current_video_id:
             self._probe_formats(self._current_video_id)
@@ -800,6 +822,9 @@ class BrowserTab(QWidget):
         # finishes it).
         for _thread, worker in self._probes:
             worker.cancel()
+        # The song lookups of the other videos stop, unless they are queued or
+        # named the song already (see song_lookups)
+        self._song_lookups.show(video_id)
         self._probe_video_id = video_id
         self._badge = None
 
@@ -841,7 +866,7 @@ class BrowserTab(QWidget):
             video_id, cookie_file, options_file,
             max_resolution=limit_setting(self.probe_config, "max_video_resolution"),
             max_fps=limit_setting(self.probe_config, "max_video_fps"),
-            probe_number=self._active_probe)
+            probe_number=self._active_probe, song_lookups=self._song_lookups)
         worker.badge_ready.connect(self._on_badge_ready)
         worker.finished.connect(self._on_format_probed)
         # A daemon thread, not a QThread: closing the window must not wait for
@@ -1009,7 +1034,12 @@ class BrowserTab(QWidget):
             )
 
     def _on_convert_with_title(self, url: str):
-        """Extract the page title asynchronously, then emit convert_requested."""
+        """Extract the page title asynchronously, then emit convert_requested.
+        The song lookup of the queued video ends whatever the browser shows
+        next: the conversion takes its answer (see song_lookups)."""
+        queued_id = parse_qs(urlparse(url).query).get("v", [""])[0]
+        if queued_id:
+            self._song_lookups.queued(queued_id)
         def _callback(title):
             # Clean up common suffixes from video platform titles
             if title and " - " in title:

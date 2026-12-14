@@ -103,7 +103,7 @@ class TestLongInputFileName:
             copy(original, target)
         monkeypatch.setattr(os_helper, "copy", recorded_copy)
         monkeypatch.setattr(us, "search_musicbrainz",
-                            lambda title, artist, duration=None, fallback=False: SongInfo(title="Title", artist="Artist"))
+                            lambda title, artist, duration=None, fallback=False, **kwargs: SongInfo(title="Title", artist="Artist"))
         monkeypatch.setattr(us, "is_video_file", lambda path: False)
         monkeypatch.setattr(us.settings, "input_file_path", str(source))
         monkeypatch.setattr(us.settings, "output_folder_path", str(tmp_path / "out"))
@@ -123,7 +123,7 @@ class TestLiveMarkOfLocalFile:
         source = tmp_path / "audio.mp3"
         source.write_bytes(b"ID3")
         monkeypatch.setattr(us, "search_musicbrainz",
-                            lambda title, artist, duration=None, fallback=False: SongInfo(title="Title", artist="Artist"))
+                            lambda title, artist, duration=None, fallback=False, **kwargs: SongInfo(title="Title", artist="Artist"))
         monkeypatch.setattr(us, "is_video_file", lambda path: False)
         monkeypatch.setattr(us.settings, "input_file_path", str(source))
         monkeypatch.setattr(us.settings, "output_folder_path", str(tmp_path / "out"))
@@ -162,7 +162,7 @@ class TestRememberedNameOfLocalFile:
                    SongInfo(title="Some Artist", artist="Song Title", unanswered=True)]
         fallbacks = []
 
-        def lookup(title, artist, duration=None, fallback=False):
+        def lookup(title, artist, duration=None, fallback=False, **kwargs):
             fallbacks.append(fallback)
             return answers.pop(0)
         monkeypatch.setattr(us, "search_musicbrainz", lookup)

@@ -1,6 +1,6 @@
 """The time that a lookup of this thread may still take, for every wait in it.
 
-The GUI's quick lookup (its lyrics badge) must end within seconds: the wait
+A quick lookup (``find_song(quick=True)``) must end within seconds: the wait
 for a turn of a request (see ``song_database_limit``), the pause before it,
 the pause before a request is tried again, each try that the client library
 makes, and the wait for the file of remembered song names all ask

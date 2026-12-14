@@ -1,6 +1,8 @@
 # Suppress noisy third-party warnings at import time.
+import threading
 import warnings
 
+import musicbrainzngs
 import pytest
 
 warnings.filterwarnings("ignore", module="requests")
@@ -35,6 +37,23 @@ class _MemoryKeyring:
         return self
 
 
+class _NoSongDatabase:
+    """No test asks the real song database or its cover archive: a request
+    that no test stands in for fails at once (instead of waiting minutes for a
+    busy server), and fails the test also where the code goes on without an
+    answer. For the whole run, so that a lookup that a test left running in
+    the background (the GUI's) cannot ask it either."""
+
+    def open(self, request, *args, **kwargs):
+        # (with the thread: a lookup that an earlier test left running is told apart)
+        _ASKED_SONG_DATABASE.append((threading.current_thread().name, getattr(request, "full_url", request)))
+        raise AssertionError("a test asked the real song database")
+
+
+_ASKED_SONG_DATABASE = []
+musicbrainzngs.compat.build_opener = lambda *args, **kwargs: _NoSongDatabase()
+
+
 @pytest.fixture(autouse=True)
 def _private_settings(tmp_path_factory, monkeypatch):
     import importlib
@@ -64,10 +83,11 @@ def _private_settings(tmp_path_factory, monkeypatch):
         monkeypatch.setattr(sources_module, "_SETTINGS_DIR", folder)
         monkeypatch.setattr(sources_module, "_loaded_sources", {})
     # The turn file of the song database's requests, the song names found for
-    # videos and the id of the installation lie in the settings folder as well;
-    # no test waits for a turn, and each test has an id of its own
+    # videos, the locks of their lookups and the id of the installation lie in
+    # the settings folder as well; no test waits for a turn, and each test has
+    # an id of its own
     for package in ("src.modules", "modules"):
-        for name in ("song_database_limit", "song_name_memory", "instance_id"):
+        for name in ("song_database_limit", "song_name_memory", "song_lookup", "instance_id"):
             try:
                 module = importlib.import_module(f"{package}.{name}")
             except ImportError:
@@ -77,3 +97,7 @@ def _private_settings(tmp_path_factory, monkeypatch):
                 monkeypatch.setattr(module, "_id", None)
             if name == "song_database_limit":
                 monkeypatch.setattr(module.song_database, "interval", 0.0)
+    # No test asks the real song database (see _NoSongDatabase)
+    del _ASKED_SONG_DATABASE[:]
+    yield
+    assert not _ASKED_SONG_DATABASE, f"the test asked the real song database: {_ASKED_SONG_DATABASE}"

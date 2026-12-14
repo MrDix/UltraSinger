@@ -3,7 +3,7 @@ UltraSinger processes on this computer together.
 
 The song database answers at most one request per second from one address
 (more get "HTTP 503"). musicbrainzngs keeps to that within one process, but
-the GUI (whose lyrics badge looks up every video that is browsed or queued),
+the GUI (which looks up every video that is browsed or queued),
 each conversion and each training run are processes of their own: together
 they asked more often, and lookups failed. Every request now first waits its
 turn here.

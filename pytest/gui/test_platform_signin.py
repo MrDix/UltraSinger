@@ -475,6 +475,7 @@ class _ProbeHost:
             lambda directory: cookie_file.write_private_copy(directory, "cookies"))
         self.media_interceptor = MagicMock(get_po_token=MagicMock(return_value=""))
         self._probes = []
+        self._song_lookups = MagicMock()
 
     def _on_format_probed(self, *args):
         pass
