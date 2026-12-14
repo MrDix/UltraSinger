@@ -112,17 +112,20 @@ class SongLookups:
         with self._lock:
             self._lookups = {key: lookup for key, lookup in self._lookups.items() if lookup.is_alive()}
             lookup = self._lookups.get(video_id)
-            if lookup is None:
+            new = lookup is None
+            if new:
                 lookup = self._new(video_id, info, duration)
                 if video_id in self._queued:
                     lookup.keep()
-                lookup.start()  # (one that cannot start is not kept)
-                self._lookups[video_id] = lookup
-            # (the probe of a video that the browser left meanwhile: its lookup is left too)
+            # (the probe of a video that the browser left meanwhile: its lookup is left
+            # too, before it can ask anything)
             if self._shown is None or self._shown == video_id:
                 lookup.come_back()
             else:
                 lookup.leave()
+            if new:
+                lookup.start()  # (one that cannot start is not kept)
+                self._lookups[video_id] = lookup
             return lookup
 
     def show(self, video_id: str) -> None:

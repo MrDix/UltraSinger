@@ -278,6 +278,7 @@ class _FormatProbeWorker(QObject):
         try:
             from modules.Audio.video_platform import named_song, video_title_from_info
             from modules.musicbrainz_client import QUICK_LOOKUP_SECONDS, SongInfo, UNKNOWN_ARTIST
+            from modules import lookup_budget
             from modules.song_name_memory import remembered, video_key
             from modules.lrclib_client import find_lyrics, other_recording
             lookup = self._song_lookups.look_up(self._video_id, info, duration)
@@ -285,7 +286,10 @@ class _FormatProbeWorker(QObject):
             if song is None and not self._cancelled:
                 # (with the marks of the video, as a conversion names it)
                 artist, title, video_title, _language = video_title_from_info(info, verbose=False)
-                given = remembered(video_key(info)) or SongInfo(title=title, artist=artist or UNKNOWN_ARTIST)
+                # (the memory only when it is free at once: the badge has waited its time)
+                with lookup_budget.deadline(0):
+                    known = remembered(video_key(info))
+                given = known or SongInfo(title=title, artist=artist or UNKNOWN_ARTIST)
                 song = named_song(given, video_title, title, info.get("description") or "", verbose=False)
             if self._cancelled:  # no lyrics lookup any more
                 return ""
