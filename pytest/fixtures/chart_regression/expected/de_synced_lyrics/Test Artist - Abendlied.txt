@@ -1,0 +1,36 @@
+#VERSION:1.2.0
+#ARTIST:Test Artist
+#TITLE:Abendlied
+#YEAR:2024
+#LANGUAGE:German
+#GENRE:Pop
+#MP3:Test Artist - Abendlied.wav
+#AUDIO:Test Artist - Abendlied.wav
+#VOCALS:Test Artist - Abendlied [Vocals].wav
+#INSTRUMENTAL:Test Artist - Abendlied [Instrumental].wav
+#BPM:420.0
+#GAP:383
+#TAGS:key: C major
+#CREATOR:UltraSinger [GitHub] 0.0.0-test
+: 0 9 16 Der 
+: 10 16 19 Mond 
+: 28 18 21 scheint 
+- 46
+: 48 17 19 hell 
+: 67 7 16 heut 
+: 74 5 16 Nacht 
+: 82 22 14 ~ 
+- 114
+: 121 8 12 Ich 
+: 131 12 14 sing 
+: 146 9 16 ein 
+- 155
+: 157 17 14 Lied 
+: 177 8 16 für 
+: 188 17 14 dich 
+- 213
+: 216 14 12 Bleib 
+: 231 10 14 bei 
+: 243 8 14 Abend
+: 251 10 12 ~
+E
