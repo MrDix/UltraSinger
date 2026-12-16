@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 # Seconds between two looks at whether the badge still waits for a name
 _WAIT_STEP_SECONDS = 0.25
+# Seconds the badge waits for the song's name (see SongLookup.name)
+BADGE_WAIT_SECONDS = 15
 
 
 class SongLookup:

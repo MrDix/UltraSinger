@@ -1,6 +1,5 @@
 """Test the song names remembered for videos."""
 
-import contextlib
 import io
 import json
 import threading
@@ -51,7 +50,7 @@ class TestSongNameMemory(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.folder.iterdir()),
                          sorted([song_name_memory.MEMORY_FILE_NAME, song_name_memory.LOCK_FILE_NAME]))
 
-    def test_a_quick_lookup_keeps_the_year_of_a_full_one(self):
+    def test_a_lookup_without_a_year_keeps_that_of_the_same_name(self):
         song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist", year="1999", genres="Pop,"))
         song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist"))
         self.assertEqual(song_name_memory.remembered("vid1").year, "1999")
@@ -124,6 +123,7 @@ class TestWithMemory(unittest.TestCase):
         patcher = patch.object(song_name_memory, "settings_dir", lambda: Path(folder.name))
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.file = Path(folder.name) / song_name_memory.MEMORY_FILE_NAME
 
     def test_a_found_name_stands_in_when_the_song_database_does_not_answer(self):
         found = SongInfo(title="Song Title", artist="Artist", year="1999", found=True)
@@ -136,11 +136,11 @@ class TestWithMemory(unittest.TestCase):
         self.assertTrue(song.unanswered)
         self.assertIn("named as it was found before", out.getvalue())
 
-    def test_the_quick_lookup_reports_nothing(self):
+    def test_a_quiet_lookup_reports_nothing(self):
         song_name_memory.with_memory("vid1", SongInfo(title="Song Title", artist="Artist", found=True))
         out = io.StringIO()
         with redirect_stdout(out):
-            song = song_name_memory.with_memory("vid1", SongInfo(title="x", artist="y", unanswered=True), quick=True)
+            song = song_name_memory.with_memory("vid1", SongInfo(title="x", artist="y", unanswered=True), quiet=True)
         self.assertEqual((song.artist, song.title), ("Artist", "Song Title"))
         self.assertEqual(out.getvalue(), "")
 
@@ -158,30 +158,29 @@ class TestWithMemory(unittest.TestCase):
         self.assertFalse(song_name_memory.full_name(""))
 
     def test_the_name_read_before_the_lookup_stands_in(self):
-        """Another process changes the memory during the lookup (the GUI's badge finds another
-        name, or the entry is pushed out): the name read before it stands in, with its year."""
+        """Another process changes the memory during the lookup (it finds another name, or the
+        entry is pushed out): the name read before it stands in, with its year."""
         song_name_memory.with_memory("vid1", SongInfo(title="Song Title", artist="Artist", year="1999", found=True))
         before = song_name_memory.full_name("vid1")
-        song_name_memory.with_memory("vid1", SongInfo(title="Other Title", artist="Artist", found=True), quick=True)
+        song_name_memory.with_memory("vid1", SongInfo(title="Other Title", artist="Artist", found=True))
         with redirect_stdout(io.StringIO()):
             song = song_name_memory.with_memory("vid1", SongInfo(title="x", artist="y", unanswered=True),
                                                 fallback=before)
         self.assertEqual((song.artist, song.title, song.year), ("Artist", "Song Title", "1999"))
         self.assertTrue(song.unanswered)
 
-    def test_a_name_of_the_quick_lookup_alone_does_not_count(self):
-        """The GUI's badge finds no year and no genres: a conversion still waits for the song
-        database, rather than lose them after a minute."""
-        song_name_memory.with_memory("vid1", SongInfo(title="Song Title", artist="Artist", found=True), quick=True)
+    def test_a_name_without_the_mark_of_a_full_lookup_does_not_count(self):
+        """A name remembered before there was the mark (maybe by the GUI's earlier quick
+        lookup, without a year and genres): a conversion still waits for the song database,
+        rather than lose them after a minute."""
+        self.file.write_text(json.dumps({"version": 1, "videos": {
+            "vid1": {"artist": "Artist", "title": "Song Title", "year": None, "genres": None, "saved": time.time()}}}),
+            encoding="utf-8")
         self.assertIsNotNone(song_name_memory.remembered("vid1"))
         self.assertFalse(song_name_memory.full_name("vid1"))
-        # A full lookup marks it; the badge finding the same name again keeps the mark
+        # A lookup that finds it marks it
         song_name_memory.with_memory("vid1", SongInfo(title="Song Title", artist="Artist", year="1999", found=True))
-        song_name_memory.with_memory("vid1", SongInfo(title="Song Title", artist="Artist", found=True), quick=True)
-        self.assertTrue(song_name_memory.full_name("vid1"))
-        # Another name found by the badge alone does not count
-        song_name_memory.with_memory("vid1", SongInfo(title="Other Title", artist="Artist", found=True), quick=True)
-        self.assertFalse(song_name_memory.full_name("vid1"))
+        self.assertEqual(song_name_memory.full_name("vid1").year, "1999")
 
     def test_nothing_remembered(self):
         given = SongInfo(title="Song Title", artist="Artist", unanswered=True)
@@ -190,31 +189,22 @@ class TestWithMemory(unittest.TestCase):
 
 
 
-class TestWithinTheQuickLookupsTime(unittest.TestCase):
-    """Finding 7: the remembered names of a quick lookup do not wait longer than it has left."""
+class TestTheBadgesRead(unittest.TestCase):
+    """The GUI's badge reads the memory only when it is free at once (``wait`` 0)."""
 
     def setUp(self):
-        import importlib
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         patcher = patch.object(song_name_memory, "settings_dir", lambda: self.folder)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.budget = importlib.import_module("modules.lookup_budget")
 
-    def test_no_time_left_still_reads_a_free_file_once(self):
-        """The song database used up the badge's time: the name remembered by a conversion is
-        still taken when the file is free at once, and nothing is written."""
+    def test_a_free_file_is_read(self):
         song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist"))
-        now = [0.0]
-        with self.budget.deadline(15, monotonic=lambda: now[0]):
-            now[0] = 15
-            self.assertEqual(song_name_memory.remembered("vid1").title, "Song Title")
-            song_name_memory.remember("vid2", SongInfo(title="Song Title", artist="Artist"))
-        self.assertIsNone(song_name_memory.remembered("vid2"))
+        self.assertEqual(song_name_memory.remembered("vid1", wait=0).title, "Song Title")
 
-    def test_no_time_left_and_a_taken_lock(self):
+    def test_a_taken_lock_is_not_waited_for_and_not_reported(self):
         import importlib
         import os
         file_lock = importlib.import_module("modules.file_lock")
@@ -223,56 +213,12 @@ class TestWithinTheQuickLookupsTime(unittest.TestCase):
         self.addCleanup(os.close, fd)
         self.assertTrue(file_lock.try_lock(fd))
         self.addCleanup(file_lock.unlock, fd)
-        now = [0.0]
         out = io.StringIO()
         started = time.monotonic()
-        with self.budget.deadline(15, monotonic=lambda: now[0]), redirect_stdout(out):
-            now[0] = 15
-            self.assertIsNone(song_name_memory.remembered("vid1"))
+        with redirect_stdout(out):
+            self.assertIsNone(song_name_memory.remembered("vid1", wait=0))
         self.assertLess(time.monotonic() - started, 1)
         self.assertEqual(out.getvalue(), "")
-
-    def test_no_write_once_the_time_ran_out_while_reading(self):
-        """The time is asked again after the lock and before the write."""
-        now = [0.0]
-        read = song_name_memory._read
-
-        def slow_read(path):
-            now[0] = 15  # the rest of the quick lookup's time
-            return read(path)
-        with self.budget.deadline(15, monotonic=lambda: now[0]),                 patch.object(song_name_memory, "_read", side_effect=slow_read):
-            song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist"))
-        self.assertIsNone(song_name_memory.remembered("vid1"))
-        self.assertFalse((self.folder / song_name_memory.MEMORY_FILE_NAME).exists())
-
-    def test_no_read_once_the_time_ran_out_while_waiting_for_the_lock(self):
-        now = [0.0]
-        locked_file = song_name_memory.locked_file
-
-        @contextlib.contextmanager
-        def slow_lock(path, timeout):
-            with locked_file(path, timeout) as fd:
-                now[0] = 15
-                yield fd
-        with self.budget.deadline(15, monotonic=lambda: now[0]),                 patch.object(song_name_memory, "locked_file", side_effect=slow_lock),                 patch.object(song_name_memory, "_read") as read:
-            song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist"))
-        read.assert_not_called()
-
-    def test_a_taken_lock_costs_no_more_than_the_time_left(self):
-        import importlib
-        import os
-        file_lock = importlib.import_module("modules.file_lock")
-        song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist"))
-        fd = os.open(self.folder / song_name_memory.LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT)
-        self.addCleanup(os.close, fd)
-        self.assertTrue(file_lock.try_lock(fd))
-        self.addCleanup(file_lock.unlock, fd)
-        out = io.StringIO()
-        started = time.monotonic()
-        with self.budget.deadline(0.3), redirect_stdout(out):
-            self.assertIsNone(song_name_memory.remembered("vid1"))
-        self.assertLess(time.monotonic() - started, 2)
-        self.assertEqual(out.getvalue(), "")  # (the time ran out: no failure)
 
 
 if __name__ == "__main__":
@@ -315,7 +261,7 @@ class TestCompleteLookups(unittest.TestCase):
         self.assertEqual(song_name_memory.full_name("vid1").year, "1999")
 
     def test_an_incomplete_lookup_is_not_fresh(self):
-        song_name_memory.remember("vid1", self._complete(complete=False), full=True, query=self.QUERY)
+        song_name_memory.remember("vid1", self._complete(complete=False), query=self.QUERY)
         self.assertIsNone(song_name_memory.fresh_lookup("vid1", self.QUERY))
         self.assertIsNotNone(song_name_memory.full_name("vid1"))
 
@@ -350,6 +296,99 @@ class TestCompleteLookups(unittest.TestCase):
         self.assertIsNotNone(song_name_memory.fresh_lookup("vid2", self.QUERY))
 
     def test_a_name_remembered_before_complete_lookups_is_not_fresh(self):
-        song_name_memory.remember("vid1", self._complete(complete=False), full=True)
+        song_name_memory.remember("vid1", self._complete(complete=False))
         self.assertIsNone(song_name_memory.fresh_lookup("vid1", self.QUERY))
         self.assertEqual(song_name_memory.full_name("vid1").year, "1999")
+
+
+class TestNotFound(unittest.TestCase):
+    """A search that the song database answered with "no such song" is not made again for a
+    day (see fresh_not_found)."""
+
+    QUERY = {"artist": "Artist", "title": "Song Title", "duration": 215}
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        patcher = patch.object(song_name_memory, "settings_dir", lambda: self.folder)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.file = self.folder / song_name_memory.MEMORY_FILE_NAME
+
+    def test_not_found_is_kept_for_a_day(self):
+        self.assertIsNone(song_name_memory.fresh_not_found("vid1", self.QUERY))
+        song_name_memory.remember_not_found("vid1", self.QUERY)
+        self.assertLess(song_name_memory.fresh_not_found("vid1", self.QUERY), 60)
+        # Only for the same search of the same video
+        self.assertIsNone(song_name_memory.fresh_not_found("vid1", dict(self.QUERY, title="Other Title")))
+        self.assertIsNone(song_name_memory.fresh_not_found("vid2", self.QUERY))
+        self.assertIsNone(song_name_memory.fresh_not_found("", self.QUERY))
+        for offset in (song_name_memory.FRESH_SECONDS + 1, -3600):  # (too old; a clock set back)
+            with self.subTest(offset=offset), \
+                    patch.object(song_name_memory.time, "time", return_value=time.time() + offset):
+                self.assertIsNone(song_name_memory.fresh_not_found("vid1", self.QUERY))
+
+    def test_it_is_no_name(self):
+        song_name_memory.remember_not_found("vid1", self.QUERY)
+        self.assertIsNone(song_name_memory.remembered("vid1"))
+        self.assertIsNone(song_name_memory.full_name("vid1"))
+        self.assertIsNone(song_name_memory.fresh_lookup("vid1", self.QUERY))
+
+    def test_a_name_found_later_replaces_it(self):
+        song_name_memory.remember_not_found("vid1", self.QUERY)
+        song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist", found=True))
+        self.assertIsNone(song_name_memory.fresh_not_found("vid1", self.QUERY))
+        self.assertEqual(json.loads(self.file.read_text(encoding="utf-8"))["not_found"], {})
+
+    def test_a_name_found_before_is_kept(self):
+        """The name of an earlier search of the video stays (it stands in when the song
+        database does not answer a later search)."""
+        song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist", found=True))
+        song_name_memory.remember_not_found("vid1", dict(self.QUERY, title="Other Title"))
+        self.assertEqual(song_name_memory.full_name("vid1").title, "Song Title")
+
+    def test_old_ones_are_not_kept(self):
+        now = time.time()
+        with patch.object(song_name_memory.time, "time", return_value=now - song_name_memory.FRESH_SECONDS - 1):
+            song_name_memory.remember_not_found("old", self.QUERY)
+        song_name_memory.remember_not_found("new", self.QUERY)
+        self.assertEqual(list(json.loads(self.file.read_text(encoding="utf-8"))["not_found"]), ["new"])
+        # Also when a name is written
+        with patch.object(song_name_memory.time, "time", return_value=now + song_name_memory.FRESH_SECONDS + 1):
+            song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist", found=True))
+        self.assertEqual(json.loads(self.file.read_text(encoding="utf-8"))["not_found"], {})
+
+    def test_at_most_the_latest(self):
+        now = time.time()
+        with patch.object(song_name_memory, "MAX_VIDEOS", 2):
+            for number in range(4):
+                with patch.object(song_name_memory.time, "time", return_value=now + number):
+                    song_name_memory.remember_not_found(f"vid{number}", self.QUERY)
+        self.assertEqual(sorted(json.loads(self.file.read_text(encoding="utf-8"))["not_found"]), ["vid2", "vid3"])
+
+    def test_a_file_of_an_older_version_has_none(self):
+        song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist", found=True))
+        data = json.loads(self.file.read_text(encoding="utf-8"))
+        del data["not_found"]
+        self.file.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIsNone(song_name_memory.fresh_not_found("vid1", self.QUERY))
+        song_name_memory.remember_not_found("vid1", self.QUERY)
+        self.assertIsNotNone(song_name_memory.fresh_not_found("vid1", self.QUERY))
+        self.assertEqual(song_name_memory.remembered("vid1").title, "Song Title")
+
+    def test_bad_records_are_none(self):
+        for record in ("x", {"query": self.QUERY}, {"query": self.QUERY, "checked": "yesterday"},
+                       {"query": self.QUERY, "checked": True}, {"query": self.QUERY, "checked": 10 ** 400}):
+            with self.subTest(record=record):
+                self.file.write_text(json.dumps({"version": 1, "videos": {}, "not_found": {"vid1": record}}),
+                                     encoding="utf-8")
+                self.assertIsNone(song_name_memory.fresh_not_found("vid1", self.QUERY))
+
+    def test_a_memory_that_cannot_be_written_is_reported_once(self):
+        out = io.StringIO()
+        with patch.object(song_name_memory, "_write", side_effect=OSError("disk full")), \
+                patch.object(song_name_memory, "_reported", False), redirect_stdout(out):
+            song_name_memory.remember_not_found("vid1", self.QUERY)
+            song_name_memory.remember_not_found("vid2", self.QUERY)
+        self.assertEqual(out.getvalue().count("cannot be remembered"), 1)

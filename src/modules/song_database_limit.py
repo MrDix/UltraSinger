@@ -28,7 +28,7 @@ What can go wrong:
   process only, and that is reported once. The file is not tried again for
   ``FILE_PAUSE_SECONDS``: a lock that stays taken (a frozen holder) does not
   hold up every request for the whole wait.
-- A request that asks for a shorter wait (the GUI's quick lookup) and does not
+- A request that asks for a shorter wait and does not
   get the lock within it: it does not get its turn (``NoTurn``); the file
   stays in use, since a holder that just waits its turn looks the same.
   Only when every try has failed for ``STUCK_SECONDS`` is the holder taken
@@ -44,7 +44,6 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from modules import lookup_budget
 from modules.console_colors import ULTRASINGER_HEAD, gold_highlighted
 from modules.file_lock import LockTimeout, locked_file
 
@@ -121,22 +120,12 @@ class SharedRateLimit:
         the turn file's, after which the turn is kept within this process,
         and that of the other requests of this process.
 
-        Within a lookup with a deadline (see ``lookup_budget``), the locks are
-        waited for no longer than it has left, and a turn whose wait for the
-        pace does not fit in what is left then is not taken.
-
         Raises:
             NoTurn: The other requests of this process kept their lock for
-                ``lock_wait`` seconds, or the lookup's time is up or does not
-                leave the wait for the pace: this one is not to be made (and
-                no turn is taken for it).
+                ``lock_wait`` seconds: this one is not to be made (and no
+                turn is taken for it).
         """
         lock_wait = self.lock_wait if lock_wait is None else max(0.0, min(lock_wait, self.lock_wait))
-        allowed = lookup_budget.remaining()
-        if allowed is not None:
-            if allowed <= 0:
-                raise NoTurn("the time of the lookup is up")
-            lock_wait = min(lock_wait, allowed)
         started = self._monotonic()
         if not self._local_lock.acquire(timeout=lock_wait):
             raise NoTurn(f"no turn for the request within {lock_wait:.0f} s")
@@ -144,18 +133,13 @@ class SharedRateLimit:
             if self._file_usable():
                 file_wait_started = self._monotonic()
                 remaining = max(0.0, lock_wait - (file_wait_started - started))
-                no_turn = None
                 try:
                     with locked_file(self._path(), remaining) as fd:
                         self._lock_missed_since = None
                         last = _later(_read_time(fd), self._local_last)
-                        # A pace that does not fit is no failure of the file: it is told
-                        # outside of the handlers of its errors (below)
-                        no_turn = self._no_turn_for(self._pace(last))
-                        if no_turn is None:
-                            # (a time that cannot be written pauses the file, see _take_turn:
-                            # the turn was had)
-                            return self._take_turn(last, lambda now: _write_time(fd, now))
+                        # (a time that cannot be written pauses the file, see _take_turn:
+                        # the turn was had)
+                        return self._take_turn(last, lambda now: _write_time(fd, now))
                 except NoTurn:
                     raise  # (no failure of the file, whatever raised it)
                 except LockTimeout as e:
@@ -170,8 +154,6 @@ class SharedRateLimit:
                     self._file_unusable(e)
                 except OSError as e:  # the turn file cannot be used
                     self._file_unusable(e)
-                if no_turn is not None:
-                    raise no_turn
             return self._take_turn(self._local_last, lambda now: None)
         finally:
             self._local_lock.release()
@@ -190,8 +172,8 @@ class SharedRateLimit:
         the turn file's lock; whether its holder is stuck:
         this one wait was long enough to show it (see _stuck_after), or all
         tries have failed for STUCK_SECONDS at least (and longer than that
-        wait), however short each was (the quick lookups of the GUI never
-        wait that long at once). (Called with the lock of this process held.)"""
+        wait), however short each was (requests that ask for a short wait
+        never wait that long at once). (Called with the lock of this process held.)"""
         if self._lock_missed_since is None:
             self._lock_missed_since = wait_started
         if waited >= self._stuck_after():
@@ -218,28 +200,11 @@ class SharedRateLimit:
             return 0.0
         return min(max(0.0, last + self.interval - self._clock()), self.interval)
 
-    @staticmethod
-    def _no_turn_for(waited: float) -> NoTurn | None:
-        """NoTurn when a wait of ``waited`` seconds for the pace does not fit
-        in what the lookup has left (see ``lookup_budget``), else None."""
-        allowed = lookup_budget.remaining()
-        if allowed is not None and waited >= allowed:
-            return NoTurn(f"the lookup has {allowed:.1f} s left, the turn comes in {waited:.1f} s")
-        return None
-
     def _take_turn(self, last: float | None, write: Callable[[float], None]) -> float:
         """Wait until ``interval`` seconds after the request at ``last`` (at
         most ``interval`` seconds), then ``write`` the time of this one. A
-        time that cannot be written makes the turn file unusable for a while.
-
-        Raises:
-            NoTurn: That wait does not fit in what the lookup has left (see
-                ``lookup_budget``): nothing is waited for or written.
-        """
+        time that cannot be written makes the turn file unusable for a while."""
         waited = self._pace(last)
-        no_turn = self._no_turn_for(waited)
-        if no_turn is not None:
-            raise no_turn
         if waited > 0:
             self._sleep(waited)
         now = self._clock()
