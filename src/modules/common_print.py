@@ -276,8 +276,10 @@ def print_help() -> None:
                                 the --ptakf_refit/--disable_ptakf_refit flags below still override it.
     --ptakf_refit               (advanced) Force the ptAKF chart refit on (overrides --chart_style)
     --disable_ptakf_refit       (advanced) Force the ptAKF chart refit off (overrides --chart_style)
-    --ptakf_refit_min_note_ms   Merge refit notes shorter than this when score-neutral; one that is left and
-                                hits fewer than two beats is left out (0: keep all) >> ((default) is 100)
+    --ptakf_refit_min_note_ms   Merge refit notes shorter than this into a neighbour when no beat is lost on
+                                Medium (a tone that flutters between two semitones); one that is left is
+                                left out, but for the first note of a syllable (0: keep all)
+                                >> ((default) is 100)
     --ptakf_refit_fill          (legacy) Explicitly enable refit fill (now the default)
     --disable_ptakf_refit_fill  Disable charting sung regions outside all notes (ad-libs, vocalises,
                                 melisma tails, as freestyle "~" lines; enabled by default when the refit is on)

@@ -1253,8 +1253,9 @@ class ConversionSettingsForm(QWidget):
             self._config.get("ptakf_refit_min_note_ms", 100.0))
         card.add_row("Refit Min Note Length", self._ptakf_refit_min_note_ms,
                      "Refit notes shorter than this are merged back into a neighbour "
-                     "when no score is lost (playability smoothing); a short note that "
-                     "is left and hits fewer than two beats is left out. 0 keeps every note.",
+                     "when no beat is lost on Medium (a tone that flutters between two "
+                     "semitones becomes one note); a short note that is left is left out, "
+                     "but for the first note of a syllable. 0 keeps every note.",
                      reset_callback=lambda: self._ptakf_refit_min_note_ms.setValue(
                          _DEFAULTS.get("ptakf_refit_min_note_ms", 100.0)))
 
