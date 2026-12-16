@@ -392,3 +392,37 @@ class TestNotFound(unittest.TestCase):
             song_name_memory.remember_not_found("vid1", self.QUERY)
             song_name_memory.remember_not_found("vid2", self.QUERY)
         self.assertEqual(out.getvalue().count("cannot be remembered"), 1)
+
+
+class TestAnUnreadableFile(unittest.TestCase):
+    """A file that is there but cannot be read is left alone: what it holds is not known."""
+
+    QUERY = {"artist": "Artist", "title": "Song Title", "duration": 215}
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        patcher = patch.object(song_name_memory, "settings_dir", lambda: self.folder)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.file = self.folder / song_name_memory.MEMORY_FILE_NAME
+
+    def test_it_is_not_replaced(self):
+        song_name_memory.remember("vid1", SongInfo(title="Song Title", artist="Artist", found=True))
+        before = self.file.read_bytes()
+        out = io.StringIO()
+        with patch.object(song_name_memory, "open", side_effect=PermissionError("denied"), create=True), \
+                patch.object(song_name_memory, "_reported", False), redirect_stdout(out):
+            song_name_memory.remember_not_found("vid2", self.QUERY)
+            song_name_memory.remember("vid3", SongInfo(title="Other Title", artist="Artist", found=True))
+            self.assertIsNone(song_name_memory.remembered("vid1"))
+            self.assertIsNone(song_name_memory.fresh_not_found("vid2", self.QUERY))
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual(out.getvalue().count("cannot be remembered"), 1)
+        # Readable again: all is there as before
+        self.assertEqual(song_name_memory.remembered("vid1").title, "Song Title")
+
+    def test_a_missing_file_is_an_empty_memory(self):
+        song_name_memory.remember_not_found("vid1", self.QUERY)
+        self.assertIsNotNone(song_name_memory.fresh_not_found("vid1", self.QUERY))

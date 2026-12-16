@@ -17,8 +17,9 @@ grows, so it is asked again after that.
 The GUI and the conversions may write the file at the same time: it is read
 and written under a lock that all UltraSinger processes share (see
 ``file_lock``), and written to a new file that then replaces the old one, so
-that no process ever reads half a file. A file that cannot be read is no
-memory, and the next name found replaces it.
+that no process ever reads half a file. A file whose content is no memory
+(not of this form) is replaced by the next name found; a file that is there
+but cannot be read at all is left alone (nothing is remembered meanwhile).
 """
 
 import json
@@ -80,11 +81,19 @@ def _paths() -> tuple[Path, Path]:
 def _read(path: Path) -> tuple[dict, dict]:
     """The remembered names by video id, and the searches that found no
     song by video id (see ``remember_not_found``); none when the file is
-    missing or cannot be read."""
+    missing or its content is no memory (it is then replaced by the next
+    write).
+
+    Raises:
+        OSError: The file is there but cannot be read (its permissions, a
+            disk error): it is not replaced, since what it holds is not known.
+    """
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return {}, {}
+    except ValueError:
         return {}, {}
     if not isinstance(data, dict):
         return {}, {}

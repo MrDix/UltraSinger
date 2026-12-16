@@ -6,7 +6,7 @@ import threading
 import time
 import unittest
 from contextlib import redirect_stdout
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
 
 import musicbrainzngs
@@ -773,6 +773,44 @@ class TestNotFoundAnswers(unittest.TestCase):
                 info = search_musicbrainz('Wanted Title', 'Wanted Artist')
             self.assertEqual((info.artist, info.title, info.found), ('Wanted Artist', 'Wanted Title', False))
             self.assertTrue(info.unanswered)
+
+    def test_a_search_answer_without_a_result_is_none(self):
+        """A page of a proxy with HTTP 200: musicbrainzngs reads it as {} - not "no such song".
+        An empty list is an answer."""
+        for answer, unanswered in (({}, True), ({'recording-count': 0}, True), ([], True),
+                                   ({'recording-count': 0, 'recording-list': []}, False)):
+            with self.subTest(answer=answer), patch('musicbrainzngs.search_recordings', return_value=answer), \
+                    redirect_stdout(io.StringIO()) as out:
+                info = search_musicbrainz('Wanted Title', 'Wanted Artist')
+                self.assertEqual((info.found, info.unanswered), (False, unanswered))
+                self.assertEqual("an answer without a result" in out.getvalue(), unanswered)
+
+    def test_a_title_without_words_is_not_searched(self):
+        with patch('musicbrainzngs.search_recordings') as search, patch('musicbrainzngs.search_artists') as artists, \
+                redirect_stdout(io.StringIO()) as out:
+            info = search_musicbrainz('!!!', None)
+        search.assert_not_called()
+        artists.assert_not_called()
+        self.assertEqual((info.title, info.found, info.unanswered), ('!!!', False, False))
+        self.assertNotIn("cannot be read", out.getvalue())
+
+    def test_a_page_that_is_no_answer_is_none(self):
+        """A page of a proxy with HTTP 200 and without the namespace of the song database's
+        answers: musicbrainzngs raises a ValueError reading it."""
+        import importlib
+        page = b"<html><head><title>Busy</title></head><body>Please wait</body></html>"
+        # (the limit of the module that the library's request goes through)
+        limit = importlib.import_module("modules.song_database_limit").song_database
+        opener = MagicMock()
+        opener.open.return_value.read.return_value = page
+        with patch.object(musicbrainzngs.compat, "build_opener", return_value=opener), \
+                patch.object(musicbrainzngs.musicbrainz, "do_rate_limit", False), \
+                patch.object(limit, "wait", return_value=0.0), \
+                redirect_stdout(io.StringIO()) as out:
+            info = search_musicbrainz('Wanted Title', 'Wanted Artist')
+        self.assertEqual((info.artist, info.title, info.found, info.unanswered),
+                         ('Wanted Artist', 'Wanted Title', False, True))
+        self.assertIn("the answer cannot be read", out.getvalue())
 
     def test_a_cover_that_cannot_be_read_leaves_the_song_complete(self):
         recording = TestYear._recording(('Album', '1989-03-21'))

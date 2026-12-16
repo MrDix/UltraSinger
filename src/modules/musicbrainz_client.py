@@ -517,6 +517,14 @@ def __musicbrainz_request(func, verbose: bool = True, cover: bool = False):
                 # SongInfo.unanswered; a song not found is remembered for a day)
                 _lookup.unanswered = True
             return None
+        except ValueError as e:
+            # A page that is no answer of the song database (one of a proxy, without
+            # the namespace of its answers): musicbrainzngs fails to read it
+            if verbose:
+                _say(f"{ULTRASINGER_HEAD} MusicBrainz request failed: the answer cannot be read ({e})")
+            if not cover:
+                _lookup.unanswered = True
+            return None
     # Given up, or not asked at all: the failed requests of the lookup used up its budget
     if verbose and not unanswered:
         _say(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} "
@@ -692,14 +700,34 @@ def _releases_of(recordings) -> list:
     return releases
 
 
+def _search_request(func, key: str, verbose: bool = True) -> Optional[dict]:
+    """The result of a search request (see __musicbrainz_request) that lists
+    what it found under ``key`` ("recording-list"), or None. A result
+    without that list is no answer of the song database (a page of a proxy
+    that musicbrainzngs read as an empty result): the lookup is marked as
+    unanswered, so that it is not taken for "nothing found" (which is
+    remembered for a day, see song_lookup). An empty list is an answer."""
+    result = __musicbrainz_request(func, verbose)
+    if result is not None and not (isinstance(result, dict) and isinstance(result.get(key), list)):
+        if verbose:
+            _say(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} MusicBrainz sent an answer without a "
+                 f"result - going on without it")
+        _lookup.unanswered = True
+        return None
+    return result
+
+
 def __single_line_search(search_string, verbose: bool = True):
     search_string = __clean_string(search_string)
     search_string = __filter_words(search_string)
+    if not search_string.strip():
+        return None  # (nothing to search for: no request)
 
-    artists = __musicbrainz_request(
-        lambda: musicbrainzngs.search_artists(search_string, limit=10, artist=search_string), verbose)
-    recordings = __musicbrainz_request(
-        lambda: musicbrainzngs.search_recordings(search_string, limit=100, artistname=search_string), verbose)
+    artists = _search_request(
+        lambda: musicbrainzngs.search_artists(search_string, limit=10, artist=search_string), "artist-list", verbose)
+    recordings = _search_request(
+        lambda: musicbrainzngs.search_recordings(search_string, limit=100, artistname=search_string),
+        "recording-list", verbose)
 
     if artists is None or recordings is None:
         return None
@@ -767,10 +795,12 @@ def __multi_line_search(artist: str, title: str, verbose: bool = True, length: f
     # fields are alternatives): a famous song has hundreds of equally ranked
     # recordings, mostly live bootlegs, and without it the hundred listed can
     # miss the original recording entirely
-    result1 = __musicbrainz_request(lambda: musicbrainzngs.search_recordings(
-        recording=title1, limit=RECORDINGS_PER_SEARCH, artist=artist1, artistname=artist1, status="official"), verbose)
-    result2 = __musicbrainz_request(lambda: musicbrainzngs.search_recordings(
-        recording=title2, limit=RECORDINGS_PER_SEARCH, artist=artist2, artistname=artist2, status="official"), verbose)
+    result1 = _search_request(lambda: musicbrainzngs.search_recordings(
+        recording=title1, limit=RECORDINGS_PER_SEARCH, artist=artist1, artistname=artist1, status="official"),
+        "recording-list", verbose)
+    result2 = _search_request(lambda: musicbrainzngs.search_recordings(
+        recording=title2, limit=RECORDINGS_PER_SEARCH, artist=artist2, artistname=artist2, status="official"),
+        "recording-list", verbose)
 
     if result1 is None:
         result1 = {'recording-count': 0, 'recording-list': []}
