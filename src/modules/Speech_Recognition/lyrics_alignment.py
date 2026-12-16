@@ -159,6 +159,41 @@ MOVE_OWN_WORDS = 2
 POOR_HEARD_SHARE = 0.4
 MIN_HEARD_WORDS = 30
 HEARD_SHARE_GAIN = 0.25
+# Lines that are not sung where the path put them (lyrics of a longer version,
+# a chorus written more often than sung): the path has to put every line
+# somewhere, and squeezes these into the frames left between the lines around
+# them or before the end of the audio. A line of at least SQUEEZED_MIN_WORDS
+# words placed at more than SQUEEZED_WORDS_PER_S words per second is left out
+# when the transcription heard none of its words within HEARD_REACH_S of it
+# (see lines_not_heard). On a benchmark of 91 songs with hand-made charts, 2 of
+# the 294 words of such lines stood within 1 s of where the chart has them
+# (between 4 and 6 words per second: 24 of 151, so these stay), against 83 %
+# of the words of the lines with a heard word. A slower line that is not heard
+# stays where its LRC time put it (31 % of the words of all lines that are not
+# heard stood within 1 s). The lines of plain lyrics have no times of their
+# own: a line that is not heard has nothing but the path to place it, and is
+# left out at any pace, and so is a line of at least PLAIN_TWO_HEARD_FROM words
+# of which only one is heard: a common word ("I", "you") is heard somewhere
+# in a long line by chance. In the two songs of the benchmark with such lines,
+# 3 of the 205 words of the lines without a heard word stood within 1 s, and 1
+# of the 19 words of the lines of five or more words with one, against 75 %
+# of the words of the other lines of its three songs with plain lyrics. (Of
+# lines of four words with one heard word, as many were right as wrong.)
+SQUEEZED_WORDS_PER_S = 6.0
+SQUEEZED_MIN_WORDS = 2
+HEARD_REACH_S = 1.0
+PLAIN_TWO_HEARD_FROM = 5
+# A word stretched over something else that is sung (it takes more than
+# STRETCHED_S_PER_WORD): STRETCHED_HEARD_WORDS or more transcribed words in a
+# row there that are none of the words of its line are a passage that the
+# line does not have (see passages_in_stretched_lines). The word ends where
+# the passage starts. The passage is sung with the transcribed words when at
+# least STRETCHED_LYRICS_SHARE of them are words of the lyrics as they follow
+# each other there (see share_in_lyrics: a part of the lyrics sung once more
+# than written); else its notes stay without lyrics.
+STRETCHED_S_PER_WORD = 2.0
+STRETCHED_HEARD_WORDS = 3
+STRETCHED_LYRICS_SHARE = 0.6
 
 
 # ---------------------------------------------------------------------------
@@ -678,6 +713,7 @@ class LyricsAlignment:
     fit: Optional[int] = None  # of these, the lines at their LRC time (None without LRC times)
     moved: int = 0           # lines moved to or held in their LRC window
     dropped: list[int] = field(default_factory=list)  # lines left out
+    not_heard: list[int] = field(default_factory=list)  # of these, the lines that are not heard where they stood
 
 
 def align_lyrics(
@@ -686,6 +722,8 @@ def align_lyrics(
     blank_id: int,
     frame_s: float,
     line_times: Optional[list[float]] = None,
+    heard_words: Optional[list[tuple[str, float, float]]] = None,
+    times_from_heard: bool = False,
 ) -> Optional[LyricsAlignment]:
     """Place the words of the lyrics; None when the tokens fit no emission.
 
@@ -694,7 +732,13 @@ def align_lyrics(
     emission is used with the free end, as whisperx aligns one segment. With
     them, of each emission with the free and the capped end, the alignment
     with the most lines at their LRC time is used (the earlier one on a tie),
-    and its lines are checked.
+    and its lines are checked. With ``heard_words`` too (the words of a
+    transcription as (text, start s, end s)), the lines that the path squeezed
+    in where the transcription heard none of their words are left out (see
+    ``lines_not_heard``), and the other lines are placed again without them.
+    With ``times_from_heard`` (the line times are not LRC times but come from
+    these words, as for plain lyrics), every line that is not heard where it
+    stands is left out.
     """
     if not len(tokens.ids) or not emissions:
         return None
@@ -724,8 +768,59 @@ def align_lyrics(
         return None
     fit, label, em, end_cost, placed = best
     placements, dropped, moved = _check_lines(em, ranges, lines, line_times, placed, end_cost)
+    not_heard: list[int] = []
+    if heard_words:
+        placements, not_heard, more_dropped, moved = _without_lines_not_heard(
+            tokens, em, ranges, line_times, end_cost, placements, moved, heard_words, not times_from_heard)
+        dropped = sorted(dropped + not_heard + more_dropped)
     return LyricsAlignment(_word_times(tokens, ranges, placements, frame_s), label, end_cost is not None,
-                           len(lines), fit, moved, dropped)
+                           len(lines), fit, moved, dropped, not_heard)
+
+
+def _placed_lines(tokens: LyricsTokens, ranges: dict, placements: dict,
+                  frame_s: float) -> tuple[list[int], list[list[tuple[str, float, float]]]]:
+    """The placed lines, and the (text, start s, end s) of the words of each."""
+    by_line: dict[int, list[tuple[str, float, float]]] = {}
+    for w, start, end in _word_times(tokens, ranges, placements, frame_s):
+        by_line.setdefault(int(tokens.word_line[w]), []).append((tokens.words[w], start, end))
+    order = sorted(by_line)
+    return order, [by_line[i] for i in order]
+
+
+def _without_lines_not_heard(tokens: LyricsTokens, em: _Emission, ranges: dict, line_times: list[float],
+                             end_cost: Optional[float], placements: dict, moved: int,
+                             heard_words: list[tuple[str, float, float]],
+                             squeezed_only: bool) -> tuple[dict, list[int], list[int], int]:
+    """(placement per kept line, lines left out as not heard, other lines
+    left out, lines moved or held) without the lines that are not heard
+    where they stand (see ``lines_not_heard``; never all lines).
+
+    A squeezed line took its frames from the lines around it: the other
+    lines are placed again on a path without the squeezed lines, when there
+    is one, and checked as before (``_check_lines``, which may leave out
+    lines at the end). The lines that are not heard after that (with
+    ``squeezed_only``: that are squeezed still) are left out where they
+    stand, and the others stay where they are: on the benchmark, a path
+    without the plain lines that are not heard put more of the words that
+    were right somewhere else, and on a live recording it moved a line onto
+    the singing of its repeat, which then had no place left."""
+    def not_heard(only_squeezed: bool) -> tuple[list[int], list[int]]:
+        order, placed_words = _placed_lines(tokens, ranges, placements, em.frame_s)
+        return [order[k] for k in lines_not_heard(placed_words, heard_words, only_squeezed)], order
+
+    left_out, dropped = [], []
+    squeezed, order = not_heard(True)
+    if squeezed and len(squeezed) < len(order):
+        kept = [i for i in order if i not in squeezed]
+        again = em.lines(ranges, kept, end_cost)
+        if again is not None:
+            placements, dropped, moved = _check_lines(em, ranges, kept, line_times, again, end_cost)
+            left_out = squeezed
+    more, order = not_heard(squeezed_only)
+    if more and len(more) < len(order):
+        placements = {i: p for i, p in placements.items() if i not in more}
+        left_out = sorted(left_out + more)
+    return placements, left_out, dropped, moved
 
 
 # ---------------------------------------------------------------------------
@@ -1040,3 +1135,121 @@ def passages_without_lyrics(
                 passages.append((heard[first], heard[end - 1] + 1))
         start = None
     return passages, sung_lines
+
+
+# ---------------------------------------------------------------------------
+# Lines that are not sung where they were placed
+# ---------------------------------------------------------------------------
+
+def _heard(words: list[tuple[str, float, float]]) -> tuple[list[int], list[str], np.ndarray]:
+    """(index, key, start s) of the transcribed words with text and times."""
+    kept = [(j, key, start) for j, (key, start, end) in enumerate((_word_key(w), s, e) for w, s, e in words)
+            if key and start is not None and end is not None]
+    return [j for j, _, _ in kept], [key for _, key, _ in kept], np.array([start for _, _, start in kept], dtype=float)
+
+
+def lines_not_heard(lines: list[list[tuple[str, float, float]]],
+                    words: list[tuple[str, float, float]],
+                    squeezed_only: bool = True) -> list[int]:
+    """The placed lines that are not sung where they stand: not heard there.
+
+    ``lines`` holds the placed words of each line as (text, start s, end s),
+    ``words`` the transcribed words in the same form, in order. The words of
+    a line that are heard are those the transcription has in the same order
+    (without case, accents and punctuation; a longest common subsequence)
+    among its words that start from HEARD_REACH_S before the line to
+    HEARD_REACH_S after it.
+
+    The forced alignment places every line it is given; a line that the
+    recording does not have there (the lyrics of a longer version, a chorus
+    written out more often than it is sung) gets the few frames left between
+    its neighbours or before the end of the audio. With ``squeezed_only``
+    (lines with LRC times, which place a line that the transcriber missed),
+    only such lines are returned, when none of their words is heard: at
+    least SQUEEZED_MIN_WORDS words at more than SQUEEZED_WORDS_PER_S words
+    per second, from the start of the first to the end of the last word. A
+    fast line that is sung (rap) is heard. Without it (lines whose times
+    come from the transcribed words: nothing but the path places a line that
+    is not heard), every line is returned of which no word is heard, or
+    one word only of at least PLAIN_TWO_HEARD_FROM.
+
+    Returns the indices of these lines.
+    """
+    _, heard_keys, heard_starts = _heard(words)
+    out = []
+    for i, line in enumerate(lines):
+        if not line:
+            continue
+        start, end = line[0][1], line[-1][2]
+        if squeezed_only and (len(line) < SQUEEZED_MIN_WORDS or len(line) <= SQUEEZED_WORDS_PER_S * (end - start)):
+            continue
+        near = np.flatnonzero((heard_starts >= start - HEARD_REACH_S) & (heard_starts <= end + HEARD_REACH_S))
+        heard = len(_common_words([_word_key(text) for text, _, _ in line], [heard_keys[k] for k in near]))
+        if heard == 0 or (not squeezed_only and heard == 1 and len(line) >= PLAIN_TWO_HEARD_FROM):
+            out.append(i)
+    return out
+
+
+def passages_in_stretched_lines(
+    lines: list[list[tuple[str, float, float]]],
+    words: list[tuple[str, float, float]],
+    taken: Optional[list[tuple[float, float]]] = None,
+) -> list[tuple[int, int]]:
+    """What the transcription heard where a word of the lyrics was stretched over it.
+
+    ``lines`` holds the placed words of each line as (text, start s, end s),
+    ``words`` the transcribed words in the same form, in order. A line that
+    is not sung where the lyrics have it (a passage sung more often than
+    written, a part the lyrics lack) is placed all the same: its few words
+    are drawn out over whatever is sung there. Where a word takes more than
+    STRETCHED_S_PER_WORD (from its start to the start of the next word of
+    its line, the last word of a line: to its end), STRETCHED_HEARD_WORDS or
+    more transcribed words in a row that start there and are none of the
+    line's words (without case, accents and punctuation) are a passage that
+    the line does not have, like those of ``passages_without_lyrics``.
+    Words that start within the spans ``taken`` (start s, end s; the
+    passages found before) are in no such passage and end a run.
+
+    Returns the passages as (first, end) indices into ``words``, in order.
+    """
+    index, heard_keys, heard_starts = _heard(words)
+    free = np.ones(len(index), dtype=bool)
+    for t0, t1 in taken or ():
+        free &= ~((heard_starts >= t0) & (heard_starts < t1))
+    out = set()
+    for line in lines:
+        keys = {_word_key(text) for text, _, _ in line}
+        for n, (_, start, end) in enumerate(line):
+            until = line[n + 1][1] if n + 1 < len(line) else end
+            if until - start <= STRETCHED_S_PER_WORD:
+                continue
+            run: list[int] = []
+            for k in range(len(index) + 1):
+                if (k < len(index) and start <= heard_starts[k] < until and free[k]
+                        and heard_keys[k] not in keys):
+                    run.append(k)
+                    continue
+                if len(run) >= STRETCHED_HEARD_WORDS:
+                    out.add((index[run[0]], index[run[-1]] + 1))
+                run = []
+    return sorted(out)
+
+
+def share_in_lyrics(passage: list[str], lines: list[list[str]]) -> float:
+    """The share of the words of a transcribed ``passage`` that the lyrics
+    have next to the word before or after them: in a pair of words that
+    follow each other in the lyrics too (in a line or from one line to the
+    next; without case, accents and punctuation). A passage of the lyrics
+    that is sung once more has most of its words in such pairs; words that
+    the lyrics do not have, or only have apart from each other, are few.
+    """
+    lyric = [key for key in (_word_key(w) for line in lines for w in line) if key]
+    pairs = set(zip(lyric, lyric[1:]))
+    keys = [key for key in map(_word_key, passage) if key]
+    if not keys:
+        return 0.0
+    paired = [False] * len(keys)
+    for k in range(len(keys) - 1):
+        if (keys[k], keys[k + 1]) in pairs:
+            paired[k] = paired[k + 1] = True
+    return sum(paired) / len(keys)

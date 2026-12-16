@@ -27,8 +27,11 @@ from modules.Speech_Recognition.lyrics_alignment import (
     end_row,
     heard_share,
     line_times_from_words,
+    lines_not_heard,
     lyrics_tokens,
+    passages_in_stretched_lines,
     passages_without_lyrics,
+    share_in_lyrics,
     trellis,
     with_wildcard,
 )
@@ -1104,3 +1107,169 @@ class TestHeardShare:
         words = heard(("hello", 1.0), ("world", 1.4), ("...", 1.8)) + [("again", None, None)]
         assert heard_share(["hello", "world"], words) == (1.0, 2)
         assert heard_share(["hello"], []) == (0.0, 0)
+
+
+def placed(*words) -> list[tuple[str, float, float]]:
+    """The placed words of a line (text, start, end)."""
+    return list(words)
+
+
+class TestSqueezedLines:
+    """A line of the lyrics that is not sung where the path put it: squeezed in, and not heard there."""
+
+    def test_a_squeezed_line_that_is_not_heard(self):
+        lines = [placed(("one", 10.0, 10.4), ("two", 10.5, 11.0)),
+                 placed(("red", 11.0, 11.1), ("green", 11.1, 11.2), ("blue", 11.2, 11.3)),
+                 placed(("three", 12.0, 12.4), ("four", 12.5, 13.0))]
+        words = heard(("one", 10.0), ("two", 10.5), ("three", 12.0), ("four", 12.5))
+        assert lines_not_heard(lines, words) == [1]
+
+    def test_a_fast_line_that_is_heard_stays(self):
+        # rap: as fast, but the transcription has one of its words there
+        lines = [placed(("red", 11.0, 11.1), ("green", 11.1, 11.2), ("blue", 11.2, 11.3))]
+        assert lines_not_heard(lines, heard(("Green,", 11.6))) == []
+
+    def test_a_word_heard_far_from_the_line_confirms_nothing(self):
+        lines = [placed(("red", 11.0, 11.1), ("green", 11.1, 11.2), ("blue", 11.2, 11.3))]
+        assert lines_not_heard(lines, heard(("green", 13.0))) == [0]
+        assert lines_not_heard(lines, heard(("green", 9.5))) == [0]
+        assert lines_not_heard(lines, heard(("green", 10.1))) == []
+
+    def test_another_word_heard_there_confirms_nothing(self):
+        lines = [placed(("red", 11.0, 11.1), ("green", 11.1, 11.2), ("blue", 11.2, 11.3))]
+        assert lines_not_heard(lines, heard(("yellow", 11.1))) == [0]
+
+    def test_a_line_at_a_pace_that_is_sung_stays(self):
+        # five words per second, heard or not
+        lines = [placed(("red", 11.0, 11.2), ("green", 11.2, 11.4), ("blue", 11.4, 11.6))]
+        assert lines_not_heard(lines, []) == []
+
+    def test_a_single_word_stays(self):
+        assert lines_not_heard([placed(("red", 11.0, 11.05))], []) == []
+
+    def test_any_line_that_is_not_heard_when_the_times_come_from_the_heard_words(self):
+        # plain lyrics: nothing but the path places a line that is not heard, at any pace
+        lines = [placed(("one", 10.0, 10.4), ("two", 10.5, 11.0)),
+                 placed(("red", 12.0, 12.4), ("green", 12.5, 13.0), ("blue", 13.1, 13.5)),
+                 placed(("oh", 15.0, 15.4)),
+                 placed(("three", 17.0, 17.4), ("four", 17.5, 18.0))]
+        words = heard(("one", 10.0), ("two", 10.5), ("purple", 12.5), ("three", 17.0), ("four", 17.5))
+        assert lines_not_heard(lines, words) == []
+        assert lines_not_heard(lines, words, squeezed_only=False) == [1, 2]
+
+    def test_few_words_heard_of_a_line_with_times_from_the_heard_words(self):
+        # one common word of a line of five or more words is heard by chance
+        line = placed(("where", 10.0, 12.0), ("am", 13.0, 16.0), ("i", 16.0, 19.0), ("going", 19.0, 36.0),
+                      ("now", 37.0, 40.0))
+        assert lines_not_heard([line], heard(("am", 13.0)), squeezed_only=False) == [0]
+        assert lines_not_heard([line], heard(("am", 13.0), ("going", 20.0)), squeezed_only=False) == []
+        # words heard in another order than the line has them count once
+        assert lines_not_heard([line], heard(("I", 12.0), ("am", 13.0)), squeezed_only=False) == [0]
+        # a line of up to four words is heard by one word
+        assert lines_not_heard([line[:4]], heard(("am", 13.0)), squeezed_only=False) == []
+        # (lines with LRC times: one word is enough at any length, and only squeezed lines are looked at)
+        assert lines_not_heard([line], heard(("am", 13.0))) == []
+
+    def test_words_without_text_or_times_are_not_heard(self):
+        lines = [placed(("red", 11.0, 11.1), ("green", 11.1, 11.2), ("blue", 11.2, 11.3))]
+        assert lines_not_heard(lines, [("green", None, None), ("...", 11.0, 11.2)]) == [0]
+
+    def test_align_lyrics_leaves_the_line_out(self):
+        # line 6 of 12 is not sung; the path and the line check put its two words into 0.24 s
+        sung = [None if i == 6 else t for i, t in enumerate(lrc_times(12))]
+        tokens, em = spike_song(sung, frame(45))
+        before = align_lyrics(tokens, [(WHOLE, em)], BLANK, FRAME_S, lrc_times(12))
+        assert len(starts_of_line(before, tokens, 6)) == 2 and before.dropped == []
+        words = [(w, t + 0.1 * k, t + 0.1 * k + 0.05) for i, t in enumerate(sung) if t is not None
+                 for k, w in enumerate(line_words(i))]
+        result = align_lyrics(tokens, [(WHOLE, em)], BLANK, FRAME_S, lrc_times(12), heard_words=words)
+        assert (result.dropped, result.not_heard) == ([6], [6])
+        assert starts_of_line(result, tokens, 6) == []
+        for i in (5, 7):
+            assert starts_of_line(result, tokens, i)[0] == pytest.approx(sung[i])
+
+    def test_align_lyrics_leaves_out_lines_that_are_not_heard_with_times_from_the_heard_words(self):
+        # all lines are sung (two words in a quarter of a second each: all are "squeezed"), line 6 is not heard
+        tokens, em = spike_song(lrc_times(12), frame(45))
+        words = [(w, t + 0.1 * k, t + 0.1 * k + 0.05) for i, t in enumerate(lrc_times(12)) if i != 6
+                 for k, w in enumerate(line_words(i))]
+        result = align_lyrics(tokens, [(WHOLE, em)], BLANK, FRAME_S, lrc_times(12), heard_words=words,
+                              times_from_heard=True)
+        assert (result.dropped, result.not_heard) == ([6], [6])
+
+    def test_align_lyrics_keeps_the_line_when_it_is_heard(self):
+        sung = [None if i == 6 else t for i, t in enumerate(lrc_times(12))]
+        tokens, em = spike_song(sung, frame(45))
+        before = align_lyrics(tokens, [(WHOLE, em)], BLANK, FRAME_S, lrc_times(12))
+        words = [(line_words(i)[0], starts_of_line(before, tokens, i)[0], starts_of_line(before, tokens, i)[0] + 0.1)
+                 for i in range(12)]
+        result = align_lyrics(tokens, [(WHOLE, em)], BLANK, FRAME_S, lrc_times(12), heard_words=words)
+        assert (result.dropped, result.not_heard) == ([], [])
+        assert result.words == before.words
+
+    def test_align_lyrics_keeps_all_lines_when_all_are_squeezed(self):
+        tokens, em = spike_song([2.0, 2.3], frame(10))
+        result = align_lyrics(tokens, [(WHOLE, em)], BLANK, FRAME_S, [2.0, 2.3], heard_words=heard(("zzz", 5.0)))
+        assert result.not_heard == [] and len(result.words) == 4
+
+
+class TestPassagesInStretchedLines:
+    """Transcribed words within a word of the lyrics that was stretched over them."""
+
+    LINE = placed(("one", 10.0, 10.3), ("two", 10.3, 16.0), ("three", 16.0, 16.5))
+
+    def test_other_words_in_a_stretched_word(self):
+        words = heard(("one", 10.0), ("two", 10.3), ("red", 12.0), ("green", 12.5), ("blue", 12.8), ("white", 13.1),
+                      ("three", 16.0))
+        assert passages_in_stretched_lines([self.LINE], words) == [(2, 6)]
+
+    def test_too_few_other_words(self):
+        words = heard(("one", 10.0), ("two", 10.3), ("red", 12.0), ("white", 13.1), ("three", 16.0))
+        assert passages_in_stretched_lines([self.LINE], words) == []
+
+    def test_a_word_of_the_line_ends_the_run(self):
+        # the line's own word heard there: the singer repeats it
+        words = heard(("red", 12.0), ("green", 12.5), ("Two!", 12.8), ("blue", 13.1), ("white", 13.4))
+        assert passages_in_stretched_lines([self.LINE], words) == []
+
+    def test_words_at_the_pace_of_the_line_are_no_passage(self):
+        line = placed(("one", 10.0, 10.5), ("two", 10.5, 12.0), ("three", 12.0, 13.0))
+        words = heard(("red", 10.6), ("green", 11.0), ("blue", 11.3), ("white", 11.6))
+        assert passages_in_stretched_lines([line], words) == []
+
+    def test_the_last_word_of_a_line_counts_to_its_end(self):
+        line = placed(("one", 10.0, 10.3), ("two", 10.3, 10.6), ("three", 10.6, 20.0))
+        words = heard(("red", 12.0), ("green", 12.5), ("blue", 12.8), ("white", 20.5))
+        assert passages_in_stretched_lines([line], words) == [(0, 3)]
+
+    def test_words_of_passages_found_before_are_in_none(self):
+        words = heard(("red", 12.0), ("green", 12.5), ("blue", 12.8), ("white", 13.1))
+        assert passages_in_stretched_lines([self.LINE], words, taken=[(12.4, 12.6)]) == []
+        assert passages_in_stretched_lines([self.LINE], words, taken=[(11.0, 12.1)]) == [(1, 4)]
+
+    def test_indices_count_all_transcribed_words(self):
+        words = [("?", 11.0, 11.2), ("red", 12.0, 12.3), ("green", None, None), ("blue", 12.8, 13.1),
+                 ("white", 13.1, 13.4)]
+        assert passages_in_stretched_lines([self.LINE], words) == [(1, 5)]
+
+    def test_each_stretched_word_has_its_own_passages(self):
+        line = placed(("one", 10.0, 15.0), ("two", 15.0, 20.0))
+        words = heard(("a", 11.0), ("b", 11.5), ("c", 12.0), ("d", 16.0), ("e", 16.5), ("f", 17.0))
+        assert passages_in_stretched_lines([line], words) == [(0, 3), (3, 6)]
+
+
+class TestShareInLyrics:
+    LINES = [["red", "green", "blue", "white"], ["one", "two", "three"]]
+
+    def test_a_part_of_the_lyrics(self):
+        assert share_in_lyrics(["Red", "green", "blue", "white,"], self.LINES) == 1.0
+
+    def test_pairs_across_lines(self):
+        assert share_in_lyrics(["white", "one"], self.LINES) == 1.0
+
+    def test_words_of_the_lyrics_apart_from_each_other(self):
+        assert share_in_lyrics(["white", "two", "red"], self.LINES) == 0.0
+
+    def test_other_words(self):
+        assert share_in_lyrics(["some", "more", "blue", "white", "paint"], self.LINES) == pytest.approx(0.4)
+        assert share_in_lyrics(["...", "!"], self.LINES) == 0.0
