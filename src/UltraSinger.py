@@ -71,6 +71,7 @@ from modules.Midi.midi_creator import (
     correct_global_octave,
     correct_octave_outliers,
     enforce_octave_consistency,
+    segment_midis,
     snap_isolated_octave_spikes,
     correct_vocal_center,
     join_held_repeats,
@@ -940,6 +941,8 @@ def run() -> tuple[str, Score, Score]:
 
     # Correct global octave shift (e.g. sub-harmonic detection)
     process_data.midi_segments = correct_global_octave(process_data.midi_segments)
+    # (where the notes were measured, for the notes of a held tone: see enforce_octave_consistency)
+    measured_midis = segment_midis(process_data.midi_segments)
 
     # Correct local octave outliers (whole phrases, so a run into the low or high
     # end of a wide-range song is not folded toward its middle; model notes are
@@ -955,7 +958,8 @@ def run() -> tuple[str, Score, Score]:
     # Per-note Viterbi octave assignment for a consistent melody line (by
     # default for model notes, after their phrase-aware outlier pass above)
     if octave_consistency_wanted(settings.octave_consistency, model_segmentation_used):
-        process_data.midi_segments = enforce_octave_consistency(process_data.midi_segments)
+        process_data.midi_segments = enforce_octave_consistency(process_data.midi_segments,
+                                                                measured=measured_midis)
 
     # Safety-net: shift notes toward vocal centre if still concentrated
     # outside the expected range (catches 100%-consistent wrong-octave)
