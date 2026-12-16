@@ -213,7 +213,7 @@ def remember(video_id: str, song: SongInfo, query: Optional[dict] = None) -> Non
 
 def remember_not_found(video_id: str, query: dict) -> None:
     """Remember that the song database answered the search ``query`` (see
-    ``search_query``) for the video ``video_id`` with "no such song", and
+    ``search_query``; ``song_lookup`` adds the exact length) for the video ``video_id`` with "no such song", and
     when (see ``fresh_not_found``). Only an answer counts: a song database
     that did not answer, or a lookup that was stopped, found nothing, but
     not that there is no such song."""
@@ -297,7 +297,9 @@ def fresh_lookup(video_id: str, query: dict) -> Optional[tuple[SongInfo, float]]
     than FRESH_SECONDS ago with the same search ``query`` (see
     ``search_query``), and how many seconds ago; or None. It is taken as it
     is (with the releases to ask for its cover), and the song database is
-    not asked again."""
+    not asked again. (A song found is the video's, whatever fraction of a
+    second its length has: a search with another fraction finds the same
+    song or none, and none would only name it as given.)"""
     entry = _entry(video_id)
     if entry is None or entry.get("full") is not True or entry.get("query") != query:
         return None
@@ -312,7 +314,7 @@ def fresh_lookup(video_id: str, query: dict) -> Optional[tuple[SongInfo, float]]
 
 def fresh_not_found(video_id: str, query: dict) -> Optional[float]:
     """How many seconds ago the song database answered the same search
-    ``query`` (see ``search_query``) for the video ``video_id`` with "no such
+    ``query`` (see ``remember_not_found``) for the video ``video_id`` with "no such
     song", when that is less than FRESH_SECONDS ago; else None. The song
     database is not asked again: the song is named as given."""
     entry = _entries(video_id)[1]

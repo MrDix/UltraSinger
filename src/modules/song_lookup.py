@@ -15,8 +15,8 @@ song database answers few of them. So:
   for a day (see ``song_name_memory.fresh_lookup``): the song database is not
   asked again, only the cover archive for the cover.
 - A search that the song database answered with "no such song" is not made
-  again for a day either (see ``song_name_memory.fresh_not_found``): the
-  song is named as given. After that it is asked again: the song database
+  again for a day either, for the same length to the millisecond (see
+  ``song_name_memory.fresh_not_found``): the song is named as given. After that it is asked again: the song database
   grows.
 
 The locks are a fixed number of small files in the settings folder (see
@@ -146,7 +146,11 @@ def look_up(video_id: str, title: str, artist: Optional[str], duration: Optional
                 image_data, image_url = cover_of(song.cover_releases, quiet)
                 song = replace(song, cover_image_data=image_data, cover_url=image_url)
             return song
-        missing = fresh_not_found(video_id, query)
+        # A song not found counts for the same length to the millisecond: whether a
+        # recording of about the length of the audio names it (see search_musicbrainz)
+        # can depend on its fraction of a second
+        missed = dict(query, length=round(duration, 3) if duration else None)
+        missing = fresh_not_found(video_id, missed)
         if missing is not None:
             if not quiet:
                 print(f"{ULTRASINGER_HEAD} The song database found no such song {_ago(missing)} ago - it is "
@@ -161,5 +165,5 @@ def look_up(video_id: str, title: str, artist: Optional[str], duration: Optional
         if not song.found and not song.unanswered and not (stop is not None and stop()):
             # The song database answered: there is no such song (a stopped lookup
             # may not have asked all it asks)
-            remember_not_found(video_id, query)
+            remember_not_found(video_id, missed)
         return with_memory(video_id, song, fallback=known, query=query, quiet=quiet)

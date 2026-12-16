@@ -278,3 +278,17 @@ def test_a_quiet_lookup_tells_nothing_of_no_such_song(covers):
     look_up(search)
     _, out = look_up(search, quiet=True)
     assert out == ""
+
+
+def test_no_such_song_counts_for_the_same_length_only(covers):
+    """Whether a recording of about the length of the audio names the song depends on the
+    exact length: another fraction of a second is searched again."""
+    search = Search(NOT_FOUND, NOT_FOUND, NOT_FOUND)
+    with redirect_stdout(io.StringIO()):
+        song_lookup.look_up(VIDEO, "Song Title", "Artist", 215.2, search=search)
+        song_lookup.look_up(VIDEO, "Song Title", "Artist", 215.2, search=search)
+        assert len(search.calls) == 1
+        song_lookup.look_up(VIDEO, "Song Title", "Artist", 215.4, search=search)
+        assert len(search.calls) == 2
+        song_lookup.look_up(VIDEO, "Song Title", "Artist", None, search=search)
+    assert len(search.calls) == 3
