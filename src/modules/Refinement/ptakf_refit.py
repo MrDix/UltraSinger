@@ -38,6 +38,7 @@ Benchmark (10 songs): Medium score 72.8% -> 90.0%, Easy 81.1% -> 94.2%.
 
 from __future__ import annotations
 
+import math
 import os
 import statistics
 from functools import lru_cache
@@ -118,13 +119,14 @@ def _best_class(beat_tones: list[int], tol: float = _TOL) -> tuple[int, int]:
 def _segment_midi(beat_tones: list[int], cls: int) -> int:
     """Absolute MIDI note for a segment: pitch class ``cls`` in the octave
     of the median of the tones matching it (keeps the real octave for
-    readability; the median of tones in two octaves lies between them)."""
+    readability; the median of tones in two octaves lies between them, and
+    halfway between two octaves the lower one is taken)."""
     matching = [bt for bt in beat_tones
                 if bt >= 0 and abs(_fold(bt - cls)) <= _TOL]
     if not matching:
         matching = [bt for bt in beat_tones if bt >= 0]
         return int(statistics.median(matching)) + _PTAKF_TONE_OFFSET
-    return _in_octave_of(cls, statistics.median(matching)) + _PTAKF_TONE_OFFSET
+    return cls + 12 * math.ceil((statistics.median(matching) - cls) / 12 - 0.5) + _PTAKF_TONE_OFFSET
 
 
 def _in_octave_of(midi: int, target: int) -> int:

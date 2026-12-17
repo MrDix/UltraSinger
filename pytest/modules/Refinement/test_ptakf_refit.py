@@ -81,6 +81,11 @@ class TestSegmentMidi:
         assert _segment_midi([24, 24, 25, 25, 36, 36], 0) % 12 == 0
         assert _segment_midi([24, 36, 36], 0) == 36 + 36
 
+    def test_halfway_between_two_octaves_the_lower_one(self):
+        assert _segment_midi([24, 36], 0) == 24 + 36
+        assert _segment_midi([36, 48], 0) == 36 + 36
+        assert _segment_midi([26, 38], 2) == 26 + 36
+
 
 # ---------------------------------------------------------------------------
 # _segment_beat_tones (DP segmentation)
