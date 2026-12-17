@@ -1257,6 +1257,13 @@ class TestPassagesInStretchedLines:
         words = heard(("a", 11.0), ("b", 11.5), ("c", 12.0), ("d", 16.0), ("e", 16.5), ("f", 17.0))
         assert passages_in_stretched_lines([line], words) == [(0, 3), (3, 6)]
 
+    def test_overlapping_stretches_give_one_passage(self):
+        # a line moved to its time starts before the previous one ends: a word heard in both is in one passage
+        first = placed(("one", 10.0, 10.3), ("two", 10.3, 14.0))
+        second = placed(("three", 12.0, 16.0))
+        words = heard(("a", 12.5), ("b", 13.0), ("c", 13.5), ("d", 14.5), ("e", 15.0))
+        assert passages_in_stretched_lines([first, second], words) == [(0, 5)]
+
 
 class TestShareInLyrics:
     LINES = [["red", "green", "blue", "white"], ["one", "two", "three"]]

@@ -1210,7 +1210,8 @@ def passages_in_stretched_lines(
     Words that start within the spans ``taken`` (start s, end s; the
     passages found before) are in no such passage and end a run.
 
-    Returns the passages as (first, end) indices into ``words``, in order.
+    Returns the passages as (first, end) indices into ``words``, in order
+    and without overlaps.
     """
     index, heard_keys, heard_starts = _heard(words)
     free = np.ones(len(index), dtype=bool)
@@ -1232,7 +1233,15 @@ def passages_in_stretched_lines(
                 if len(run) >= STRETCHED_HEARD_WORDS:
                     out.add((index[run[0]], index[run[-1]] + 1))
                 run = []
-    return sorted(out)
+    # The stretches of two words may overlap (a line moved to its time may
+    # start before the previous one ends): a word heard in both is in one passage
+    merged: list[tuple[int, int]] = []
+    for first, end in sorted(out):
+        if merged and first < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((first, end))
+    return merged
 
 
 def share_in_lyrics(passage: list[str], lines: list[list[str]]) -> float:

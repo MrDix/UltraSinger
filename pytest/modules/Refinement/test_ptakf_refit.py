@@ -545,6 +545,11 @@ class TestSourcePitchClass:
         tones = [24, 25, 26, 27, 28, 20, 21, 22, 23, 12, 36]
         assert _tones_near_source(tones, 60) == tones
 
+    def test_a_note_below_the_detector_goes_to_its_lowest_octave(self):
+        from modules.Refinement.ptakf_refit import _tones_near_source
+        # F#1 (MIDI 30) lies below tone 0: the tones far from it go to F# of the lowest octave, never below 0
+        assert _tones_near_source([0, 11, 7, -1], 30) == [6, 6, 7, -1]
+
     def test_sure_notes(self):
         from modules.Refinement.ptakf_refit import _sure_source
         sure = MidiSegment(note="C4", start=0, end=1, word="la", pitch_locked=True, check_midi=61)

@@ -298,8 +298,10 @@ def _sure_source(orig: MidiSegment, midi: int) -> bool:
 def _tones_near_source(beat_tones: list[int], midi: int) -> list[int]:
     """``beat_tones`` with the tones ``_SOURCE_MIN_DIFF`` semitones or more
     from the pitch class of ``midi`` (octaves apart count as the same) put
-    on it."""
+    on it (a note below the detector's range: in its lowest octave)."""
     tone = midi - _PTAKF_TONE_OFFSET
+    if tone < 0:
+        tone %= 12
     return [tone if bt >= 0 and abs(_fold(bt - tone)) >= _SOURCE_MIN_DIFF else bt for bt in beat_tones]
 
 

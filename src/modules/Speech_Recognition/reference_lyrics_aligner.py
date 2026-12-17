@@ -365,6 +365,7 @@ def align_lyrics_to_audio(
     min_fit_share: Optional[float] = None,
     silent_spans: Optional[list[tuple[float, float]]] = None,
     heard_words: Optional[list[tuple[str, float, float]]] = None,
+    not_heard: Optional[list[int]] = None,
 ) -> list[dict]:
     """Align LRC line segments to audio using wav2vec2 forced alignment.
 
@@ -396,6 +397,8 @@ def align_lyrics_to_audio(
             the words of where it was placed is left out (see
             ``lines_not_heard``): with LRC times only a line that was
             squeezed in, with times from these words every such line.
+        not_heard: When given, the indices of the lines left out this way
+            are added to it (for the settings info file).
 
     Returns:
         List of ``{"word", "start", "end", "backing", "line_end"}`` dicts,
@@ -487,6 +490,8 @@ def align_lyrics_to_audio(
     if result is not None:
         if timed:
             _print_line_check(result, line_time)
+            if not_heard is not None:
+                not_heard.extend(result.not_heard)
             if (min_fit_share is not None and result.fit is not None
                     and result.fit < min_fit_share * result.lines):
                 raise LyricsOfOtherRecording(result.fit, result.lines)
@@ -644,6 +649,12 @@ def _print_line_check(result, line_time: str) -> None:
     if changes:
         text = "; ".join(changes)
         print(f"{ULTRASINGER_HEAD} {text[0].upper()}{text[1:]}")
+
+
+def _not_heard(n: int, words_from: str, squeezed: bool = False) -> str:
+    """The lines left out where the ``words_from`` heard none of their words, for the settings info file."""
+    return (f"{n} {'line' if n == 1 else 'lines'} of the lyrics left out "
+            + ("squeezed in " if squeezed else "") + f"where the {words_from} heard none of their words")
 
 
 def _count_lines(n: int) -> str:
@@ -1341,6 +1352,7 @@ class PlainLyricsPlacement:
     left_out: int = 0           # lines of the lyrics left out: not sung where their time fell into a passage
     backing_sung: int = 0       # bracketed words (backing vocals) that the transcription has: sung with notes
     stretched: int = 0          # words of the lyrics that ended where the transcription heard other words
+    not_heard: int = 0          # lines of the lyrics left out: the transcription heard none of their words there
 
     def placed(self) -> str:
         """How the lines were placed, without the passages."""
@@ -1365,6 +1377,8 @@ class PlainLyricsPlacement:
             placed += f", {_backing_sung(self.backing_sung, self.words_from)}"
         if self.stretched:
             placed += f", {_stretched(self.stretched, self.words_from)}"
+        if self.not_heard:
+            placed += f", {_not_heard(self.not_heard, self.words_from)}"
         return placed
 
 
@@ -1657,12 +1671,15 @@ def create_midi_segments_from_plain_lyrics(
     # The passages are sung with other words: no words of the lyrics go there
     # (the transcription is a measure of what is sung only when its words could place the lines)
     checks = passages_from_words and placement.line_by_line and _words_to_compare(language)
+    not_heard: list[int] = []
     words = align_lyrics_to_audio(
         segments, audio_path, language, device, align_model_name,
         line_time=_HEARD_TIME if placement.line_by_line else None,
         silent_spans=[_span(passage) for passage in passages],
         heard_words=transcription_words if checks else None,
+        not_heard=not_heard,
     )
+    placement.not_heard = len(not_heard)
     if not words:
         print(f"{ULTRASINGER_HEAD} Plain lyrics alignment returned no words -- "
               f"falling back to standard pipeline")
@@ -1705,6 +1722,7 @@ class SyncedLyricsCheck:
     left_out: int = 0           # lines left out: not sung where their time fell into a passage
     backing_sung: int = 0       # bracketed words (backing vocals) that the transcription has: sung with notes
     stretched: int = 0          # words of the lyrics that ended where the transcription heard other words
+    not_heard: int = 0          # lines of the lyrics left out: squeezed in, and none of their words heard there
 
     def __str__(self) -> str:
         if not self.checked:
@@ -1725,6 +1743,8 @@ class SyncedLyricsCheck:
             changes.append(_backing_sung(self.backing_sung, "transcription"))
         if self.stretched:
             changes.append(_stretched(self.stretched, "transcription"))
+        if self.not_heard:
+            changes.append(_not_heard(self.not_heard, "transcription", squeezed=True))
         return text + (f"; {', '.join(changes)}" if changes else "")
 
 
@@ -1806,11 +1826,14 @@ def create_midi_segments_from_checked_synced_lyrics(
     # The passages are sung with other words: no words of the lyrics go there
     # (the transcription is a measure of what is sung only when its words could check the lines)
     checks = check.checked and _words_to_compare(language)
+    not_heard: list[int] = []
     words = align_lyrics_to_audio(
         segments, audio_path, language, device, align_model_name,
         silent_spans=[_span(passage) for passage in passages],
         heard_words=transcription_words if checks else None,
+        not_heard=not_heard,
     )
+    check.not_heard = len(not_heard)
     if not words:
         print(f"{ULTRASINGER_HEAD} Forced alignment returned no words -- "
               f"falling back to standard pipeline")
@@ -1821,10 +1844,11 @@ def create_midi_segments_from_checked_synced_lyrics(
                       for seg in segments]
         more, unsung, check.stretched = _stretched_over(words, kept_lines, transcription_words, pitched_data,
                                                         passages)
-        if check.stretched:
+        if more:
             passages = sorted(passages + more, key=_span)
             check.passages = len(passages)
             check.passage_words = sum(len(passage) for passage in passages)
+        if check.stretched:
             print(f"{ULTRASINGER_HEAD} {_stretched(check.stretched, 'transcription')[0].upper()}"
                   f"{_stretched(check.stretched, 'transcription')[1:]}")
     if passages or unsung:
