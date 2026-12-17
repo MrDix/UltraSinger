@@ -707,9 +707,11 @@ class TestAlignLyricsToAudio:
 
         before, _ = align_with(model, audio, segments)
         capsys.readouterr()
-        words, _ = align_with(model, audio, segments, heard_words=heard)
+        not_heard = []
+        words, _ = align_with(model, audio, segments, heard_words=heard, not_heard=not_heard)
 
         assert len(before) == 24 and len(words) == 22
+        assert not_heard == [6]
         assert "gg" not in [w["word"] for w in words]
         assert [w["line_end"] for w in words] == [False, True] * 11
         out = capsys.readouterr().out
@@ -722,8 +724,11 @@ class TestAlignLyricsToAudio:
         model, audio = fake_song(segments, [s["start"] for s in segments], 45.0)
         heard = [(w, seg["start"] + 0.1 * k, seg["start"] + 0.1 * k + 0.05) for i, seg in enumerate(segments)
                  if i != 6 for k, w in enumerate(seg["text"].split())]
-        words, _ = align_with(model, audio, segments, line_time="time from the transcription", heard_words=heard)
+        not_heard = []
+        words, _ = align_with(model, audio, segments, line_time="time from the transcription", heard_words=heard,
+                              not_heard=not_heard)
         assert len(words) == 22 and "gg" not in [w["word"] for w in words]
+        assert not_heard == [6]
         out = capsys.readouterr().out
         assert "where the transcription heard none of their words" in out
         assert "squeezed in" not in out
