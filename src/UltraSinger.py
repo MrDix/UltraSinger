@@ -556,7 +556,7 @@ def run() -> tuple[str, Score, Score]:
         # provider that replaces it, give their lines times; there are none when the transcription was skipped
         # for synced lyrics found before it that failed to align. The text of
         # synced lyrics of another recording waits for these words: they place
-        # its lines, and sing what it does not have
+        # its lines, and (those of the local transcription) sing what it does not have
         if (not reference_first_used and process_data.plain_lyrics and not settings.disable_reference_lyrics
                 and not (process_data.synced_lyrics_other_recording and not process_data.transcription_words
                          and remote_transcription is None)):
