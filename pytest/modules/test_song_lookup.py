@@ -212,3 +212,86 @@ def test_a_lock_that_stays_taken_is_waited_for_so_long_only(covers, monkeypatch)
         holder.join(5)
     assert len(search.calls) == 1 and song.found
     assert "cannot be kept apart" in out
+
+
+NOT_FOUND = SongInfo(title="Song Title", artist="Artist")
+
+
+def test_no_such_song_is_not_asked_for_again_within_a_day(covers):
+    search = Search(NOT_FOUND, FOUND)
+    first, _ = look_up(search)
+    assert (first.found, first.unanswered) == (False, False)
+    names = []
+    second, out = look_up(search, on_name=names.append)
+    assert len(search.calls) == 1
+    assert (second.artist, second.title, second.found, second.unanswered) == ("Artist", "Song Title", False, False)
+    assert names == []
+    covers.assert_not_called()
+    assert "found no such song 0 min ago" in out
+    # Another search of the video is made
+    with redirect_stdout(io.StringIO()):
+        song_lookup.look_up(VIDEO, "Song Title (Live)", "Artist", 215.4, search=search)
+    assert len(search.calls) == 2
+
+
+def test_no_such_song_is_asked_for_again_after_a_day(covers):
+    search = Search(NOT_FOUND, FOUND)
+    look_up(search)
+    with patch.object(song_name_memory.time, "time", return_value=time.time() + song_name_memory.FRESH_SECONDS + 1):
+        song, _ = look_up(search)
+    assert len(search.calls) == 2
+    assert song.found
+
+
+def test_no_such_song_without_an_artist_is_named_as_given(covers):
+    search = Search(SongInfo(title="Song Title", artist=song_lookup.UNKNOWN_ARTIST))
+    with redirect_stdout(io.StringIO()):
+        song_lookup.look_up(VIDEO, "Song Title", None, 215, search=search)
+        song = song_lookup.look_up(VIDEO, "Song Title", None, 215, search=search)
+    assert len(search.calls) == 1
+    assert (song.artist, song.title) == (song_lookup.UNKNOWN_ARTIST, "Song Title")
+
+
+def test_no_answer_is_no_song_not_found(covers):
+    """A song database that did not answer says nothing about the song: it is asked again."""
+    search = Search(replace(NOT_FOUND, unanswered=True), NOT_FOUND)
+    look_up(search)
+    look_up(search)
+    assert len(search.calls) == 2
+
+
+def test_a_stopped_lookup_finds_no_song_not_found(covers):
+    """A lookup stopped after its search may not have asked all it asks (the title before a
+    dash): nothing is kept."""
+    stopped = []
+
+    def search(title, artist, **kwargs):
+        stopped.append(True)
+        return replace(NOT_FOUND)
+    with redirect_stdout(io.StringIO()):
+        song_lookup.look_up(VIDEO, "Song Title", "Artist", 215, search=search, stop=lambda: bool(stopped))
+    assert song_name_memory.fresh_not_found(VIDEO, song_name_memory.search_query("Artist", "Song Title", 215)) is None
+
+
+def test_a_quiet_lookup_tells_nothing_of_no_such_song(covers):
+    search = Search(NOT_FOUND)
+    look_up(search)
+    _, out = look_up(search, quiet=True)
+    assert out == ""
+
+
+def test_no_such_song_counts_for_the_same_length_only(covers):
+    """Whether a recording of about the length of the audio names the song depends on the
+    exact length: another fraction of a second is searched again."""
+    search = Search(NOT_FOUND, NOT_FOUND, NOT_FOUND)
+    with redirect_stdout(io.StringIO()):
+        song_lookup.look_up(VIDEO, "Song Title", "Artist", 215.2, search=search)
+        song_lookup.look_up(VIDEO, "Song Title", "Artist", 215.2, search=search)
+        assert len(search.calls) == 1
+        song_lookup.look_up(VIDEO, "Song Title", "Artist", 215.4, search=search)
+        assert len(search.calls) == 2
+        song_lookup.look_up(VIDEO, "Song Title", "Artist", None, search=search)
+    assert len(search.calls) == 3
+    # (each search with its own length: the search of a recording of that length needs it)
+    assert [(title, artist, kwargs["duration"]) for title, artist, kwargs in search.calls] == [
+        ("Song Title", "Artist", 215.2), ("Song Title", "Artist", 215.4), ("Song Title", "Artist", None)]

@@ -10,12 +10,16 @@ that gets no answer takes it. A lookup that asked all it asks for a song
 (see ``SongInfo.complete``) is not made again for FRESH_SECONDS: the song
 database is asked once a day at most for the same video and the same search
 (see ``fresh_lookup``), also by the GUI and a later conversion of the video.
+A search that the song database answered with "no such song" is not made
+again for FRESH_SECONDS either (see ``fresh_not_found``): the song database
+grows, so it is asked again after that.
 
 The GUI and the conversions may write the file at the same time: it is read
 and written under a lock that all UltraSinger processes share (see
 ``file_lock``), and written to a new file that then replaces the old one, so
-that no process ever reads half a file. A file that cannot be read is no
-memory, and the next name found replaces it.
+that no process ever reads half a file. A file whose content is no memory
+(not of this form) is replaced by the next name found; a file that is there
+but cannot be read at all is left alone (nothing is remembered meanwhile).
 """
 
 import json
@@ -27,7 +31,6 @@ from pathlib import Path
 from typing import Optional
 
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted
-from modules import lookup_budget
 from modules.file_lock import LockTimeout, locked_file
 from modules.musicbrainz_client import SongInfo
 from modules.song_database_limit import settings_dir
@@ -48,8 +51,12 @@ _FIELDS = ("artist", "title", "year", "genres")
 # length as asked), the releases to ask for the cover ("covers") and when it
 # was made ("checked")
 _COMPLETE_FIELDS = ("query", "covers", "checked")
-# A complete lookup of a video is taken as it is for this long (see fresh_lookup)
+# A complete lookup of a video, or one that found no song, is taken as it is
+# for this long (see fresh_lookup and fresh_not_found)
 FRESH_SECONDS = 24 * 3600
+# Seconds a time of a lookup may lie in the future (a clock set back a
+# little) and still count
+CLOCK_SLACK_SECONDS = 60
 
 _reported = False
 
@@ -71,28 +78,70 @@ def _paths() -> tuple[Path, Path]:
     return folder / MEMORY_FILE_NAME, folder / LOCK_FILE_NAME
 
 
-def _read(path: Path) -> dict:
-    """The remembered names by video id; none when the file is missing or
-    cannot be read."""
+def _read(path: Path) -> tuple[dict, dict]:
+    """The remembered names by video id, and the searches that found no
+    song by video id (see ``remember_not_found``); none when the file is
+    missing or its content is no memory (it is then replaced by the next
+    write).
+
+    Raises:
+        OSError: The file is there but cannot be read (its permissions, a
+            disk error): it is not replaced, since what it holds is not known.
+    """
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    videos = data.get("videos") if isinstance(data, dict) else None
-    if not isinstance(videos, dict):
-        return {}
-    return {key: value for key, value in videos.items()
-            if isinstance(key, str) and isinstance(value, dict)
-            and isinstance(value.get("artist"), str) and isinstance(value.get("title"), str)}
+    except FileNotFoundError:
+        return {}, {}
+    except ValueError:
+        return {}, {}
+    if not isinstance(data, dict):
+        return {}, {}
+    videos = data.get("videos")
+    not_found = data.get("not_found")
+    videos = {key: value for key, value in videos.items()
+              if isinstance(key, str) and isinstance(value, dict)
+              and isinstance(value.get("artist"), str) and isinstance(value.get("title"), str)} \
+        if isinstance(videos, dict) else {}
+    not_found = {key: value for key, value in not_found.items()
+                 if isinstance(key, str) and isinstance(value, dict)} \
+        if isinstance(not_found, dict) else {}
+    return videos, not_found
 
 
-def _write(path: Path, videos: dict) -> None:
-    """Write the names to a new file that then replaces ``path``."""
+def _age(entry: dict, now: float) -> Optional[float]:
+    """Seconds since the lookup of ``entry`` (its "checked" time), when that
+    is less than FRESH_SECONDS; else None (too old, none, or of a clock that
+    was set back)."""
+    checked = entry.get("checked")
+    if not isinstance(checked, (int, float)) or isinstance(checked, bool):
+        return None
+    try:
+        age = now - checked
+    except OverflowError:  # (a number too large for the clock)
+        return None
+    return max(0.0, age) if -CLOCK_SLACK_SECONDS < age < FRESH_SECONDS else None
+
+
+def _fresh(not_found: dict, now: float) -> dict:
+    """The searches that found no song less than FRESH_SECONDS ago, at most
+    MAX_VIDEOS of them, the latest: older ones are asked again anyway, and
+    are not kept."""
+    fresh = {key: value for key, value in not_found.items() if _age(value, now) is not None}
+    if len(fresh) > MAX_VIDEOS:
+        newest = sorted(fresh, key=lambda key: fresh[key]["checked"], reverse=True)[:MAX_VIDEOS]
+        fresh = {key: fresh[key] for key in newest}
+    return fresh
+
+
+def _write(path: Path, videos: dict, not_found: dict) -> None:
+    """Write the names and the searches that found no song to a new file
+    that then replaces ``path``."""
     fd, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "videos": videos}, f, ensure_ascii=False, indent=1)
+            json.dump({"version": 1, "videos": videos, "not_found": not_found}, f, ensure_ascii=False,
+                      indent=1)
             f.flush()
             os.fsync(f.fileno())
         os.replace(temporary, path)
@@ -102,31 +151,6 @@ def _write(path: Path, videos: dict) -> None:
         except OSError:
             pass
         raise
-
-
-def _lock_wait() -> Optional[float]:
-    """Seconds to wait for the lock of the file: LOCK_WAIT_SECONDS, within a
-    lookup with a deadline (the GUI's quick lookup, see lookup_budget) no
-    longer than it has left; None when its time is up (the file is left
-    alone)."""
-    left = lookup_budget.remaining()
-    if left is None:
-        return LOCK_WAIT_SECONDS
-    return min(LOCK_WAIT_SECONDS, left) if left > 0 else None
-
-
-def _out_of_time() -> bool:
-    """Whether a quick lookup's time is up (see lookup_budget): it writes no
-    name any more."""
-    return lookup_budget.remaining() == 0
-
-
-def _failed(error: OSError) -> None:
-    """A read or write of the file that failed: reported, unless only the
-    time of a quick lookup ran out while it waited for the lock."""
-    if isinstance(error, LockTimeout) and lookup_budget.remaining() is not None:
-        return
-    _report(error)
 
 
 def _report(error: Exception) -> None:
@@ -144,56 +168,66 @@ def search_query(artist: Optional[str], title: str, duration: Optional[float]) -
             "duration": int(round(duration)) if duration else None}
 
 
-def remember(video_id: str, song: SongInfo, full: bool = False, query: Optional[dict] = None) -> None:
+def remember(video_id: str, song: SongInfo, query: Optional[dict] = None) -> None:
     """Remember the name of the song found for the video ``video_id`` (see
-    ``video_key``). A year or genres that the earlier lookup of the same
-    song found and this one did not (the GUI's quick lookup asks for
-    neither) are kept, and so is the mark that a full lookup (``full``, not
-    the GUI's quick one) found the name (see ``full_name``). A complete
-    lookup (see ``SongInfo.complete``) with its search ``query`` (see
-    ``search_query``) is remembered as such, with its time (see
-    ``fresh_lookup``); what an incomplete one finds keeps that of an earlier
-    complete lookup of the same name. The time
+    ``video_key``), with the mark that a full lookup found it (see
+    ``full_name``; entries from before that mark have none). A year or
+    genres that the earlier lookup of the same song found and this one did
+    not are kept. A complete lookup (see ``SongInfo.complete``) with its
+    search ``query`` (see ``search_query``) is remembered as such, with its
+    time (see ``fresh_lookup``); what an incomplete one finds keeps that of
+    an earlier complete lookup of the same name. A search of the video that
+    found no song before (see ``remember_not_found``) is forgotten. The time
     it was found is renewed at most once in REFRESH_SECONDS when nothing
-    else changes (the file is not written for every lookup). A quick lookup
-    writes nothing once its time is up, also when it ran out while waiting
-    for the lock or reading."""
-    wait = _lock_wait()
-    if not video_id or not song.artist or not song.title or wait is None:
+    else changes (the file is not written for every lookup)."""
+    if not video_id or not song.artist or not song.title:
         return
     try:
         path, lock = _paths()
-        with locked_file(lock, wait):
-            if _out_of_time():
-                return
-            videos = _read(path)
+        with locked_file(lock, LOCK_WAIT_SECONDS):
+            videos, not_found = _read(path)
             entry = {field: getattr(song, field) for field in _FIELDS}
             before = videos.get(video_id) or {}
             now = time.time()
             if song.complete and query is not None:
                 # (all asked anew: a year or genres that it did not find are none)
-                full = True
                 entry.update(query=query, covers=list(song.cover_releases or []), checked=now)
             elif (before.get("artist"), before.get("title")) == (song.artist, song.title):
                 for field in ("year", "genres"):
                     entry[field] = entry[field] or before.get(field)
-                full = full or before.get("full") is True
                 entry.update({field: before[field] for field in _COMPLETE_FIELDS if field in before})
-            if full:
-                entry["full"] = True
+            entry["full"] = True
             if (all(entry.get(field) == before.get(field) for field in (*_FIELDS, "full", *_COMPLETE_FIELDS))
-                    and now - _saved(before) < REFRESH_SECONDS):
+                    and now - _saved(before) < REFRESH_SECONDS and video_id not in not_found):
                 return  # (nothing new: not written)
             entry["saved"] = now
             videos[video_id] = entry
             if len(videos) > MAX_VIDEOS:
                 newest = sorted(videos, key=lambda key: _saved(videos[key]), reverse=True)[:MAX_VIDEOS]
                 videos = {key: videos[key] for key in newest}
-            if _out_of_time():  # (reading took the rest of a quick lookup's time)
-                return
-            _write(path, videos)
+            not_found.pop(video_id, None)
+            _write(path, videos, _fresh(not_found, now))
     except OSError as e:  # the settings folder or the files in it cannot be used
-        _failed(e)
+        _report(e)
+
+
+def remember_not_found(video_id: str, query: dict) -> None:
+    """Remember that the song database answered the search ``query`` (see
+    ``search_query``; ``song_lookup`` adds the exact length) for the video ``video_id`` with "no such song", and
+    when (see ``fresh_not_found``). Only an answer counts: a song database
+    that did not answer, or a lookup that was stopped, found nothing, but
+    not that there is no such song."""
+    if not video_id:
+        return
+    try:
+        path, lock = _paths()
+        with locked_file(lock, LOCK_WAIT_SECONDS):
+            videos, not_found = _read(path)
+            now = time.time()
+            not_found[video_id] = {"query": query, "checked": now}
+            _write(path, videos, _fresh(not_found, now))
+    except OSError as e:  # the settings folder or the files in it cannot be used
+        _report(e)
 
 
 def _saved(entry: dict) -> float:
@@ -201,29 +235,39 @@ def _saved(entry: dict) -> float:
     return saved if isinstance(saved, (int, float)) else 0.0
 
 
-def _entry(video_id: str) -> Optional[dict]:
-    """What is remembered for the video ``video_id``, or None. A quick
-    lookup without time left (see _lock_wait) still looks once, when the
-    file is free at once: it names a video as a conversion would, also
-    after a silent song database used up its time."""
+def _entries(video_id: str, wait: float = LOCK_WAIT_SECONDS) -> tuple[Optional[dict], Optional[dict]]:
+    """What is remembered for the video ``video_id``: its name, and its
+    search that found no song (see ``remember_not_found``); each None when
+    there is none. The lock of the file is waited for ``wait`` seconds
+    (0: only when it is free at once; a lock that is not is no failure, and
+    is not reported)."""
     if not video_id:
-        return None
-    wait = _lock_wait()
-    if wait is None:
-        wait = 0.0
+        return None, None
     try:
         path, lock = _paths()
         with locked_file(lock, wait):
-            return _read(path).get(video_id)
+            videos, not_found = _read(path)
+            return videos.get(video_id), not_found.get(video_id)
+    except LockTimeout as e:
+        if wait > 0:
+            _report(e)
+        return None, None
     except OSError as e:
-        _failed(e)
-        return None
+        _report(e)
+        return None, None
 
 
-def remembered(video_id: str) -> Optional[SongInfo]:
+def _entry(video_id: str, wait: float = LOCK_WAIT_SECONDS) -> Optional[dict]:
+    """What is remembered for the video ``video_id``, or None (see
+    ``_entries``)."""
+    return _entries(video_id, wait)[0]
+
+
+def remembered(video_id: str, wait: float = LOCK_WAIT_SECONDS) -> Optional[SongInfo]:
     """The song name remembered for the video ``video_id``, or None (see
-    ``_entry``)."""
-    return _song(_entry(video_id))
+    ``_entries``: ``wait`` 0 reads the file only when it is free at once,
+    as the GUI's badge does)."""
+    return _song(_entry(video_id, wait))
 
 
 def _song(entry: Optional[dict]) -> Optional[SongInfo]:
@@ -242,8 +286,8 @@ def full_name(video_id: str) -> Optional[SongInfo]:
     song database (see ``musicbrainz_client.FALLBACK_SERVER_ERROR_SECONDS``),
     and it stands in when the song database does not answer (pass it to
     ``with_memory``: what another process remembers in the meantime does not
-    take its place). A name that only the GUI's quick lookup found does not
-    count: it has no year and no genres, which the conversion would lose."""
+    take its place). A name without the mark of a full lookup (remembered
+    before there was one, maybe without a year and genres) does not count."""
     entry = _entry(video_id)
     return _song(entry) if entry is not None and entry.get("full") is True else None
 
@@ -253,40 +297,51 @@ def fresh_lookup(video_id: str, query: dict) -> Optional[tuple[SongInfo, float]]
     than FRESH_SECONDS ago with the same search ``query`` (see
     ``search_query``), and how many seconds ago; or None. It is taken as it
     is (with the releases to ask for its cover), and the song database is
-    not asked again."""
+    not asked again. (A song found is the video's, whatever fraction of a
+    second its length has: a search with another fraction finds the same
+    song or none, and none would only name it as given.)"""
     entry = _entry(video_id)
     if entry is None or entry.get("full") is not True or entry.get("query") != query:
         return None
-    checked = entry.get("checked")
-    age = time.time() - checked if isinstance(checked, (int, float)) else None
-    if age is None or not -60 < age < FRESH_SECONDS:
+    age = _age(entry, time.time())
+    if age is None:
         return None  # (too old, or of a clock that was set back)
     covers = entry.get("covers")
     return replace(_song(entry), found=True, complete=True,
                    cover_releases=[c for c in covers if isinstance(c, str)] if isinstance(covers, list) else []), \
-        max(0.0, age)
+        age
 
 
-def with_memory(video_id: str, song: SongInfo, quick: bool = False,
-                fallback: Optional[SongInfo] = None, query: Optional[dict] = None,
-                quiet: bool = False) -> SongInfo:
+def fresh_not_found(video_id: str, query: dict) -> Optional[float]:
+    """How many seconds ago the song database answered the same search
+    ``query`` (see ``remember_not_found``) for the video ``video_id`` with "no such
+    song", when that is less than FRESH_SECONDS ago; else None. The song
+    database is not asked again: the song is named as given."""
+    entry = _entries(video_id)[1]
+    if entry is None or entry.get("query") != query:
+        return None
+    return _age(entry, time.time())
+
+
+def with_memory(video_id: str, song: SongInfo, fallback: Optional[SongInfo] = None,
+                query: Optional[dict] = None, quiet: bool = False) -> SongInfo:
     """The song of a lookup for the video ``video_id``: a name that the
     song database gave is remembered; when it did not answer, the name
-    remembered for the video stands in for "named as given" (``quick``
-    reports nothing): ``fallback``, the name read before the lookup (see
-    ``full_name``), else the one remembered now. ``query`` is the search of
-    the lookup (see ``remember``); ``quiet`` reports nothing either."""
+    remembered for the video stands in for "named as given": ``fallback``,
+    the name read before the lookup (see ``full_name``), else the one
+    remembered now. ``query`` is the search of the lookup (see
+    ``remember``); ``quiet`` reports nothing."""
     if not video_id:
         return song
     if song.found:
-        remember(video_id, song, full=not quick, query=query)
+        remember(video_id, song, query=query)
         return song
     if not song.unanswered:
         return song  # (the song database answered: no such song)
     known = fallback if fallback is not None else remembered(video_id)
     if known is None:
         return song
-    if not quick and not quiet:
+    if not quiet:
         print(f"{ULTRASINGER_HEAD} The song database did not answer - instead of the name as given, the video is "
               f"named as it was found before: {blue_highlighted(f'{known.artist} - {known.title}')}")
     # (the song database still did not answer: not "found", and not remembered again)

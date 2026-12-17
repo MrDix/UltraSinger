@@ -184,7 +184,7 @@ class TestALockThatStaysTaken(unittest.TestCase):
         self.assertGreaterEqual(took, 0.15)  # the file is tried again
 
     def test_a_short_wait_does_not_take_a_holder_for_stuck(self):
-        """A quick lookup that waits less than a holder may keep the lock (one waiting its
+        """A request that waits less than a holder may keep the lock (one waiting its
         turn) does not get its turn, and the file stays in use: no warning, no pause of the file."""
         self.limit.lock_wait = 30
         for lock_wait in (0.0, 0.05):
@@ -214,7 +214,7 @@ class TestALockThatStaysTaken(unittest.TestCase):
 
 
 class TestMissesAcrossRequests(unittest.TestCase):
-    """Short waits for the turn file's lock (the GUI's quick lookups) find a stuck holder by
+    """Short waits for the turn file's lock find a stuck holder by
     their misses over time, not by one wait. The lock is free or taken as the test says."""
 
     def setUp(self):
@@ -244,7 +244,7 @@ class TestMissesAcrossRequests(unittest.TestCase):
         return out.getvalue()
 
     def test_short_waits_that_fail_for_long_take_the_holder_for_stuck(self):
-        """A process with quick lookups only (the GUI) still finds a frozen holder."""
+        """A process with short waits only still finds a frozen holder."""
         for _ in range(4):
             self.assertEqual(self._short_miss(), "")
             self.monotonic += 3
@@ -386,64 +386,6 @@ class TestAcrossProcesses(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual(out.getvalue(), "")  # the shared turn, not the fallback
 
-
-
-def _lookup_budget():
-    import importlib
-    return importlib.import_module("modules.lookup_budget")
-
-
-class TestTurnsWithinTheLookupsTime(unittest.TestCase):
-    """Finding 5: a turn whose wait for the pace does not fit in what the lookup has left is
-    not taken: nothing is waited for or written."""
-
-    def setUp(self):
-        folder = TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.path = Path(folder.name) / "turn.lock"
-        self.clock = _Clock()
-        self.limit = SharedRateLimit(lambda: self.path, interval=1.1, clock=self.clock.time, sleep=self.clock.sleep)
-        self.now = [0.0]
-
-    def _deadline(self, seconds):
-        return _lookup_budget().deadline(seconds, monotonic=lambda: self.now[0])
-
-    def test_the_wait_for_the_pace_must_fit(self):
-        self.limit.wait()  # the request before, just now
-        before = self.path.read_bytes()
-        with self._deadline(15):
-            self.now[0] = 14.1  # 0.9 s left, the turn comes in 1.1 s
-            with self.assertRaises(NoTurn):
-                self.limit.wait()
-        self.assertEqual(self.clock.waits, [])
-        self.assertEqual(self.path.read_bytes(), before)
-
-    def test_a_pace_that_does_not_fit_is_no_failure_of_the_file(self):
-        """A quick lookup with less than one interval left right after its own request: no
-        turn, but no pause of the file and no warning either."""
-        self.limit.wait()
-        out = io.StringIO()
-        with self._deadline(0.5), redirect_stdout(out), self.assertRaises(NoTurn):
-            self.limit.wait(3)
-        self.assertIsNone(self.limit._file_unusable_until)
-        self.assertEqual(out.getvalue(), "")
-        # The next request uses the turn file as before
-        self.clock.now += 2
-        self.limit.wait()
-        self.assertAlmostEqual(float(self.path.read_bytes()), self.clock.now)
-
-    def test_a_turn_that_fits_is_taken(self):
-        self.limit.wait()
-        with self._deadline(15):
-            self.now[0] = 13
-            self.assertAlmostEqual(self.limit.wait(), 1.1)
-
-    def test_no_turn_once_the_time_is_up(self):
-        with self._deadline(15):
-            self.now[0] = 15
-            with self.assertRaises(NoTurn):
-                self.limit.wait()
-        self.assertFalse(self.path.exists())
 
 
 class TestTheRecordOfTheTurnFile(unittest.TestCase):

@@ -245,12 +245,10 @@ def test_the_lookup_of_a_video_left_meanwhile_is_left_before_it_starts():
 def test_after_its_wait_the_badge_reads_the_memory_only_when_it_is_free():
     from unittest.mock import MagicMock
     from src.gui.browser_tab import _FormatProbeWorker
-    import importlib
-    budget = importlib.import_module("modules.lookup_budget")
     seen = []
 
-    def remembered(video_id):
-        seen.append(budget.remaining())
+    def remembered(video_id, wait=None):
+        seen.append(wait)
         return None
     lookups = MagicMock()
     lookups.look_up.return_value.name.return_value = None
@@ -259,4 +257,4 @@ def test_after_its_wait_the_badge_reads_the_memory_only_when_it_is_free():
     with patch("modules.song_name_memory.remembered", side_effect=remembered), \
             patch("modules.lrclib_client.find_lyrics", return_value=None):
         worker._check_lrclib(info, 200)
-    assert seen == [0]  # (no time left: the lock is tried once, see song_name_memory._entry)
+    assert seen == [0]  # (the badge has waited its time: the lock is tried once, see song_name_memory._entries)

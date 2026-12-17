@@ -1400,11 +1400,11 @@ class TestSongLookup(unittest.TestCase):
 class TestLiveMark(unittest.TestCase):
     """The song of a video marked as a live recording keeps " (Live)" in its title."""
 
-    def _find(self, video_title, found_title="Title", quick=False):
+    def _find(self, video_title, found_title="Title", quiet=False):
         out = io.StringIO()
         with patch.object(video_platform, "search_musicbrainz",
                           return_value=SongInfo(title=found_title, artist="Artist")), redirect_stdout(out):
-            song = video_platform.find_song("Artist", "Title", video_title, quick=quick)
+            song = video_platform.find_song("Artist", "Title", video_title, quiet=quiet)
         return song.title, out.getvalue()
 
     def test_live_video(self):
@@ -1412,8 +1412,8 @@ class TestLiveMark(unittest.TestCase):
         self.assertEqual(title, "Title (Live)")
         self.assertIn("The video is a live recording", out)
 
-    def test_quick_lookup_is_silent(self):
-        self.assertEqual(self._find("Artist - Title (Live)", quick=True), ("Title (Live)", ""))
+    def test_a_quiet_lookup_is_silent(self):
+        self.assertEqual(self._find("Artist - Title (Live)", quiet=True), ("Title (Live)", ""))
 
     def test_studio_video_and_marked_title(self):
         self.assertEqual(self._find("Artist - Title (Official Video)")[0], "Title")
@@ -1421,10 +1421,10 @@ class TestLiveMark(unittest.TestCase):
 
     def test_live_by_the_description(self):
         with patch.object(video_platform, "search_musicbrainz", return_value=SongInfo(title="Title", artist="Artist")):
-            self.assertEqual(video_platform.find_song("Artist", "Title", "Artist - Title", quick=True,
+            self.assertEqual(video_platform.find_song("Artist", "Title", "Artist - Title", quiet=True,
                                                       description="Recorded live at Some Hall.").title,
                              "Title (Live)")
-            self.assertEqual(video_platform.find_song("Artist", "Title", "Artist - Title", quick=True,
+            self.assertEqual(video_platform.find_song("Artist", "Title", "Artist - Title", quiet=True,
                                                       description="See me live on tour!").title, "Title")
 
 
@@ -1433,12 +1433,12 @@ class TestCoverMarkOfTheSong(unittest.TestCase):
     song database knows the song or not: two conversions of the same video were named once after
     the song database and once after the video title."""
 
-    def _find(self, found_title, quick=False):
+    def _find(self, found_title, quiet=False):
         out = io.StringIO()
         with patch.object(video_platform, "search_musicbrainz",
                           return_value=SongInfo(title=found_title, artist="Artist")), redirect_stdout(out):
             song = video_platform.find_song("Artist", "Title (Somebody Vocal Cover)",
-                                            "Artist - Title (Somebody Vocal Cover)", quick=quick)
+                                            "Artist - Title (Somebody Vocal Cover)", quiet=quiet)
         return song.title, out.getvalue()
 
     def test_found_and_not_found_name_the_cover_alike(self):
@@ -1448,8 +1448,8 @@ class TestCoverMarkOfTheSong(unittest.TestCase):
         # not found: the title as given, which has the mark
         self.assertEqual(self._find("Title (Somebody Vocal Cover)")[0], found)
 
-    def test_quick_lookup_is_silent(self):
-        self.assertEqual(self._find("Title", quick=True), ("Title (Somebody Vocal Cover)", ""))
+    def test_a_quiet_lookup_is_silent(self):
+        self.assertEqual(self._find("Title", quiet=True), ("Title (Somebody Vocal Cover)", ""))
 
     def test_a_live_cover(self):
         found = SongInfo(title="Title", artist="Artist")
@@ -1707,24 +1707,17 @@ class TestReviewFindingsOfTheSwapRule(unittest.TestCase):
         self.assertEqual(video_platform._COLLABORATION_RE.split("Feathers"), ["Feathers"])
         self.assertEqual(TestArtistOfTheChannel._names("Feathers - Hers", "Hers"), ("Hers", "Feathers"))
 
-    def test_a_full_lookup_is_that_of_the_video(self):
-        """A full lookup goes through song_lookup.look_up (not made again within a day, nor by
-        two processes at once, see test_song_lookup) with this module's search; the quick one
-        does not (it has seconds only)."""
+    def test_the_lookup_is_that_of_the_video(self):
+        """The lookup goes through song_lookup.look_up (not made again within a day, nor by two
+        processes at once, see test_song_lookup) with this module's search."""
         found = SongInfo(title="T", artist="A", found=True)
-        for quick in (False, True):
-            with self.subTest(quick=quick), \
-                    patch.object(video_platform, "look_up", return_value=copy.copy(found)) as look_up, \
-                    patch.object(video_platform, "search_musicbrainz", return_value=copy.copy(found)) as search, \
-                    redirect_stdout(io.StringIO()):
-                video_platform.find_song("A", "T", "A - T", quick=quick, duration=200, video_id="vid1")
-            if quick:
-                look_up.assert_not_called()
-                self.assertTrue(search.call_args.kwargs["quick"])
-            else:
-                self.assertEqual(look_up.call_args.args, ("vid1", "T", "A", 200))
-                self.assertIs(look_up.call_args.kwargs["search"], search)
-                search.assert_not_called()
+        with patch.object(video_platform, "look_up", return_value=copy.copy(found)) as look_up, \
+                patch.object(video_platform, "search_musicbrainz", return_value=copy.copy(found)) as search, \
+                redirect_stdout(io.StringIO()):
+            video_platform.find_song("A", "T", "A - T", duration=200, video_id="vid1")
+        self.assertEqual(look_up.call_args.args, ("vid1", "T", "A", 200))
+        self.assertIs(look_up.call_args.kwargs["search"], search)
+        search.assert_not_called()
 
     def test_the_name_is_told_with_the_marks_of_the_video(self):
         """The GUI's lookup tells the song's name as soon as it is known, named as here."""
@@ -1739,28 +1732,6 @@ class TestReviewFindingsOfTheSwapRule(unittest.TestCase):
         self.assertEqual([name.title for name in told], ["Song Title (Live)"])
         self.assertEqual(song.title, "Song Title (Live)")
         self.assertEqual(out.getvalue(), "")
-
-    def test_the_quick_lookup_of_a_video_has_one_deadline_for_all(self):
-        """Finding 7: the remembered names are part of the quick lookup's deadline."""
-        import importlib
-        budget = importlib.import_module("modules.lookup_budget")
-        seen = []
-
-        def with_memory(video_id, song, quick=False, fallback=None):
-            seen.append(budget.remaining())
-            return song
-
-        def look_up(*args, **kwargs):
-            seen.append(budget.remaining())
-            return SongInfo(title="T", artist="A")
-        with patch.object(video_platform, "search_musicbrainz", return_value=SongInfo(title="T", artist="A")), \
-                patch.object(video_platform, "with_memory", side_effect=with_memory), \
-                patch.object(video_platform, "look_up", side_effect=look_up):
-            video_platform.find_song("A", "T", "A - T", quick=True, video_id="vid1")
-            video_platform.find_song("A", "T", "A - T", quick=False, video_id="vid1")
-        self.assertIsNotNone(seen[0])
-        self.assertIsNone(seen[1])
-        self.assertIsNone(budget.remaining())
 
 
 if __name__ == "__main__":
