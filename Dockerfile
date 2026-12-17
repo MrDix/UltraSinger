@@ -30,11 +30,11 @@ WORKDIR /app/UltraSinger
 RUN uv pip install --system --python 3.12 -e .
 
 # Install PyTorch with CUDA support (override the CPU version from pyproject.toml)
-RUN uv pip install --system --python 3.12 torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128 --reinstall
+RUN uv pip install --system --python 3.12 torch==2.11.0 torchvision==0.26.0 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cu128 --reinstall
 
-# Remove torchcodec — pulled in by pyannote-audio but incompatible with PyTorch 2.8.x
-# (DLL init crash on Windows, missing symbols on some Linux configs).
-# pyannote-audio falls back to torchaudio gracefully.
+# Remove torchcodec — pulled in by pyannote-audio, but nothing here decodes
+# audio with it, and it has failed to load before (DLL init crash on Windows,
+# missing symbols on some Linux configs). See pyproject.toml.
 RUN uv pip uninstall --system torchcodec 2>/dev/null || true
 
 # copy sources late to allow for caching of layers which contain all the dependencies

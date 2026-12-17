@@ -34,9 +34,9 @@ dependencies = [
     "music21",
     "dataclasses",
     "dataclasses-json",
-    "torch==2.8.0",
-    "torchaudio==2.8.0",
-    "torchvision==0.23.0",
+    "torch==2.11.0",
+    "torchaudio==2.11.0",
+    "torchvision==0.26.0",
     "torchfcpe>=0.0.4",
     "audio-separator>=0.36",
     # Qwen3-ASR transcriber (--transcriber)
@@ -94,11 +94,24 @@ torchaudio = [{ index = "pytorch" }]
 torchvision = [{ index = "pytorch" }]
 
 [tool.uv]
-# torchcodec (pulled in by pyannote-audio) is incompatible with PyTorch 2.8.x
-# on Windows (DLL init crash at shutdown). pyannote-audio gracefully falls back
-# to torchaudio when torchcodec is absent, so no functionality is lost.
+# torchcodec (pulled in by pyannote-audio) is left out: it crashed with
+# PyTorch 2.8 on Windows (DLL init crash at shutdown) and needs the shared
+# FFmpeg libraries. Nothing here decodes audio with it: pyannote-audio gets
+# waveforms that are already loaded, and the Demucs stems are written with
+# soundfile (src/modules/Audio/separation.py) instead of torchaudio.save,
+# which needs torchcodec since torchaudio 2.9.
 override-dependencies = [
+    # whisperx pins the PyTorch 2.8 packages; it works with the newer ones
+    # pinned in [project] above (PyTorch 2.11 is the newest release with both
+    # a CUDA 12 build, which the CTranslate2 packages need for Whisper on the
+    # GPU, and a ROCm 7.2 build)
+    "torch==2.11.0",
+    "torchaudio==2.11.0",
+    "torchvision==0.26.0",
     "torchcodec; python_version < '0'",
+    # The ROCm build of PyTorch (AMD GPUs, install/ROCm) asks for this
+    # compiler package, which only its own index has and nothing here uses
+    "triton-rocm; python_version < '0'",
     # qwen-asr needs these only for its demo programs, not for transcribing
     "gradio; python_version < '0'",
     "flask; python_version < '0'",
