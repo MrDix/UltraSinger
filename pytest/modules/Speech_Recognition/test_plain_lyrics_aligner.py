@@ -305,6 +305,18 @@ class TestStretchedWords(unittest.TestCase):
         # the transcription's words also check the lines for squeezed ones
         self.assertEqual(align.call_args.kwargs["heard_words"], self._heard(self.AD_LIB))
 
+    def test_not_with_the_word_times_of_remote_speech_to_text(self):
+        # the remote words may leave out lines that are not heard, but the local alignment keeps the word times
+        with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
+                   return_value=[dict(w) for w in self.ALIGNED]) as align:
+            result, placement = create_midi_segments_from_plain_lyrics(
+                self.LYRICS, "audio.wav", "en", TestPassagesWithoutLyrics._sung(), melisma_split=False,
+                transcription_words=self._heard(self.AD_LIB), words_from="remote transcription",
+                stretched_words=False)
+        self.assertEqual(placement.stretched, 0)
+        self.assertEqual(result[[s.word.strip() for s in result].index("w3c")].end, 24.0)
+        self.assertEqual(align.call_args.kwargs["heard_words"], self._heard(self.AD_LIB))
+
     def test_a_part_of_the_lyrics_sung_once_more_gets_its_words(self):
         words = [dict(w) for w in self.ALIGNED]
         sung, unsung, changed = _stretched_over(words, self.LINES, self._heard(self.AGAIN),

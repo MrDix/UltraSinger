@@ -381,6 +381,8 @@ class TestRemoteSpeechToText(unittest.TestCase):
         call = mocks["plain_align"].call_args.kwargs
         self.assertEqual((call["plain_lyrics"], call["transcription_words"], call["words_from"]),
                          ("hello world", _HEARD.words, "remote transcription"))
+        # the remote word times place lines, but end no aligned word
+        self.assertFalse(call["stretched_words"])
         self.assertEqual(notes, _ALIGNED_NOTES)
         self.assertIn("LRCLIB synced lyrics:     found (but alignment failed)", info)
         self.assertIn("Used this run:            yes (its words placed the lines of the plain lyrics)", info)
