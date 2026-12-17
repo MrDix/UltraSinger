@@ -38,6 +38,10 @@ docker compose -f container/compose-cpu.yml build
 | CPU | `container/compose-cpu.yml` | Docker only |
 | GPU | `container/compose-gpu.yml` | Docker + NVIDIA Container Toolkit |
 
+The image has the CUDA 12.8 build of PyTorch, which runs on GPUs with compute capability 7.5 or newer
+(`nvidia-smi --query-gpu=compute_cap --format=csv` shows it). For an older GPU build the image with the
+CUDA 12.6 build: `docker build --build-arg PYTORCH_INDEX=cu126 -t ultrasinger .`
+
 ## Usage
 
 ### One-off conversion (CLI)

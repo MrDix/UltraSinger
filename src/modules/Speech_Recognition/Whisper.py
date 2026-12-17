@@ -74,7 +74,8 @@ def whisperx_model_loading():
 def whisper_device(device: str, compute_type: str | None) -> tuple[str, str]:
     """The device and compute type the Whisper model (CTranslate2) runs with.
 
-    ``compute_type`` None is float16 on CUDA and int8 on the CPU. With the
+    ``compute_type`` None is float16 on CUDA (int8 or float32 on GPUs that
+    have no efficient float16) and int8 on the CPU. With the
     ROCm build of PyTorch, for which there is no CTranslate2, Whisper runs on
     the CPU with int8 whatever was asked for; the PyTorch models around it
     (alignment) keep the GPU.
@@ -83,8 +84,23 @@ def whisper_device(device: str, compute_type: str | None) -> tuple[str, str]:
     if model_device != device:
         return model_device, "int8"
     if compute_type is None:
-        compute_type = "float16" if device == "cuda" else "int8"
+        compute_type = _gpu_compute_type() if device == "cuda" else "int8"
     return device, compute_type
+
+
+def _gpu_compute_type() -> str:
+    """float16, or for a GPU without efficient float16 (older than compute
+    capability 7.0) the best type CTranslate2 has for it."""
+    try:
+        import ctranslate2
+
+        supported = ctranslate2.get_supported_compute_types("cuda")
+    except Exception:  # no CUDA for CTranslate2 here: loading the model tells
+        return "float16"
+    for compute_type in ("float16", "int8", "float32"):
+        if compute_type in supported:
+            return compute_type
+    return "float16"
 
 
 def detect_language_from_audio(audio_path: str, device: str = "cpu", compute_type: str = None) -> str:

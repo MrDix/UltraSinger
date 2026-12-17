@@ -165,11 +165,18 @@ class TestRocm:
 
 
 class TestCheckGpuSupport:
+    @pytest.fixture(autouse=True)
+    def _gpu_state(self, monkeypatch):
+        monkeypatch.setattr(device_detection, "_gpu_unusable", False)  # put back after each test
+
     @staticmethod
-    def _check(capability=(8, 6), archs=("sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120"), available=True):
+    def _check(capability=(8, 6), archs=("sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120"), available=True,
+               architecture=None):
+        properties = _gpu_props(16.0)
+        properties.gcnArchName = architecture
         with patch("torch.cuda.is_available", return_value=available), \
                 patch("torch.cuda.get_device_name", return_value="Test GPU"), \
-                patch("torch.cuda.get_device_properties", return_value=_gpu_props(16.0)), \
+                patch("torch.cuda.get_device_properties", return_value=properties), \
                 patch("torch.cuda.get_device_capability", return_value=capability), \
                 patch("torch.cuda.get_arch_list", return_value=list(archs)), \
                 patch.object(device_detection, "_enable_deterministic_mode") as deterministic, \
@@ -182,6 +189,7 @@ class TestCheckGpuSupport:
         assert device == "cuda"
         deterministic.assert_called_once()
         assert "Found GPU" in said and "ROCm" not in said
+        assert not device_detection.gpu_unusable()
 
     def test_no_gpu(self):
         device, deterministic, _ = self._check(available=False)
@@ -190,17 +198,43 @@ class TestCheckGpuSupport:
 
     def test_rocm_gpu_is_named_as_such(self):
         with _rocm():
-            device, _, said = self._check(capability=(0, 0), archs=())
+            device, _, said = self._check(architecture="gfx1201:sramecc-:xnack-", archs=("gfx1100", "gfx1201"))
         assert device == "cuda"
         assert "Found GPU" in said and "Test GPU" in said and "(ROCm)" in said
         assert "Whisper" in said and "cpu" in said
+        assert not device_detection.gpu_unusable()
+
+    def test_rocm_gpu_the_build_was_not_made_for_uses_the_cpu(self):
+        """The graphics unit of a processor as the only AMD GPU."""
+        with _rocm():
+            device, deterministic, said = self._check(architecture="gfx1036", archs=("gfx1100", "gfx1201"))
+        assert device == "cpu"
+        deterministic.assert_not_called()
+        assert "does not support" in said and "gfx1036" in said
+        assert device_detection.gpu_unusable()
+
+    @pytest.mark.parametrize("architecture, archs", [(None, ("gfx1201",)), ("", ("gfx1201",)), ("gfx1201", ()),
+                                                     ("gfx1201", ("sm_86",))])
+    def test_rocm_gpu_whose_support_is_not_told_is_used(self, architecture, archs):
+        with _rocm():
+            assert self._check(architecture=architecture, archs=archs)[0] == "cuda"
 
     @pytest.mark.parametrize("capability", [(6, 1), (7, 0), (5, 2)])
     def test_gpu_older_than_the_build_supports_uses_the_cpu(self, capability):
         device, deterministic, said = self._check(capability=capability)
         assert device == "cpu"
         deterministic.assert_not_called()
-        assert "does not support" in said and "install/auto_install" in said
+        assert "does not support" in said and "install/auto_install" in said and "install/update" in said
+        # PyTorch still reports the GPU: whatever looks for one itself is told to keep off it
+        assert device_detection.gpu_unusable()
+        with patch("torch.cuda.is_available", return_value=True):
+            assert device_detection.best_device() == "cpu"
+
+    def test_best_device(self):
+        with patch("torch.cuda.is_available", return_value=True):
+            assert device_detection.best_device() == "cuda"
+        with patch("torch.cuda.is_available", return_value=False):
+            assert device_detection.best_device() == "cpu"
 
     @pytest.mark.parametrize("capability, archs", [
         ((7, 5), ("sm_75", "sm_80")), ((8, 9), ("sm_80", "sm_86")), ((12, 0), ("sm_100", "sm_120")),

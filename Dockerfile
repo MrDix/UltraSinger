@@ -29,8 +29,11 @@ WORKDIR /app/UltraSinger
 # Using build isolation (without --no-build-isolation) so uv handles all build dependencies automatically
 RUN uv pip install --system --python 3.12 -e .
 
-# Install PyTorch with CUDA support (override the CPU version from pyproject.toml)
-RUN uv pip install --system --python 3.12 torch==2.11.0 torchvision==0.26.0 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cu128 --reinstall
+# Install PyTorch with CUDA support (override the CPU version from pyproject.toml).
+# The CUDA 12.8 build runs on GPUs with compute capability 7.5 or newer; for an
+# older GPU build the image with --build-arg PYTORCH_INDEX=cu126 (CUDA 12.6).
+ARG PYTORCH_INDEX=cu128
+RUN uv pip install --system --python 3.12 torch==2.11.0 torchvision==0.26.0 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/${PYTORCH_INDEX} --reinstall
 
 # Remove torchcodec — pulled in by pyannote-audio, but nothing here decodes
 # audio with it, and it has failed to load before (DLL init crash on Windows,

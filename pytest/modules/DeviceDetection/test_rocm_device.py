@@ -10,8 +10,8 @@ from modules.DeviceDetection import rocm_device
 from modules.DeviceDetection.rocm_device import is_rocm_build, list_rocm_devices, select_rocm_device
 
 GB = 1024 ** 3
-CARD = {"index": 0, "name": "AMD Radeon RX 9070 XT", "memory": 16 * GB}
-INTEGRATED = {"index": 1, "name": "AMD Radeon Graphics", "memory": 2 * GB}
+CARD = {"index": 0, "name": "Example Graphics Card", "memory": 16 * GB, "supported": True}
+INTEGRATED = {"index": 1, "name": "Example Processor Graphics", "memory": 2 * GB, "supported": False}
 
 
 def _select(devices, environ=None, rocm=True):
@@ -40,13 +40,27 @@ class TestSelectRocmDevice:
         chosen, environ, _, said = _select([CARD, INTEGRATED])
         assert chosen == CARD
         assert environ == {"HIP_VISIBLE_DEVICES": "0"}
-        assert "AMD Radeon RX 9070 XT" in said and "HIP_VISIBLE_DEVICES=0" in said
+        assert "Example Graphics Card" in said and "HIP_VISIBLE_DEVICES=0" in said
 
     def test_the_card_listed_after_the_integrated_gpu(self):
         devices = [dict(INTEGRATED, index=0), dict(CARD, index=1)]
         chosen, environ, _, _ = _select(devices)
         assert chosen["name"] == CARD["name"]
         assert environ == {"HIP_VISIBLE_DEVICES": "1"}
+
+    def test_a_gpu_the_build_supports_before_one_with_more_memory(self):
+        """Shared memory can make the graphics unit of a processor look large."""
+        devices = [dict(INTEGRATED, memory=32 * GB, index=0), dict(CARD, index=1)]
+        chosen, environ, _, _ = _select(devices)
+        assert chosen["name"] == CARD["name"] and environ == {"HIP_VISIBLE_DEVICES": "1"}
+
+    def test_the_most_memory_when_the_build_supports_none(self):
+        devices = [dict(INTEGRATED, index=0), dict(CARD, index=1, supported=False)]
+        assert _select(devices)[1] == {"HIP_VISIBLE_DEVICES": "1"}
+
+    def test_devices_listed_without_the_supported_mark(self):
+        devices = [{"index": 0, "name": "a", "memory": 2 * GB}, {"index": 1, "name": "b", "memory": 16 * GB}]
+        assert _select(devices)[1] == {"HIP_VISIBLE_DEVICES": "1"}
 
     def test_the_first_of_two_equal_cards(self):
         chosen, environ, _, _ = _select([CARD, dict(CARD, index=1)])
@@ -85,11 +99,28 @@ class TestListRocmDevices:
         devices, run = self._run("a warning of a library\nDEVICES " + json.dumps([CARD, INTEGRATED]) + "\n")
         assert devices == [CARD, INTEGRATED]
         command = run.call_args.args[0]
-        assert command[1] == "-c" and "get_device_properties" in command[2]
+        assert command[1] == "-c" and "get_device_properties" in command[2] and "gcnArchName" in command[2]
         assert run.call_args.kwargs["timeout"] > 0
 
-    def test_the_probe_is_valid_python(self):
-        compile(rocm_device._PROBE, "probe", "exec")
+    def test_the_probe_marks_the_devices_the_build_supports(self):
+        """Run with a stand-in for torch: the architecture of a device is looked up among those of the build."""
+        import types
+
+        def properties(index):
+            return [types.SimpleNamespace(name="card", total_memory=16 * GB, gcnArchName="gfx1201:sramecc-:xnack-"),
+                    types.SimpleNamespace(name="integrated", total_memory=2 * GB, gcnArchName="gfx1036"),
+                    types.SimpleNamespace(name="untold", total_memory=GB)][index]
+
+        torch = types.SimpleNamespace(cuda=types.SimpleNamespace(
+            device_count=lambda: 3, get_device_properties=properties,
+            get_arch_list=lambda: ["gfx900", "gfx1100", "gfx1201"]))
+        printed = []
+        with patch.dict("sys.modules", {"torch": torch}):
+            exec(compile(rocm_device._PROBE, "probe", "exec"), {"print": printed.append})
+        devices = json.loads(printed[0][len("DEVICES "):])
+        assert [(d["index"], d["name"], d["supported"]) for d in devices] == [
+            (0, "card", True), (1, "integrated", False), (2, "untold", True)]
+        assert devices[0]["memory"] == 16 * GB
 
     @pytest.mark.parametrize("stdout, returncode", [("", 0), ("DEVICES not json", 0), ("DEVICES {}", 0),
                                                     ("DEVICES []", 1)])

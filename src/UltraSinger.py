@@ -141,6 +141,7 @@ from modules.ProcessData import ProcessData, ProcessDataPaths, MediaInfo
 from modules.DeviceDetection.device_detection import (
     auto_whisper_batch_size,
     check_gpu_support,
+    gpu_unusable,
     release_gpu_memory,
 )
 from modules.Image.image_helper import save_image
@@ -3460,6 +3461,10 @@ def main(argv: list[str]) -> None:
 def check_requirements() -> None:
     if not settings.force_cpu:
         settings.pytorch_device = check_gpu_support()
+        if gpu_unusable():
+            # A GPU the installed PyTorch build cannot run on: the libraries
+            # that look for a GPU themselves would still take it
+            settings.force_cpu = True
 
     # Resolve the automatic Whisper batch size now that the device (and
     # its VRAM) is known. An explicit --whisper_batch_size wins.

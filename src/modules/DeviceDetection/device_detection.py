@@ -13,6 +13,10 @@ logger = logging.getLogger(__name__)
 
 pytorch_gpu_supported = False
 
+# Set by check_gpu_support when there is a GPU that the installed PyTorch
+# build cannot run on: every step then keeps to the CPU.
+_gpu_unusable = False
+
 # Collects non-deterministic operation warnings during a run.
 # Each entry is the warning message string (deduplicated).
 nondeterministic_warnings: list[str] = []
@@ -51,6 +55,18 @@ def ctranslate2_device(device: str) -> str:
     return "cpu" if device == "cuda" and is_rocm() else device
 
 
+def gpu_unusable() -> bool:
+    """Whether check_gpu_support found a GPU that the installed PyTorch build
+    cannot run on. PyTorch still reports it as available, so everything that
+    looks for a GPU by itself has to be kept on the CPU."""
+    return _gpu_unusable
+
+
+def best_device() -> str:
+    """"cuda" when PyTorch has a GPU it can run on, else "cpu"."""
+    return "cuda" if torch.cuda.is_available() and not _gpu_unusable else "cpu"
+
+
 def check_gpu_support() -> str:
     """Check worker device (e.g cuda or cpu) supported by pytorch"""
 
@@ -73,8 +89,8 @@ def _enable_deterministic_mode():
              to diagnose non-deterministic operations without crashing.
 
     Requires CUBLAS_WORKSPACE_CONFIG for cuBLAS matrix multiplications
-    (CUDA only: the ROCm build has no cuBLAS; its convolution library takes
-    the cuDNN settings).
+    (set for the CUDA build only; the convolution library of the ROCm build
+    takes the cuDNN settings).
     Note: This does NOT affect CTranslate2 (faster-whisper) or ONNX
     Runtime (SwiftF0), which have their own CUDA kernels.
     """
@@ -177,12 +193,21 @@ def is_out_of_memory(error: BaseException) -> bool:
 
 
 def _unsupported_by_this_build() -> str | None:
-    """Why the CUDA build of PyTorch cannot run on GPU 0, or None when it can
-    (or when that cannot be told). Each build has kernels for some GPU
+    """Why the installed build of PyTorch cannot run on GPU 0, or None when it
+    can (or when that cannot be told). Each build has kernels for some GPU
     generations only: the CUDA 12.8 build starts at compute capability 7.5,
-    the CUDA 12.6 build ends at 9.0."""
+    the CUDA 12.6 build ends at 9.0, and the ROCm build lists the "gfx"
+    architectures it was built for (the graphics unit of a processor is
+    usually not among them)."""
     if is_rocm():
-        return None
+        try:
+            architecture = str(getattr(torch.cuda.get_device_properties(0), "gcnArchName", None) or "").split(":")[0]
+            built_for = [arch for arch in torch.cuda.get_arch_list() if arch.startswith("gfx")]
+        except (RuntimeError, AssertionError, ValueError):
+            return None
+        if not architecture or not built_for or architecture in built_for:
+            return None
+        return f"architecture {architecture}, the build is for {', '.join(built_for)}"
     try:
         major, minor = torch.cuda.get_device_capability(0)
         built_for = [int(arch[3:]) for arch in torch.cuda.get_arch_list()
@@ -208,10 +233,13 @@ def __check_pytorch_support():
         gpu_name = torch.cuda.get_device_name(0)
         unsupported = _unsupported_by_this_build()
         if unsupported:
+            global _gpu_unusable
+            _gpu_unusable = True
             print(
                 f"{ULTRASINGER_HEAD} {red_highlighted('Warning:')} the installed PyTorch build does not support "
-                f"the GPU {blue_highlighted(gpu_name)} ({unsupported}). Run the installer (install/auto_install) "
-                f"again to get the build for this GPU -> Using {red_highlighted('cpu')}."
+                f"the GPU {blue_highlighted(gpu_name)} ({unsupported}). Run the update script (install/update) "
+                f"or the installer (install/auto_install) to get the build for this GPU, if there is one "
+                f"-> Using {red_highlighted('cpu')}."
             )
             return False
         gpu_properties = torch.cuda.get_device_properties(0)

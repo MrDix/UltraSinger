@@ -272,6 +272,8 @@ def test_pytorch_is_pinned_to_one_release_everywhere():
     command = f"{pins['torch']} {pins['torchvision']} {pins['torchaudio']} --index-url https://download.pytorch.org/whl/"
     for file in ("Dockerfile", "colab/UltraSinger.ipynb"):
         assert command in (REPO / file).read_text(encoding="utf-8"), file
+    # the image is built with the default CUDA build unless another one is asked for
+    assert "ARG PYTORCH_INDEX=cu128\n" in (REPO / "Dockerfile").read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
 def test_container_build_context_leaves_out_local_state():
@@ -996,28 +998,28 @@ HSA Agents
 *******
 Agent 1
 *******
-  Name:                    AMD Ryzen 7 9800X3D 8-Core Processor
-  Marketing Name:          AMD Ryzen 7 9800X3D 8-Core Processor
+  Name:                    Example 8-Core Processor
+  Marketing Name:          Example 8-Core Processor
   Device Type:             CPU
 *******
 Agent 2
 *******
   Name:                    gfx1201
-  Marketing Name:          AMD Radeon RX 9070 XT
+  Uuid:                    GPU-0123456789abcdef
+  Marketing Name:          Example Graphics Card
   Device Type:             GPU
 *******
 Agent 3
 *******
   Name:                    gfx1036
-  Marketing Name:          AMD Radeon Graphics
+  Marketing Name:          Example Processor Graphics
   Device Type:             GPU
 *** Done ***"""
 ROCMINFO_NO_GPU = ROCMINFO.split("*******\nAgent 2")[0] + "*** Done ***"
 LSPCI_AMD_CARD = ("00:02.0 Host bridge: Advanced Micro Devices, Inc. [AMD] Root Complex\n"
-                  "03:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 48 "
-                  "[Radeon RX 9070/9070 XT/9070 GRE] (rev c0)")
-LSPCI_OLD_ATI_CARD = "01:00.0 VGA compatible controller: ATI Technologies Inc Radeon HD 5870"
-LSPCI_OTHER_GPU = ("00:02.0 VGA compatible controller: Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770]\n"
+                  "03:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Example Card (rev c0)")
+LSPCI_OLD_ATI_CARD = "01:00.0 VGA compatible controller: ATI Technologies Inc Example Old Card"
+LSPCI_OTHER_GPU = ("00:02.0 VGA compatible controller: Example Corporation Example Graphics\n"
                    "00:1f.3 Audio device: Advanced Micro Devices, Inc. [AMD] Audio Controller")
 GIB = 1024 ** 3
 
@@ -1026,22 +1028,28 @@ GIB = 1024 ** 3
 def test_auto_install_uses_rocm_for_an_amd_gpu_rocminfo_lists(auto_install):
     result = auto_install(SMI_NONE="1", ROCMINFO_STUB=ROCMINFO, amd_memory=(16 * GIB, 2 * GIB))
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Detected AMD GPU: AMD Radeon RX 9070 XT" in result.stdout
+    assert "Detected AMD GPU: Example Graphics Card\n" in result.stdout
     assert "RAN rocm" in result.stdout
     assert "Found GPU: <name> (ROCm)" in result.stdout and "HIP_VISIBLE_DEVICES" in result.stdout
 
 
 @needs_bash
-@pytest.mark.parametrize("lspci, name", [
-    (LSPCI_AMD_CARD, "Advanced Micro Devices, Inc. [AMD/ATI] Navi 48 [Radeon RX 9070/9070 XT/9070 GRE] (rev c0)"),
-    (LSPCI_OLD_ATI_CARD, "ATI Technologies Inc Radeon HD 5870"),
-])
-def test_auto_install_uses_rocm_for_an_amd_gpu_lspci_lists(auto_install, lspci, name):
-    """Without a ROCm installation there is no rocminfo, and the kernel may not tell the memory."""
+def test_auto_install_uses_rocm_for_an_amd_gpu_lspci_lists(auto_install):
+    """Without a ROCm installation there is no rocminfo: the card the amdgpu kernel driver runs counts."""
+    result = auto_install(SMI_NONE="1", LSPCI_STUB=LSPCI_AMD_CARD, amd_memory=(2 * GIB, 16 * GIB))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Detected AMD GPU: Advanced Micro Devices, Inc. [AMD/ATI] Example Card (rev c0)\n" in result.stdout
+    assert "RAN rocm" in result.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("lspci", [LSPCI_AMD_CARD, LSPCI_OLD_ATI_CARD])
+def test_auto_install_needs_the_amdgpu_driver_for_a_card_lspci_lists(auto_install, lspci):
+    """A card the amdgpu kernel driver does not run (it would tell its memory) is none ROCm can use."""
     result = auto_install(SMI_NONE="1", LSPCI_STUB=lspci)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"Detected AMD GPU: {name}\n" in result.stdout
-    assert "RAN rocm" in result.stdout
+    assert "RAN cpu" in result.stdout and "RAN rocm" not in result.stdout
+    assert "force the ROCm build with --rocm" in result.stdout
 
 
 @needs_bash
@@ -1094,8 +1102,10 @@ def test_auto_install_has_no_rocm_build_on_macos(auto_install):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "only available on Linux" in result.stdout
     assert "RAN cpu on macOS" in result.stdout
-    result = auto_install(SMI_NONE="1", ULTRASINGER_TEST_OS="Darwin", LSPCI_STUB=LSPCI_AMD_CARD)
+    result = auto_install(SMI_NONE="1", ULTRASINGER_TEST_OS="Darwin", LSPCI_STUB=LSPCI_AMD_CARD,
+                          amd_memory=(16 * GIB,))
     assert "RAN cpu on macOS" in result.stdout and "Detected AMD GPU" not in result.stdout
+    assert "--rocm" not in result.stdout.split("Selected build")[0]  # no ROCm hint where there is no ROCm
 
 
 def test_rocm_install_script_only_names_the_index():

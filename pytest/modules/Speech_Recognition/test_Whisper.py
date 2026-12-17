@@ -273,9 +273,10 @@ class DetectLanguageFromAudioTest(unittest.TestCase):
 
         self.assertEqual(result, "en")
 
+    @patch("ctranslate2.get_supported_compute_types", return_value={"float16", "int8", "float32"})
     @patch("faster_whisper.WhisperModel")
     @patch("whisperx.load_audio")
-    def test_uses_the_compute_type_of_the_transcription(self, mock_load_audio, mock_fw_model_cls):
+    def test_uses_the_compute_type_of_the_transcription(self, mock_load_audio, mock_fw_model_cls, _supported):
         import numpy as np
         mock_load_audio.return_value = np.zeros(16000, dtype=np.float32)
         mock_fw_model_cls.return_value.detect_language.return_value = ("de", 0.9, [("de", 0.9)])
@@ -285,9 +286,10 @@ class DetectLanguageFromAudioTest(unittest.TestCase):
         detect_language_from_audio("/fake/audio.wav", device="cuda")
         self.assertEqual(mock_fw_model_cls.call_args.kwargs["compute_type"], "float16")
 
+    @patch("ctranslate2.get_supported_compute_types", return_value={"float16", "int8", "float32"})
     @patch("faster_whisper.WhisperModel")
     @patch("whisperx.load_audio")
-    def test_gpu_without_float16_falls_back(self, mock_load_audio, mock_fw_model_cls):
+    def test_gpu_without_float16_falls_back(self, mock_load_audio, mock_fw_model_cls, _supported):
         """On older GPUs without efficient float16 the detection must still
         work, or the synced-lyrics fast path is lost."""
         import numpy as np
@@ -714,9 +716,11 @@ class WhisperOnRocmTest(unittest.TestCase):
         import torch
         from src.modules.Speech_Recognition.Whisper import whisper_device
 
-        with patch.object(torch.version, "hip", None, create=True):
+        with patch.object(torch.version, "hip", None, create=True), \
+                patch("ctranslate2.get_supported_compute_types", return_value={"float16", "int8", "float32"}):
             self.assertEqual(whisper_device("cuda", None), ("cuda", "float16"))
             self.assertEqual(whisper_device("cuda", "int8"), ("cuda", "int8"))
+
 
     @patch("whisperx.load_audio")
     @patch("faster_whisper.WhisperModel")
@@ -741,3 +745,40 @@ class WhisperOnRocmTest(unittest.TestCase):
         self.assertEqual(load_model.call_args.kwargs["device"], "cpu")
         self.assertEqual(load_model.call_args.kwargs["compute_type"], "int8")
         self.assertEqual(load_align_model.call_args.kwargs["device"], "cuda")
+
+
+class WhisperComputeTypeTest(unittest.TestCase):
+    """The default on a GPU is float16, where the GPU computes it efficiently."""
+
+    def _default(self, **supported):
+        import torch
+        from src.modules.Speech_Recognition.Whisper import whisper_device
+
+        with patch.object(torch.version, "hip", None, create=True), \
+                patch("ctranslate2.get_supported_compute_types", **supported) as asked:
+            device, compute_type = whisper_device("cuda", None)
+        asked.assert_called_once_with("cuda")
+        self.assertEqual(device, "cuda")
+        return compute_type
+
+    def test_float16(self):
+        self.assertEqual(self._default(return_value={"float16", "int8_float16", "int8", "float32"}), "float16")
+
+    def test_gpu_without_efficient_float16(self):
+        """Compute capability 6.1: int8, as the error message of the transcription used to ask for."""
+        self.assertEqual(self._default(return_value={"int8", "int8_float32", "float32"}), "int8")
+
+    def test_gpu_with_float32_only(self):
+        self.assertEqual(self._default(return_value={"float32"}), "float32")
+
+    def test_unknown_stays_float16(self):
+        self.assertEqual(self._default(side_effect=RuntimeError("CUDA driver")), "float16")
+        self.assertEqual(self._default(return_value=set()), "float16")
+
+    def test_the_cpu_and_a_given_type_ask_nothing(self):
+        from src.modules.Speech_Recognition.Whisper import whisper_device
+
+        with patch("ctranslate2.get_supported_compute_types") as asked:
+            self.assertEqual(whisper_device("cpu", None), ("cpu", "int8"))
+            self.assertEqual(whisper_device("cuda", "float32"), ("cuda", "float32"))
+        asked.assert_not_called()

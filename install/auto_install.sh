@@ -32,7 +32,7 @@ print_usage() {
     echo "  --help    Show this help and exit."
     echo ""
     echo "Without a flag, hardware is auto-detected: an NVIDIA GPU via nvidia-smi,"
-    echo "else on Linux an AMD GPU via rocminfo or lspci."
+    echo "else on Linux an AMD GPU via rocminfo, or via lspci and the amdgpu driver."
     echo "ULTRASINGER_BUILD=cpu|cuda|rocm in the environment has the same effect"
     echo "as the matching flag."
 }
@@ -76,30 +76,33 @@ parse_nvidia_smi_line() {
 
 # --- Name of an AMD GPU the ROCm build can use, or nothing ---------------------
 # rocminfo (part of a ROCm installation) lists the GPUs ROCm can use with their
-# "gfx" architecture name; without it, lspci tells whether there is an AMD
-# graphics device at all. A machine whose AMD graphics devices all have less
-# than 4 GB of memory of their own (the graphics unit of a processor) gets
-# nothing: the models do not run on those.
+# "gfx" architecture name. Without it, an AMD graphics device that lspci lists
+# counts when the amdgpu kernel driver runs it, which ROCm needs: only that
+# driver tells the memory of the device. A machine whose AMD graphics devices
+# all have less than 4 GB of memory of their own (the graphics unit of a
+# processor) gets nothing: the models do not run on those.
 # $1 = output of rocminfo, $2 = output of lspci, $3 = memory in bytes of each
 # AMD graphics device, one per line (empty when the kernel does not tell)
 amd_gpu_name() {
     local name="" bytes largest=""
-    if printf '%s\n' "$1" | grep -Eq 'gfx[0-9]'; then
-        name="$(printf '%s\n' "$1" | sed -n 's/^[[:space:]]*Marketing Name:[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*$/\1/p' \
-            | grep -i 'radeon' | head -n1)"
+    for bytes in $3; do
+        if printf '%s' "$bytes" | grep -Eq '^[0-9]+$' && { [ -z "$largest" ] || [ "$bytes" -gt "$largest" ]; }; then
+            largest="$bytes"
+        fi
+    done
+    if printf '%s\n' "$1" | grep -Eq '^[[:space:]]*Name:[[:space:]]*gfx[0-9]'; then
+        # The "Marketing Name" that follows the first "Name: gfx..."
+        name="$(printf '%s\n' "$1" | awk '
+            /^[[:space:]]*Name:[[:space:]]*gfx[0-9]/ { gpu = 1; next }
+            gpu && /Marketing Name:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }')"
         name="${name:-AMD GPU}"
-    else
+    elif [ -n "$largest" ]; then
         # The vendor after "... controller:", so that "compatible" is no "ATI"
         name="$(printf '%s\n' "$2" | grep -Ei 'VGA compatible controller|3D controller|Display controller' \
             | sed 's/^.*controller[^:]*:[[:space:]]*//' \
             | grep -E 'AMD|ATI Technologies|Advanced Micro Devices' | head -n1)"
     fi
     [ -n "$name" ] || return 0
-    for bytes in $3; do
-        if printf '%s' "$bytes" | grep -Eq '^[0-9]+$' && { [ -z "$largest" ] || [ "$bytes" -gt "$largest" ]; }; then
-            largest="$bytes"
-        fi
-    done
     if [ -n "$largest" ] && [ "$largest" -lt 4294967296 ]; then
         return 0
     fi
@@ -169,7 +172,9 @@ else
     echo "No NVIDIA or AMD GPU detected."
     if [ "$IS_MACOS" = false ] && [ "$NVIDIA_SMI_MISSING" = true ]; then
         echo "If you have an NVIDIA GPU, install its driver and re-run, or force with --cuda."
-        echo "For an AMD GPU on Linux, force the ROCm build with --rocm."
+    fi
+    if [ "$IS_LINUX" = true ]; then
+        echo "If you have an AMD GPU that ROCm supports, force the ROCm build with --rocm."
     fi
 fi
 echo ""
