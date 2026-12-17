@@ -1595,7 +1595,7 @@ def create_midi_segments_from_plain_lyrics(
     transcription_words: Optional[list[tuple[str, float, float]]] = None,
     words_from: str = "transcription",
     passages_from_words: bool = True,
-    stretched_words: bool = True,
+    word_times: bool = True,
 ) -> tuple[list[MidiSegment], PlainLyricsPlacement]:
     """Create MidiSegments from plain lyrics (no timestamps) + forced alignment.
 
@@ -1630,10 +1630,13 @@ def create_midi_segments_from_plain_lyrics(
             (``"remote transcription"`` for remote speech-to-text).
         passages_from_words: Whether passages without lyrics get the
             transcribed words (not when the lyrics are these words).
-        stretched_words: Whether an aligned word stretched over other heard
-            words ends where they start (``_stretched_over``): only with the
-            words of the local transcription, whose times may set the end of
-            a word; the word times of remote speech-to-text place lines only.
+        word_times: Whether the times of the transcribed words may time words
+            of the chart: the passages without lyrics are sung with them, and
+            an aligned word stretched over other heard words ends where they
+            start (``_stretched_over``). Only for the words of the local
+            transcription; the word times of remote speech-to-text place the
+            lines (and leave out those that are not heard) and nothing else,
+            as the words are timed by the local alignment.
 
     Returns:
         The MidiSegments with lyrics and pitch (none when the lyrics could
@@ -1659,7 +1662,7 @@ def create_midi_segments_from_plain_lyrics(
     # Only when the transcription's words could place the lines: with too few
     # of them they are no measure of what the lyrics do not have
     passages = []
-    if passages_from_words and placement.line_by_line:
+    if passages_from_words and placement.line_by_line and word_times:
         passages, sung_lines = _sung_passages(lines, transcription_words, pitched_data)
         spans = [_span(passage) for passage in passages]
         kept = [i for i in range(len(lines))
@@ -1697,9 +1700,8 @@ def create_midi_segments_from_plain_lyrics(
         return [], placement
 
     unsung = []
-    # (only with words of the local transcription: their times may end an
-    # aligned word, and the times of a word are the local alignment's to give)
-    if checks and stretched_words:
+    # (only with words of the local transcription: see word_times)
+    if checks and word_times:
         more, unsung, placement.stretched = _stretched_over(words, lines, transcription_words, pitched_data,
                                                             passages)
         passages = sorted(passages + more, key=_span)

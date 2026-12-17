@@ -214,6 +214,14 @@ class TestPassagesWithoutLyrics(unittest.TestCase):
         self.assertEqual(len(result), 24)
         self.assertEqual((placement.passages, placement.left_out), (0, 0))
 
+    def test_not_with_the_word_times_of_remote_speech_to_text(self):
+        # remote words place the lines and check them, but their times time no word of the chart
+        result, placement, align = self._run(self.HEARD, words_from="remote transcription", word_times=False)
+        self.assertEqual([s.word.strip() for s in result], self.LYRIC_WORDS)
+        self.assertEqual((placement.passages, placement.left_out), (0, 0))
+        self.assertEqual(align.call_args.kwargs["silent_spans"], [])
+        self.assertEqual(align.call_args.kwargs["heard_words"], self.HEARD)
+
     def test_not_for_the_text_of_these_words(self):
         result, placement, align = self._run(self.HEARD, passages_from_words=False)
         self.assertEqual(len(result), 24)
@@ -312,7 +320,7 @@ class TestStretchedWords(unittest.TestCase):
             result, placement = create_midi_segments_from_plain_lyrics(
                 self.LYRICS, "audio.wav", "en", TestPassagesWithoutLyrics._sung(), melisma_split=False,
                 transcription_words=self._heard(self.AD_LIB), words_from="remote transcription",
-                stretched_words=False)
+                word_times=False)
         self.assertEqual(placement.stretched, 0)
         self.assertEqual(result[[s.word.strip() for s in result].index("w3c")].end, 24.0)
         self.assertEqual(align.call_args.kwargs["heard_words"], self._heard(self.AD_LIB))

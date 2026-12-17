@@ -2800,7 +2800,7 @@ def _align_plain_lyrics(process_data, language: str, allowed_notes, remote_trans
         align_model_name=settings.whisper_align_model,
         transcription_words=heard_words,
         words_from="remote transcription" if remote_words else "transcription",
-        stretched_words=not remote_words,
+        word_times=not remote_words,
     )
     return segments, placement, remote_words
 
