@@ -71,6 +71,7 @@ from modules.Midi.midi_creator import (
     correct_global_octave,
     correct_octave_outliers,
     enforce_octave_consistency,
+    segment_midis,
     snap_isolated_octave_spikes,
     correct_vocal_center,
     join_held_repeats,
@@ -555,7 +556,7 @@ def run() -> tuple[str, Score, Score]:
         # provider that replaces it, give their lines times; there are none when the transcription was skipped
         # for synced lyrics found before it that failed to align. The text of
         # synced lyrics of another recording waits for these words: they place
-        # its lines, and sing what it does not have
+        # its lines, and (those of the local transcription) sing what it does not have
         if (not reference_first_used and process_data.plain_lyrics and not settings.disable_reference_lyrics
                 and not (process_data.synced_lyrics_other_recording and not process_data.transcription_words
                          and remote_transcription is None)):
@@ -940,6 +941,8 @@ def run() -> tuple[str, Score, Score]:
 
     # Correct global octave shift (e.g. sub-harmonic detection)
     process_data.midi_segments = correct_global_octave(process_data.midi_segments)
+    # (where the notes were measured, for the notes of a held tone: see enforce_octave_consistency)
+    measured_midis = segment_midis(process_data.midi_segments)
 
     # Correct local octave outliers (whole phrases, so a run into the low or high
     # end of a wide-range song is not folded toward its middle; model notes are
@@ -955,7 +958,8 @@ def run() -> tuple[str, Score, Score]:
     # Per-note Viterbi octave assignment for a consistent melody line (by
     # default for model notes, after their phrase-aware outlier pass above)
     if octave_consistency_wanted(settings.octave_consistency, model_segmentation_used):
-        process_data.midi_segments = enforce_octave_consistency(process_data.midi_segments)
+        process_data.midi_segments = enforce_octave_consistency(process_data.midi_segments,
+                                                                measured=measured_midis)
 
     # Safety-net: shift notes toward vocal centre if still concentrated
     # outside the expected range (catches 100%-consistent wrong-octave)
@@ -2796,6 +2800,7 @@ def _align_plain_lyrics(process_data, language: str, allowed_notes, remote_trans
         align_model_name=settings.whisper_align_model,
         transcription_words=heard_words,
         words_from="remote transcription" if remote_words else "transcription",
+        word_times=not remote_words,
     )
     return segments, placement, remote_words
 

@@ -554,10 +554,34 @@ def _sure_pitch(seg: MidiSegment, midi: int | None) -> bool:
             and seg.check_midi is not None and abs(seg.check_midi - midi) <= 1)
 
 
+# A held tone (see enforce_octave_consistency): notes that follow each other
+# with a rest of at most HELD_MAX_REST_S, measured at most HELD_MAX_STEP
+# semitones apart. On the benchmark (100 songs) 36 such pairs of notes in 21
+# songs ended up an octave apart, and none with the notes of a held tone
+# moved together; the notes in the octave of the reference went from 94.88 %
+# to 94.93 % (10 songs up, 4 down). Keeping every note less than two octaves
+# from where it was measured as well cost 0.16 points of them (9 up, 20
+# down): the passes before are mostly right when they move a note that far.
+HELD_MAX_REST_S = 0.05
+HELD_MAX_STEP = 2
+
+
+def segment_midis(midi_segments: list[MidiSegment]) -> list[int | None]:
+    """The MIDI pitch of each note (None: it has none)."""
+    midis: list[int | None] = []
+    for seg in midi_segments:
+        try:
+            midis.append(int(librosa.note_to_midi(seg.note)))
+        except (ValueError, KeyError, librosa.ParameterError):
+            midis.append(None)
+    return midis
+
+
 def enforce_octave_consistency(
     midi_segments: list[MidiSegment],
     fidelity_weight: float = 2.0,
     jump_hinge: float = 8.0,
+    measured: list[int | None] | None = None,
 ) -> list[MidiSegment]:
     """Choose each note's octave so the melody line is consistent to sing.
 
@@ -584,32 +608,57 @@ def enforce_octave_consistency(
     octave-sensitive pitch agreement unchanged within 1pp). Octave is
     scoring-irrelevant (the ptAKF scorer folds octaves), so the game score
     is unaffected.
+
+    With ``measured`` (the pitch of each note as it was measured, before
+    the octave passes moved single notes and phrases; the same notes in the
+    same order), a held tone keeps one octave: notes that follow each other
+    without a rest and were measured at most ``HELD_MAX_STEP`` semitones
+    apart are one tone or a step within it, and all get the same move from
+    where they were measured. The passes before choose the octave note by
+    note and phrase by phrase, and left a long note an octave below the
+    short ones that carry its tone on.
     """
     idx = [i for i, seg in enumerate(midi_segments)]
-    midis: list[int | None] = []
-    for seg in midi_segments:
-        try:
-            midis.append(int(librosa.note_to_midi(seg.note)))
-        except (ValueError, KeyError, librosa.ParameterError):
-            midis.append(None)
+    midis = segment_midis(midi_segments)
     voiced = [i for i in idx if midis[i] is not None]
     if len(voiced) < 3:
         return midi_segments
     weight = [fidelity_weight * (SURE_PITCH_WEIGHT if _sure_pitch(midi_segments[i], midis[i]) else 1.0)
               for i in voiced]
+    # Octaves each note was moved before, and whether it holds on the tone of the note before it
+    moved_before = [0] * len(voiced)
+    held = [False] * len(voiced)
+    if measured is not None and len(measured) == len(midi_segments):
+        for t, i in enumerate(voiced):
+            if measured[i] is None or (midis[i] - measured[i]) % 12:
+                continue
+            moved_before[t] = (midis[i] - measured[i]) // 12
+            j = voiced[t - 1] if t else None
+            held[t] = (j is not None and j == i - 1 and measured[j] is not None
+                       and (midis[j] - measured[j]) % 12 == 0
+                       and abs(measured[i] - measured[j]) <= HELD_MAX_STEP
+                       and midi_segments[i].start - midi_segments[j].end <= HELD_MAX_REST_S)
 
     octave_ks = (0, -1, 1)  # the detected octave first, so it wins ties
+    inf = float("inf")
     prev_cost = {k: weight[0] * abs(k) for k in octave_ks}
     backptr: list[dict[int, int]] = []
     for t in range(1, len(voiced)):
         m_prev = midis[voiced[t - 1]]
         m_cur = midis[voiced[t]]
+        # A held tone: only the moves that put both notes as far from where
+        # they were measured (when the passes before left them more than two
+        # octaves apart there is none, and the notes are free)
+        same = held[t] and any(moved_before[t] + k == moved_before[t - 1] + pk and prev_cost[pk] < inf
+                               for k in octave_ks for pk in octave_ks)
         cur_cost: dict[int, float] = {}
         cur_back: dict[int, int] = {}
         for k in octave_ks:
             cand = m_cur + 12 * k
-            best_c, best_pk = float("inf"), 0
+            best_c, best_pk = inf, 0
             for pk in octave_ks:
+                if same and moved_before[t] + k != moved_before[t - 1] + pk:
+                    continue
                 jump = abs(cand - (m_prev + 12 * pk))
                 c = prev_cost[pk] + max(0.0, jump - jump_hinge)
                 if c < best_c:

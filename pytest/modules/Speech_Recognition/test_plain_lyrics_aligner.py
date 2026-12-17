@@ -5,6 +5,8 @@ from unittest.mock import patch, MagicMock
 
 from src.modules.Pitcher.pitched_data import PitchedData
 from src.modules.Speech_Recognition.reference_lyrics_aligner import (
+    _stretched_over,
+    _with_passages,
     create_midi_segments_from_checked_synced_lyrics,
     create_midi_segments_from_plain_lyrics,
 )
@@ -212,6 +214,14 @@ class TestPassagesWithoutLyrics(unittest.TestCase):
         self.assertEqual(len(result), 24)
         self.assertEqual((placement.passages, placement.left_out), (0, 0))
 
+    def test_not_with_the_word_times_of_remote_speech_to_text(self):
+        # remote words place the lines and check them, but their times time no word of the chart
+        result, placement, align = self._run(self.HEARD, words_from="remote transcription", word_times=False)
+        self.assertEqual([s.word.strip() for s in result], self.LYRIC_WORDS)
+        self.assertEqual((placement.passages, placement.left_out), (0, 0))
+        self.assertEqual(align.call_args.kwargs["silent_spans"], [])
+        self.assertEqual(align.call_args.kwargs["heard_words"], self.HEARD)
+
     def test_not_for_the_text_of_these_words(self):
         result, placement, align = self._run(self.HEARD, passages_from_words=False)
         self.assertEqual(len(result), 24)
@@ -270,6 +280,194 @@ class TestPassagesWithoutLyrics(unittest.TestCase):
         self.assertIn("w7a w7b w7c \x00oh \x00yeah", texts)
         self.assertEqual(placement.backing_sung, 3)
         self.assertIn("3 bracketed words heard in the transcription, sung with notes", str(placement))
+
+
+class TestStretchedWords(unittest.TestCase):
+    """A word of the lyrics stretched over something else that the transcription heard ends there;
+    what is sung there gets the transcribed words only when they are a part of the lyrics."""
+
+    SUNG = TestPassagesWithoutLyrics.SUNG
+    LYRICS = "\n".join(" ".join(w for w, _, _ in line) for line in SUNG)
+    LINES = [[w for w, _, _ in line] for line in SUNG]
+    # the last word of the fourth line is stretched up to the fifth line, over an ad-lib
+    ALIGNED = [_word(w, start, 24.0 if w == "w3c" else end, k == 2)
+               for line in SUNG for k, (w, start, end) in enumerate(line)]
+    AD_LIB = [("la", 12.0, 12.4), ("di", 12.5, 12.9), ("da,", 13.0, 13.4), ("doo", 13.5, 13.9)]
+    AGAIN = [("W1a", 12.0, 12.4), ("w1b", 12.5, 12.9), ("w1c,", 13.0, 13.4)]
+
+    def _heard(self, between):
+        return [w for line in self.SUNG[:4] for w in line] + between + [w for line in self.SUNG[4:] for w in line]
+
+    def test_the_word_ends_where_other_words_are_heard(self):
+        with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
+                   return_value=[dict(w) for w in self.ALIGNED]) as align:
+            result, placement = create_midi_segments_from_plain_lyrics(
+                self.LYRICS, "audio.wav", "en", TestPassagesWithoutLyrics._sung(), melisma_split=False,
+                transcription_words=self._heard(self.AD_LIB))
+        words = [s.word.strip() for s in result]
+        # no words of the transcription there (they are not of the lyrics), and no word of the lyrics
+        self.assertEqual(words, [w for line in self.LINES for w in line])
+        self.assertEqual(result[words.index("w3c")].end, 12.0)
+        self.assertEqual((placement.stretched, placement.passages), (1, 0))
+        self.assertIn("1 word of the lyrics ended where the transcription heard other words", str(placement))
+        # the transcription's words also check the lines for squeezed ones
+        self.assertEqual(align.call_args.kwargs["heard_words"], self._heard(self.AD_LIB))
+
+    def test_not_with_the_word_times_of_remote_speech_to_text(self):
+        # the remote words may leave out lines that are not heard, but the local alignment keeps the word times
+        with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
+                   return_value=[dict(w) for w in self.ALIGNED]) as align:
+            result, placement = create_midi_segments_from_plain_lyrics(
+                self.LYRICS, "audio.wav", "en", TestPassagesWithoutLyrics._sung(), melisma_split=False,
+                transcription_words=self._heard(self.AD_LIB), words_from="remote transcription",
+                word_times=False)
+        self.assertEqual(placement.stretched, 0)
+        self.assertEqual(result[[s.word.strip() for s in result].index("w3c")].end, 24.0)
+        self.assertEqual(align.call_args.kwargs["heard_words"], self._heard(self.AD_LIB))
+
+    def test_a_part_of_the_lyrics_sung_once_more_gets_its_words(self):
+        words = [dict(w) for w in self.ALIGNED]
+        sung, unsung, changed = _stretched_over(words, self.LINES, self._heard(self.AGAIN),
+                                                TestPassagesWithoutLyrics._sung(), [])
+        self.assertEqual((unsung, changed), ([], 1))
+        self.assertEqual([[(w["word"], w["start"], w["end"], w["line_end"]) for w in p] for p in sung],
+                         [[("W1a", 12.0, 12.4, False), ("w1b", 12.5, 12.9, False), ("w1c,", 13.0, 13.4, True)]])
+        placed = _with_passages(words, sung, unsung)
+        at = [w["word"] for w in placed].index("w3c")
+        self.assertEqual([w["word"] for w in placed[at:at + 5]], ["w3c", "W1a", "w1b", "w1c,", "w4a"])
+        self.assertEqual((placed[at]["end"], placed[at]["line_end"]), (12.0, True))
+
+    def test_words_that_are_not_sung_give_no_words(self):
+        # heard where the pitch track has no voice: the stretched word ends there all the same
+        silent = _make_pitched_data(40.0)
+        silent.frequencies = [0.0] * len(silent.times)
+        sung, unsung, changed = _stretched_over([dict(w) for w in self.ALIGNED], self.LINES,
+                                                self._heard(self.AGAIN), silent, [])
+        self.assertEqual((sung, unsung, changed), ([], [(12.0, 13.4)], 1))
+
+    def test_not_within_a_passage_found_before(self):
+        passage = [_word(w, start, end) for w, start, end in self.AD_LIB]
+        sung, unsung, changed = _stretched_over([dict(w) for w in self.ALIGNED], self.LINES,
+                                                self._heard(self.AD_LIB), TestPassagesWithoutLyrics._sung(),
+                                                [passage])
+        self.assertEqual((sung, unsung, changed), ([], [], 0))
+
+    def test_a_word_that_starts_there_is_left_out(self):
+        words = [_word("held", 10.0, 11.0), _word("stray", 12.6, 20.0, True), _word("next", 25.0, 25.5, True)]
+        placed = _with_passages(words, [], [(12.0, 13.9)])
+        self.assertEqual([(w["word"], w["end"]) for w in placed], [("held", 11.0), ("next", 25.5)])
+
+    def test_the_end_of_a_line_goes_to_its_last_word_that_is_kept(self):
+        words = [_word("a", 10.0, 10.5), _word("b", 10.5, 14.0), _word("c", 14.0, 15.0, True),
+                 _word("gone", 20.0, 20.5, True), _word("next", 25.0, 25.5, True)]
+        placed = _with_passages(words, [], [(11.2, 14.5), (19.5, 21.0)])
+        self.assertEqual([(w["word"], w["end"], w["line_end"]) for w in placed],
+                         [("a", 10.5, False), ("b", 11.2, True), ("next", 25.5, True)])
+
+    def test_not_when_the_words_place_too_few_lines(self):
+        heard = [w for line in self.SUNG[:2] for w in line] + self.AD_LIB
+        with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
+                   return_value=[dict(w) for w in self.ALIGNED]) as align:
+            result, placement = create_midi_segments_from_plain_lyrics(
+                self.LYRICS, "audio.wav", "en", TestPassagesWithoutLyrics._sung(), melisma_split=False,
+                transcription_words=heard)
+        self.assertFalse(placement.line_by_line)
+        self.assertEqual(placement.stretched, 0)
+        self.assertIsNone(align.call_args.kwargs["heard_words"])
+        self.assertEqual(result[[s.word.strip() for s in result].index("w3c")].end, 24.0)
+
+    def test_synced_lyrics(self):
+        lrc_lines = [(line[0][1], " ".join(w for w, _, _ in line)) for line in self.SUNG]
+        heard = self._heard(self.AD_LIB)
+        with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.librosa") as librosa, \
+                patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
+                      return_value=[dict(w) for w in self.ALIGNED]) as align:
+            librosa.get_duration.return_value = 40.0
+            result, check = create_midi_segments_from_checked_synced_lyrics(
+                _lrc(lrc_lines), "audio.wav", "en", TestPassagesWithoutLyrics._sung(), heard, melisma_split=False)
+        words = [s.word.strip() for s in result]
+        self.assertEqual(result[words.index("w3c")].end, 12.0)
+        self.assertEqual((check.stretched, check.passages), (1, 0))
+        self.assertEqual(str(check), "8 of 8 lines confirmed by the transcription's words; 1 word of the lyrics "
+                                     "ended where the transcription heard other words")
+        self.assertEqual(align.call_args.kwargs["heard_words"], heard)
+
+    def test_a_passage_without_a_word_of_the_lyrics_in_it_is_kept(self):
+        # the transcription heard a repeat between two words of a line: no aligned word ends there
+        lrc_lines = [(line[0][1], " ".join(w for w, _, _ in line)) for line in self.SUNG]
+        again = [_word(w, start, end) for w, start, end in self.AGAIN]
+        with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.librosa") as librosa, \
+                patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
+                      return_value=[dict(w) for w in self.ALIGNED]), \
+                patch("src.modules.Speech_Recognition.reference_lyrics_aligner._stretched_over",
+                      return_value=([again], [], 0)):
+            librosa.get_duration.return_value = 40.0
+            result, check = create_midi_segments_from_checked_synced_lyrics(
+                _lrc(lrc_lines), "audio.wav", "en", TestPassagesWithoutLyrics._sung(),
+                self._heard(self.AGAIN), melisma_split=False)
+        self.assertEqual((check.stretched, check.passages, check.passage_words), (0, 1, 3))
+        self.assertIn("W1a", [s.word.strip() for s in result])
+
+    def test_lines_not_heard_are_in_the_settings_info(self):
+        def align(*args, not_heard=None, **kwargs):
+            not_heard.extend([2, 5])
+            return [dict(w) for w in self.ALIGNED]
+
+        lrc_lines = [(line[0][1], " ".join(w for w, _, _ in line)) for line in self.SUNG]
+        with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.librosa") as librosa, \
+                patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
+                      side_effect=align):
+            librosa.get_duration.return_value = 40.0
+            _, check = create_midi_segments_from_checked_synced_lyrics(
+                _lrc(lrc_lines), "audio.wav", "en", TestPassagesWithoutLyrics._sung(),
+                self._heard(self.AD_LIB), melisma_split=False)
+        self.assertEqual(check.not_heard, 2)
+        self.assertIn("2 lines of the lyrics left out squeezed in where the transcription heard none of their "
+                      "words", str(check))
+        with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
+                   side_effect=align):
+            _, placement = create_midi_segments_from_plain_lyrics(
+                self.LYRICS, "audio.wav", "en", TestPassagesWithoutLyrics._sung(), melisma_split=False,
+                transcription_words=self._heard(self.AD_LIB))
+        self.assertEqual(placement.not_heard, 2)
+        self.assertIn("2 lines of the lyrics left out where the transcription heard none of their words",
+                      str(placement))
+
+    def test_not_in_a_language_without_spaces(self):
+        # every character is aligned as a word there: no words to compare with the transcription's
+        lrc_lines = [(line[0][1], " ".join(w for w, _, _ in line)) for line in self.SUNG]
+        for language in ("ja", "zh"):
+            with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.librosa") as librosa, \
+                    patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
+                          return_value=[dict(w) for w in self.ALIGNED]) as align:
+                librosa.get_duration.return_value = 40.0
+                result, check = create_midi_segments_from_checked_synced_lyrics(
+                    _lrc(lrc_lines), "audio.wav", language, TestPassagesWithoutLyrics._sung(),
+                    self._heard(self.AD_LIB), melisma_split=False)
+            self.assertTrue(check.checked)
+            self.assertIsNone(align.call_args.kwargs["heard_words"])
+            self.assertEqual(check.stretched, 0)
+            with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
+                       return_value=[dict(w) for w in self.ALIGNED]) as align:
+                _, placement = create_midi_segments_from_plain_lyrics(
+                    self.LYRICS, "audio.wav", language, TestPassagesWithoutLyrics._sung(), melisma_split=False,
+                    transcription_words=self._heard(self.AD_LIB))
+            self.assertTrue(placement.line_by_line)
+            self.assertIsNone(align.call_args.kwargs["heard_words"])
+            self.assertEqual(placement.stretched, 0)
+
+    def test_synced_lyrics_that_are_not_checked(self):
+        lrc_lines = [(line[0][1], " ".join(w for w, _, _ in line)) for line in self.SUNG]
+        heard = [w for line in self.SUNG[:2] for w in line] + self.AD_LIB  # two lines: too few to check
+        with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.librosa") as librosa, \
+                patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
+                      return_value=[dict(w) for w in self.ALIGNED]) as align:
+            librosa.get_duration.return_value = 40.0
+            result, check = create_midi_segments_from_checked_synced_lyrics(
+                _lrc(lrc_lines), "audio.wav", "en", TestPassagesWithoutLyrics._sung(), heard, melisma_split=False)
+        self.assertFalse(check.checked)
+        self.assertIsNone(align.call_args.kwargs["heard_words"])
+        self.assertEqual(result[[s.word.strip() for s in result].index("w3c")].end, 24.0)
 
 
 def _lrc(lines):
