@@ -116,13 +116,15 @@ def _best_class(beat_tones: list[int], tol: float = _TOL) -> tuple[int, int]:
 
 
 def _segment_midi(beat_tones: list[int], cls: int) -> int:
-    """Absolute MIDI note for a segment: median of the tones matching the
-    chosen pitch class (keeps the real octave for readability)."""
+    """Absolute MIDI note for a segment: pitch class ``cls`` in the octave
+    of the median of the tones matching it (keeps the real octave for
+    readability; the median of tones in two octaves lies between them)."""
     matching = [bt for bt in beat_tones
                 if bt >= 0 and abs(_fold(bt - cls)) <= _TOL]
     if not matching:
         matching = [bt for bt in beat_tones if bt >= 0]
-    return int(statistics.median(matching)) + _PTAKF_TONE_OFFSET
+        return int(statistics.median(matching)) + _PTAKF_TONE_OFFSET
+    return _in_octave_of(cls, statistics.median(matching)) + _PTAKF_TONE_OFFSET
 
 
 def _in_octave_of(midi: int, target: int) -> int:

@@ -76,6 +76,11 @@ class TestSegmentMidi:
         # no tone matches class 0; falls back to median of voiced tones
         assert _segment_midi([5, 5, 5], 0) == 5 + 36
 
+    def test_tones_in_two_octaves_keep_the_pitch_class(self):
+        # the median of C3 and C4 lies on F#: the note is a C in the octave nearest that median
+        assert _segment_midi([24, 24, 25, 25, 36, 36], 0) % 12 == 0
+        assert _segment_midi([24, 36, 36], 0) == 36 + 36
+
 
 # ---------------------------------------------------------------------------
 # _segment_beat_tones (DP segmentation)

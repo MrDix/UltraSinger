@@ -1500,11 +1500,17 @@ def _with_passages(words: list[dict], passages: list[list[dict]],
     notes there stay without lyrics."""
     spans = [_span(passage) for passage in passages] + list(unsung or [])
     out = []
+    kept_of_line = False  # whether a word of the current line is kept
     for w in words:
         if any(start <= w["start"] < end for start, end in spans):
+            # the end of the line goes to its last word that is kept
+            if w.get("line_end") and kept_of_line:
+                out[-1] = {**out[-1], "line_end": True}
+                kept_of_line = False
             continue
         ends = [start for start, _ in spans if w["start"] < start < w["end"]]
         out.append({**w, "end": min(ends)} if ends else w)
+        kept_of_line = not w.get("line_end")
     for passage in sorted(passages, key=lambda p: p[0]["start"], reverse=True):
         at = sum(1 for w in out if w["start"] < passage[0]["start"])
         if at:

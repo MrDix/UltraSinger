@@ -230,7 +230,8 @@ def print_help() -> None:
     --disable_synced_lyrics_check  Use the times of synced lyrics as they are. Enabled by default: the
                             song is transcribed too (also when synced lyrics were found), and its words
                             check the lines: a line sung far from its time moves there, and a sung part
-                            the lyrics lack (incomplete lyrics) gets the transcribed words. Not with
+                            the lyrics lack (incomplete lyrics) gets the transcribed words, and a
+                            line squeezed in where none of its words is heard is left out. Not with
                             --remote_stt --remote_stt_provider openai-compatible (it runs with the
                             default provider gemini, which keeps the local transcription); turning it
                             off saves the time of the transcription.

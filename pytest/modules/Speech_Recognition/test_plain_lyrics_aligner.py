@@ -337,6 +337,13 @@ class TestStretchedWords(unittest.TestCase):
         placed = _with_passages(words, [], [(12.0, 13.9)])
         self.assertEqual([(w["word"], w["end"]) for w in placed], [("held", 11.0), ("next", 25.5)])
 
+    def test_the_end_of_a_line_goes_to_its_last_word_that_is_kept(self):
+        words = [_word("a", 10.0, 10.5), _word("b", 10.5, 14.0), _word("c", 14.0, 15.0, True),
+                 _word("gone", 20.0, 20.5, True), _word("next", 25.0, 25.5, True)]
+        placed = _with_passages(words, [], [(11.2, 14.5), (19.5, 21.0)])
+        self.assertEqual([(w["word"], w["end"], w["line_end"]) for w in placed],
+                         [("a", 10.5, False), ("b", 11.2, True), ("next", 25.5, True)])
+
     def test_not_when_the_words_place_too_few_lines(self):
         heard = [w for line in self.SUNG[:2] for w in line] + self.AD_LIB
         with patch("src.modules.Speech_Recognition.reference_lyrics_aligner.align_lyrics_to_audio",
