@@ -292,3 +292,6 @@ def test_no_such_song_counts_for_the_same_length_only(covers):
         assert len(search.calls) == 2
         song_lookup.look_up(VIDEO, "Song Title", "Artist", None, search=search)
     assert len(search.calls) == 3
+    # (each search with its own length: the search of a recording of that length needs it)
+    assert [(title, artist, kwargs["duration"]) for title, artist, kwargs in search.calls] == [
+        ("Song Title", "Artist", 215.2), ("Song Title", "Artist", 215.4), ("Song Title", "Artist", None)]
