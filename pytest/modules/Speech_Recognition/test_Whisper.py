@@ -689,3 +689,55 @@ class TranscribeWithWhisperReleasesModelsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WhisperOnRocmTest(unittest.TestCase):
+    """With the ROCm (AMD) build of PyTorch the Whisper model, which runs in
+    CTranslate2, uses the CPU with int8; the alignment keeps the GPU."""
+
+    def setUp(self):
+        import torch
+
+        rocm = patch.object(torch.version, "hip", "7.2.26015", create=True)
+        rocm.start()
+        self.addCleanup(rocm.stop)
+
+    def test_device_and_compute_type(self):
+        from src.modules.Speech_Recognition.Whisper import whisper_device
+
+        self.assertEqual(whisper_device("cuda", None), ("cpu", "int8"))
+        self.assertEqual(whisper_device("cuda", "float16"), ("cpu", "int8"))
+        self.assertEqual(whisper_device("cpu", None), ("cpu", "int8"))
+        self.assertEqual(whisper_device("cpu", "float32"), ("cpu", "float32"))
+
+    def test_cuda_build_keeps_the_gpu(self):
+        import torch
+        from src.modules.Speech_Recognition.Whisper import whisper_device
+
+        with patch.object(torch.version, "hip", None, create=True):
+            self.assertEqual(whisper_device("cuda", None), ("cuda", "float16"))
+            self.assertEqual(whisper_device("cuda", "int8"), ("cuda", "int8"))
+
+    @patch("whisperx.load_audio")
+    @patch("faster_whisper.WhisperModel")
+    def test_language_detection_on_the_cpu(self, mock_model_class, mock_load_audio):
+        mock_model_class.return_value.detect_language.return_value = ("en", 0.9, [("en", 0.9)])
+        with patch("builtins.print"):
+            detect_language_from_audio("/fake/audio.wav", device="cuda")
+        mock_model_class.assert_called_once_with("tiny", device="cpu", compute_type="int8")
+
+    def test_transcription_on_the_cpu_and_alignment_on_the_gpu(self):
+        import numpy as np
+
+        pipeline = MagicMock()
+        pipeline.transcribe.return_value = {"segments": [{"text": "hello"}], "language": "en"}
+        with patch("whisperx.load_model", return_value=pipeline) as load_model, \
+                patch("whisperx.load_audio", return_value=np.zeros(16000, dtype=np.float32)), \
+                patch("whisperx.load_align_model", return_value=(MagicMock(), {})) as load_align_model, \
+                patch("whisperx.align", return_value={"segments": []}), \
+                patch("torch.cuda.empty_cache"), patch("builtins.print"):
+            transcribe_with_whisper("/fake/audio.wav", WhisperModel.TINY, device="cuda", language="en",
+                                    compute_type="float16")
+        self.assertEqual(load_model.call_args.kwargs["device"], "cpu")
+        self.assertEqual(load_model.call_args.kwargs["compute_type"], "int8")
+        self.assertEqual(load_align_model.call_args.kwargs["device"], "cuda")

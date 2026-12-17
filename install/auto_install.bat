@@ -107,16 +107,17 @@ if "!GPU_DETECTED!"=="1" (
 echo.
 
 REM --- Can the GPU run the CUDA build? -----------------------------------------
-REM The Windows CUDA build of PyTorch installed here (CUDA 12.8) only has
-REM kernels for GPUs with compute capability 6.1 or newer (the Linux build
-REM starts at 7.0) and needs a driver that supports CUDA 12. On older GPUs or
-REM drivers it fails at runtime, so they get the CPU build unless --cuda forces
-REM it. A value nvidia-smi could not report (0) is not held against the GPU.
+REM The CUDA builds of PyTorch installed here have kernels for GPUs with
+REM compute capability 5.0 or newer (CUDA 12.8 from 7.5 on, CUDA 12.6 for the
+REM older ones: install\helpers\cuda_variant.bat picks) and need a driver that
+REM supports CUDA 12. On older GPUs or drivers they fail at runtime, so those
+REM get the CPU build unless --cuda forces it. A value nvidia-smi could not
+REM report (0) is not held against the GPU.
 set "CUDA_UNSUITABLE="
 if "!GPU_DETECTED!"=="1" (
     set /a "GPU_CC=GPU_CC+0, GPU_DRIVER_CUDA=GPU_DRIVER_CUDA+0" >nul 2>&1
     if !GPU_DRIVER_CUDA! GTR 0 if !GPU_DRIVER_CUDA! LSS 12 set "CUDA_UNSUITABLE=its driver does not support CUDA 12 - update the NVIDIA driver to use the GPU"
-    if !GPU_CC! GTR 0 if !GPU_CC! LSS 61 set "CUDA_UNSUITABLE=its compute capability is below 6.1"
+    if !GPU_CC! GTR 0 if !GPU_CC! LSS 50 set "CUDA_UNSUITABLE=its compute capability is below 5.0"
 )
 
 REM --- Decide which build to install -------------------------------------------

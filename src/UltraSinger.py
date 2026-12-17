@@ -26,6 +26,12 @@ if sys.platform == "win32":
             except Exception:
                 pass
 
+# With the ROCm build of PyTorch and several AMD GPUs: use the one with the
+# most memory. Must run before anything initializes the GPU.
+from modules.DeviceDetection.rocm_device import select_rocm_device
+
+select_rocm_device()
+
 import librosa
 import soundfile as sf
 
@@ -1958,6 +1964,7 @@ def _write_settings_info_file(
             f.write(f"  Force CPU:                {settings.force_cpu}\n")
             f.write(f"  Force Whisper CPU:        {settings.force_whisper_cpu}\n")
             import torch
+            f.write(f"  PyTorch build:            {torch.__version__}\n")
             f.write(f"  cuDNN deterministic:      {torch.backends.cudnn.deterministic}\n")
             f.write(f"  cuDNN benchmark:          {torch.backends.cudnn.benchmark}\n")
             f.write(f"  Deterministic algorithms: {torch.are_deterministic_algorithms_enabled()}\n")
@@ -3663,6 +3670,7 @@ def init_settings(argv: list[str]) -> Settings:
         elif opt in ("--force_cpu"):
             settings.force_cpu = True
             os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+            os.environ["HIP_VISIBLE_DEVICES"] = "-1"  # the ROCm build
         elif opt in ("--force_whisper_cpu"):
             settings.force_whisper_cpu = True
         elif opt == "--linebreak_timing":

@@ -1,14 +1,14 @@
 #!/bin/bash
 # Update an existing UltraSinger installation.
 #
-# Handles the CUDA case where the installer protects pyproject.toml and
-# uv.lock with git skip-worktree: a plain "git pull" refuses to update
-# those files. This script backs the protected files up, temporarily lifts
-# the protection, pulls, re-applies the CUDA configuration and restores the
-# protection - then syncs dependencies (without rebuilding the venv from
-# scratch). If any step fails, the backed-up files and the protection are
-# restored, so a failed update never leaves a CUDA install half-converted
-# to CPU.
+# Handles the GPU case (CUDA or ROCm build) where the installer protects
+# pyproject.toml and uv.lock with git skip-worktree: a plain "git pull"
+# refuses to update those files. This script backs the protected files up,
+# temporarily lifts the protection, pulls, re-applies the GPU configuration
+# and restores the protection - then syncs dependencies (without rebuilding
+# the venv from scratch). If any step fails, the backed-up files and the
+# protection are restored, so a failed update never leaves a GPU install
+# half-converted to CPU.
 #
 # Every update also locks the newest yt-dlp release: video platforms change
 # their internals often, so the yt-dlp version pinned in uv.lock soon fails to
@@ -33,17 +33,17 @@ if [ -f "$SCRIPT_DIR/helpers/ensure_ffmpeg.sh" ]; then
     bash "$SCRIPT_DIR/helpers/ensure_ffmpeg.sh" || true
 fi
 
-# --- Detect whether this is a CUDA-protected install -------------------------
+# --- Detect whether this is a protected GPU install (CUDA or ROCm build) ------
 IS_CUDA=""
 if git ls-files -v pyproject.toml 2>/dev/null | grep -q '^S'; then
     IS_CUDA=1
 fi
-if grep -q 'whl/cu' pyproject.toml 2>/dev/null; then
+if grep -Eq 'whl/(cu|rocm)' pyproject.toml 2>/dev/null; then
     IS_CUDA=1
 fi
-# The CUDA variant of the PyTorch index (cu128 unless the user picked another
-# one, e.g. cu126 for an older driver), put back after the pull
-CUDA_VARIANT="$(grep -o 'whl/cu[0-9][0-9]*' pyproject.toml 2>/dev/null | head -n1 | cut -d/ -f2)"
+# The GPU variant of the PyTorch index (cu128, cu126 for an older NVIDIA GPU,
+# rocm7.2 for an AMD GPU), put back after the pull
+CUDA_VARIANT="$(grep -oE 'whl/(cu[0-9]+|rocm[0-9.]+)' pyproject.toml 2>/dev/null | head -n1 | cut -d/ -f2)"
 CUDA_VARIANT="${CUDA_VARIANT:-cu128}"
 
 # --- Failure safety: back up the protected files, restore them on any error --
@@ -54,7 +54,7 @@ cleanup() {
     rc=$?
     if [ "$rc" -ne 0 ] && [ -n "$IS_CUDA" ] && [ -n "$BACKUP_DIR" ]; then
         echo ""
-        echo "Update failed - restoring the previous CUDA configuration..."
+        echo "Update failed - restoring the previous GPU configuration..."
         cp -f "$BACKUP_DIR/pyproject.toml" pyproject.toml 2>/dev/null || true
         cp -f "$BACKUP_DIR/uv.lock" uv.lock 2>/dev/null || true
         git update-index --skip-worktree pyproject.toml 2>/dev/null || true
@@ -78,7 +78,7 @@ cleanup() {
 trap cleanup EXIT
 
 if [ -n "$IS_CUDA" ]; then
-    echo "CUDA-protected install detected - lifting the pyproject/uv.lock"
+    echo "Protected GPU install detected - lifting the pyproject/uv.lock"
     echo "protection for the update..."
     BACKUP_DIR="$(mktemp -d)"
     cp -f pyproject.toml uv.lock "$BACKUP_DIR/"
@@ -96,7 +96,7 @@ if [ -n "$IS_CUDA" ]; then
     if ! only_the_index_differs \
             && ! { git rev-parse -q --verify ORIG_HEAD >/dev/null 2>&1 && only_the_index_differs ORIG_HEAD; }; then
         KEEP_BACKUP=1
-        echo "Note: pyproject.toml has local changes besides the CUDA index. The"
+        echo "Note: pyproject.toml has local changes besides the GPU index. The"
         echo "update replaces them; your previous file is kept as"
         echo "  $BACKUP_DIR/pyproject.toml"
     fi
@@ -119,7 +119,16 @@ git pull --ff-only
 PULLED=1
 
 if [ -n "$IS_CUDA" ]; then
-    echo "Re-applying the CUDA PyTorch index ($CUDA_VARIANT)..."
+    # The default CUDA build no longer runs on every GPU it used to: an older
+    # GPU moves to the build that still has kernels for it
+    if [ "$CUDA_VARIANT" = "cu128" ] && [ -f "$SCRIPT_DIR/helpers/cuda_variant.sh" ]; then
+        CUDA_VARIANT="$(bash "$SCRIPT_DIR/helpers/cuda_variant.sh")"
+        CUDA_VARIANT="${CUDA_VARIANT:-cu128}"
+        if [ "$CUDA_VARIANT" != "cu128" ]; then
+            echo "This GPU needs the $CUDA_VARIANT build of PyTorch (the cu128 build no longer supports it)."
+        fi
+    fi
+    echo "Re-applying the GPU PyTorch index ($CUDA_VARIANT)..."
     # BSD/macOS sed needs a suffix argument for -i
     sed -i.bak "s|whl/cpu|whl/$CUDA_VARIANT|" pyproject.toml && rm -f pyproject.toml.bak
 fi
@@ -160,7 +169,7 @@ echo "Syncing dependencies..."
 uv sync --extra gui --extra scoring --extra potoken
 
 if [ -n "$IS_CUDA" ]; then
-    echo "Restoring the CUDA configuration protection..."
+    echo "Restoring the GPU configuration protection..."
     git update-index --skip-worktree pyproject.toml
     git update-index --skip-worktree uv.lock
 fi

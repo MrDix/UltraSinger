@@ -69,7 +69,7 @@ restore_previous_install() {
 }
 trap restore_previous_install EXIT
 
-# Clear skip-worktree flags if previously set by CUDA install script
+# Clear skip-worktree flags if previously set by a GPU install script
 # (allows git to manage these files normally again since CPU is the default)
 if command -v git &> /dev/null && git rev-parse --is-inside-work-tree &> /dev/null; then
     git update-index --no-skip-worktree pyproject.toml 2>/dev/null || true
@@ -77,8 +77,8 @@ if command -v git &> /dev/null && git rev-parse --is-inside-work-tree &> /dev/nu
 fi
 
 # Ensure PyTorch index is set to CPU in pyproject.toml
-# (restores default if previously changed by CUDA install script)
-sed -i '' 's|whl/cu[0-9]*|whl/cpu|' pyproject.toml
+# (restores default if previously changed by a GPU install script)
+sed -i '' 's|whl/cu[0-9]*|whl/cpu|; s|whl/rocm[0-9.]*|whl/cpu|' pyproject.toml
 
 # Regenerate lockfile with CPU PyTorch index and the newest yt-dlp (video
 # platforms change often, so the yt-dlp pinned in uv.lock soon fails to

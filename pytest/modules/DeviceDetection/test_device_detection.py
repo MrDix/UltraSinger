@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import torch
 
+from modules.DeviceDetection import device_detection
 from modules.DeviceDetection.device_detection import (
     auto_whisper_batch_size,
     free_gpu_memory,
@@ -132,3 +133,118 @@ class TestOutOfMemory:
     @pytest.mark.parametrize("error", [ValueError("the file holds no audio"), RuntimeError("CUDA error: unknown")])
     def test_other_errors(self, error):
         assert not is_out_of_memory(error)
+
+
+def _rocm(version="7.2.26015"):
+    """PyTorch as its ROCm build (torch.version.hip is None in the other builds)."""
+    return patch.object(torch.version, "hip", version, create=True)
+
+
+class TestRocm:
+    """The ROCm build reports AMD GPUs as "cuda"; only Whisper (CTranslate2) leaves the GPU."""
+
+    def test_told_by_torch_version_hip(self):
+        with patch.object(torch.version, "hip", None, create=True):
+            assert not device_detection.is_rocm()
+        with _rocm():
+            assert device_detection.is_rocm()
+
+    def test_whisper_runs_on_the_cpu_with_rocm(self):
+        with _rocm():
+            assert device_detection.ctranslate2_device("cuda") == "cpu"
+            assert device_detection.ctranslate2_device("cpu") == "cpu"
+
+    def test_whisper_keeps_the_gpu_with_cuda(self):
+        with patch.object(torch.version, "hip", None, create=True):
+            assert device_detection.ctranslate2_device("cuda") == "cuda"
+
+    def test_batch_size_is_not_scaled_to_the_memory_of_a_gpu_whisper_does_not_use(self):
+        with _rocm(), patch("torch.cuda.is_available", return_value=True), \
+                patch("torch.cuda.get_device_properties", return_value=_gpu_props(4.0)):
+            assert auto_whisper_batch_size("cuda") == 16
+
+
+class TestCheckGpuSupport:
+    @staticmethod
+    def _check(capability=(8, 6), archs=("sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120"), available=True):
+        with patch("torch.cuda.is_available", return_value=available), \
+                patch("torch.cuda.get_device_name", return_value="Test GPU"), \
+                patch("torch.cuda.get_device_properties", return_value=_gpu_props(16.0)), \
+                patch("torch.cuda.get_device_capability", return_value=capability), \
+                patch("torch.cuda.get_arch_list", return_value=list(archs)), \
+                patch.object(device_detection, "_enable_deterministic_mode") as deterministic, \
+                patch.dict("os.environ"), patch("builtins.print") as printed:
+            device = device_detection.check_gpu_support()
+        return device, deterministic, " ".join(str(call.args[0]) for call in printed.call_args_list)
+
+    def test_cuda_gpu(self):
+        device, deterministic, said = self._check()
+        assert device == "cuda"
+        deterministic.assert_called_once()
+        assert "Found GPU" in said and "ROCm" not in said
+
+    def test_no_gpu(self):
+        device, deterministic, _ = self._check(available=False)
+        assert device == "cpu"
+        deterministic.assert_not_called()
+
+    def test_rocm_gpu_is_named_as_such(self):
+        with _rocm():
+            device, _, said = self._check(capability=(0, 0), archs=())
+        assert device == "cuda"
+        assert "Found GPU" in said and "Test GPU" in said and "(ROCm)" in said
+        assert "Whisper" in said and "cpu" in said
+
+    @pytest.mark.parametrize("capability", [(6, 1), (7, 0), (5, 2)])
+    def test_gpu_older_than_the_build_supports_uses_the_cpu(self, capability):
+        device, deterministic, said = self._check(capability=capability)
+        assert device == "cpu"
+        deterministic.assert_not_called()
+        assert "does not support" in said and "install/auto_install" in said
+
+    @pytest.mark.parametrize("capability, archs", [
+        ((7, 5), ("sm_75", "sm_80")), ((8, 9), ("sm_80", "sm_86")), ((12, 0), ("sm_100", "sm_120")),
+        ((6, 1), ("sm_50", "sm_60", "sm_61", "sm_70")), ((5, 2), ("sm_50", "sm_60"))])
+    def test_gpu_the_build_supports(self, capability, archs):
+        assert self._check(capability=capability, archs=archs)[0] == "cuda"
+
+    def test_gpu_newer_than_the_build_supports_uses_the_cpu(self):
+        """An RTX 50 card with the CUDA 12.6 build."""
+        assert self._check(capability=(12, 0), archs=("sm_50", "sm_61", "sm_75", "sm_86", "sm_90"))[0] == "cpu"
+
+    @pytest.mark.parametrize("archs", [(), ("",), ("compute_90",)])
+    def test_unknown_build_is_not_held_against_the_gpu(self, archs):
+        assert self._check(archs=archs)[0] == "cuda"
+
+    def test_capability_that_cannot_be_read(self):
+        with patch("torch.cuda.get_device_capability", side_effect=RuntimeError("driver")):
+            assert device_detection._unsupported_by_this_build() is None
+
+
+class TestDeterministicMode:
+    def _enable(self):
+        import warnings
+
+        deterministic, benchmark = torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark
+        algorithms, warn_only = torch.are_deterministic_algorithms_enabled(), \
+            torch.is_deterministic_algorithms_warn_only_enabled()
+        fill, showwarning = torch.utils.deterministic.fill_uninitialized_memory, warnings.showwarning
+        try:
+            with patch.dict("os.environ"), patch("builtins.print"):
+                import os
+                os.environ.pop("CUBLAS_WORKSPACE_CONFIG", None)
+                device_detection._enable_deterministic_mode()
+                return os.environ.get("CUBLAS_WORKSPACE_CONFIG"), torch.are_deterministic_algorithms_enabled()
+        finally:
+            torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = deterministic, benchmark
+            torch.use_deterministic_algorithms(algorithms, warn_only=warn_only)
+            torch.utils.deterministic.fill_uninitialized_memory = fill
+            warnings.showwarning = showwarning
+
+    def test_cuda_sets_the_cublas_workspace(self):
+        with patch.object(torch.version, "hip", None, create=True):
+            assert self._enable() == (":4096:8", True)
+
+    def test_rocm_has_no_cublas_to_configure(self):
+        with _rocm():
+            assert self._enable() == (None, True)

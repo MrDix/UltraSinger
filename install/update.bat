@@ -88,6 +88,13 @@ set "KEEP_BACKUP="
 set "CUDA_VARIANT="
 if defined IS_CUDA call :read_previous_pyproject
 if not defined CUDA_VARIANT set "CUDA_VARIANT=cu128"
+REM The default CUDA build no longer runs on every GPU it used to: an older
+REM GPU moves to the build that still has kernels for it
+if defined IS_CUDA if "!CUDA_VARIANT!"=="cu128" if exist "%~dp0helpers\cuda_variant.bat" (
+    set "ULTRASINGER_PYTORCH_INDEX="
+    call "%~dp0helpers\cuda_variant.bat"
+    if not "!CUDA_VARIANT!"=="cu128" echo This GPU needs the !CUDA_VARIANT! build of PyTorch ^(the cu128 build no longer supports it^).
+)
 
 if defined IS_CUDA (
     echo Re-applying the CUDA PyTorch index ^(!CUDA_VARIANT!^)...

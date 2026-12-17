@@ -1844,7 +1844,8 @@ class ConversionSettingsForm(QWidget):
             checked=self._config.get("force_cpu", False)
         )
         card.add_toggle_row("Force CPU Only", self._force_cpu,
-                           "Run all processing on the CPU, ignoring any NVIDIA GPU. "
+                           "Run all processing on the CPU, ignoring any NVIDIA GPU "
+                           "(or AMD GPU with the ROCm build on Linux). "
                            "Slower but works on systems without CUDA support. "
                            "Enable this if you get CUDA errors.",
                            reset_callback=lambda: self._force_cpu.setChecked(

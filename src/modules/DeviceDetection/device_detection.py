@@ -36,6 +36,21 @@ def _capture_deterministic_warning(message, category, filename, lineno, file=Non
         _original_showwarning(message, category, filename, lineno, file, line)
 
 
+def is_rocm() -> bool:
+    """Whether PyTorch is the ROCm (AMD) build. It reports AMD GPUs as "cuda"
+    devices, so the PyTorch models run on them as on NVIDIA GPUs."""
+    return bool(getattr(torch.version, "hip", None))
+
+
+def ctranslate2_device(device: str) -> str:
+    """The device for CTranslate2 (Whisper) when PyTorch uses ``device``.
+
+    The CTranslate2 packages have no ROCm build: with the ROCm build of
+    PyTorch Whisper runs on the CPU, everything else on the GPU.
+    """
+    return "cpu" if device == "cuda" and is_rocm() else device
+
+
 def check_gpu_support() -> str:
     """Check worker device (e.g cuda or cpu) supported by pytorch"""
 
@@ -57,7 +72,9 @@ def _enable_deterministic_mode():
     Level 2: Full PyTorch deterministic algorithms with warn_only=True
              to diagnose non-deterministic operations without crashing.
 
-    Requires CUBLAS_WORKSPACE_CONFIG for cuBLAS matrix multiplications.
+    Requires CUBLAS_WORKSPACE_CONFIG for cuBLAS matrix multiplications
+    (CUDA only: the ROCm build has no cuBLAS; its convolution library takes
+    the cuDNN settings).
     Note: This does NOT affect CTranslate2 (faster-whisper) or ONNX
     Runtime (SwiftF0), which have their own CUDA kernels.
     """
@@ -67,8 +84,9 @@ def _enable_deterministic_mode():
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
-    # CUBLAS workspace config — required for deterministic matmul
-    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    # CUBLAS workspace config — required for deterministic matmul with CUDA
+    if not is_rocm():
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
     # Level 2: Full PyTorch deterministic mode (warn_only for diagnostics)
     # warn_only=True logs warnings instead of crashing on non-deterministic ops
@@ -103,9 +121,10 @@ def auto_whisper_batch_size(device: str) -> int:
     cards that report slightly less than 8 still get 16), else 16.
     A lower batch size only slows transcription down - the result is
     unchanged. On CPU there is no VRAM cliff, so the historic default
-    is kept.
+    is kept - also with the ROCm build of PyTorch, where Whisper runs on
+    the CPU.
     """
-    if device != "cuda" or not torch.cuda.is_available():
+    if ctranslate2_device(device) != "cuda" or not torch.cuda.is_available():
         return 16
     try:
         vram_gb = torch.cuda.get_device_properties(0).total_memory / 1024 ** 3
@@ -157,6 +176,28 @@ def is_out_of_memory(error: BaseException) -> bool:
             or "not enough memory" in message)
 
 
+def _unsupported_by_this_build() -> str | None:
+    """Why the CUDA build of PyTorch cannot run on GPU 0, or None when it can
+    (or when that cannot be told). Each build has kernels for some GPU
+    generations only: the CUDA 12.8 build starts at compute capability 7.5,
+    the CUDA 12.6 build ends at 9.0."""
+    if is_rocm():
+        return None
+    try:
+        major, minor = torch.cuda.get_device_capability(0)
+        built_for = [int(arch[3:]) for arch in torch.cuda.get_arch_list()
+                     if arch.startswith("sm_") and arch[3:].isdigit()]
+    except (RuntimeError, AssertionError, ValueError):
+        return None
+    if not built_for:
+        return None
+    # Kernels run on newer GPUs of the same major version (sm_80 on 8.6), not on older ones
+    if any(arch // 10 == major and arch % 10 <= minor for arch in built_for):
+        return None
+    return (f"compute capability {major}.{minor}, the build is for "
+            f"{', '.join(f'{arch // 10}.{arch % 10}' for arch in sorted(built_for))}")
+
+
 def __check_pytorch_support():
     pytorch_gpu_supported = torch.cuda.is_available()
     if not pytorch_gpu_supported:
@@ -165,9 +206,21 @@ def __check_pytorch_support():
         )
     else:
         gpu_name = torch.cuda.get_device_name(0)
+        unsupported = _unsupported_by_this_build()
+        if unsupported:
+            print(
+                f"{ULTRASINGER_HEAD} {red_highlighted('Warning:')} the installed PyTorch build does not support "
+                f"the GPU {blue_highlighted(gpu_name)} ({unsupported}). Run the installer (install/auto_install) "
+                f"again to get the build for this GPU -> Using {red_highlighted('cpu')}."
+            )
+            return False
         gpu_properties = torch.cuda.get_device_properties(0)
         gpu_vram = round(gpu_properties.total_memory / 1024 ** 3, 2)  # Convert bytes to GB and round to 2 decimal places
-        print(f"{ULTRASINGER_HEAD} Found GPU: {blue_highlighted(gpu_name)} VRAM: {blue_highlighted(gpu_vram)} GB.")
+        backend = " (ROCm)" if is_rocm() else ""
+        print(f"{ULTRASINGER_HEAD} Found GPU: {blue_highlighted(gpu_name)}{backend} VRAM: {blue_highlighted(gpu_vram)} GB.")
+        if is_rocm():
+            print(f"{ULTRASINGER_HEAD} ROCm build of PyTorch: Whisper (CTranslate2) runs on the "
+                  f"{red_highlighted('cpu')}, everything else on the GPU.")
         if gpu_vram < 6:
             print(
                 f"{ULTRASINGER_HEAD} GPU VRAM is less than 6GB - the Whisper "

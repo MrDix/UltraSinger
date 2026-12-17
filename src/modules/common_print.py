@@ -76,6 +76,7 @@ def print_help() -> None:
                             alignment quality (e.g. --language en for German songs).
     --whisper_batch_size    Segments processed in parallel. 'auto' (default) scales to GPU VRAM: 16 (~8GB and larger) / 8 (5-7GB) / 4 (smaller). Lower manually if still low on GPU mem: slower, but transcription is UNCHANGED (the safe lever)
     --whisper_compute_type  Change to "int8" to save more GPU mem at a small accuracy cost; use only if lowering the batch size is not enough >> ((default) is "float16" for cuda devices, "int8" for cpu)
+                            With an AMD GPU (ROCm build of PyTorch) Whisper always runs on the CPU with "int8"; the other steps use the GPU.
     --keep_numbers          Numbers will be transcribed as numerics instead of as words >> True|False >> ((default) is False)
     --vad_onset             VAD (Voice Activity Detection) speech activation threshold (0.0-1.0). Lower
                             values capture more vocal segments including soft/breathy singing.

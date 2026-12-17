@@ -123,6 +123,7 @@ def configure_additional_options(console, settings, header):
         # interactive mode and keeps the CPU when it is forced)
         if settings.force_cpu:
             os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+            os.environ["HIP_VISIBLE_DEVICES"] = "-1"  # the ROCm build
 
         # Force Whisper CPU Usage  
         settings.force_whisper_cpu = console.input(  
