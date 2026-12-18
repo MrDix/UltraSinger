@@ -91,13 +91,23 @@ if not defined CUDA_VARIANT set "CUDA_VARIANT=cu128"
 REM The default CUDA build no longer runs on every GPU it used to: an older
 REM GPU moves to the build that still has kernels for it, and a GPU newer
 REM than the cu126 build supports moves to cu128. A cu126 chosen by hand for a
-REM GPU both builds support stays.
-if defined IS_CUDA if exist "%~dp0helpers\cuda_variant.bat" (
+REM GPU both builds support stays. ULTRASINGER_PYTORCH_INDEX chooses the
+REM build by hand, as for the install.
+if defined IS_CUDA if defined ULTRASINGER_PYTORCH_INDEX (
+    set "CUDA_VARIANT=!ULTRASINGER_PYTORCH_INDEX!"
+    echo Using the !CUDA_VARIANT! build of PyTorch ^(ULTRASINGER_PYTORCH_INDEX^).
+)
+if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX if exist "%~dp0helpers\cuda_variant.bat" (
     set "PREVIOUS_VARIANT=!CUDA_VARIANT!"
-    set "ULTRASINGER_PYTORCH_INDEX="
     call "%~dp0helpers\cuda_variant.bat"
     set "GPU_VARIANT=!CUDA_VARIANT!"
     set "CUDA_VARIANT=!PREVIOUS_VARIANT!"
+    if "!PREVIOUS_VARIANT!"=="cu128" if "!CUDA_CAPABILITY!"=="0" (
+        echo Note: nvidia-smi did not report the compute capability of the GPU, so the
+        echo cu128 build of PyTorch is kept. If UltraSinger says at its start that the
+        echo build does not support the GPU, run the update again after
+        echo   set ULTRASINGER_PYTORCH_INDEX=cu126
+    )
     if "!PREVIOUS_VARIANT!"=="cu128" if "!GPU_VARIANT!"=="cu126" (
         set "CUDA_VARIANT=cu126"
         echo This GPU needs the cu126 build of PyTorch ^(the cu128 build no longer supports it^).

@@ -398,7 +398,7 @@ def install(tmp_path):
     (tmp_path / "tmp").mkdir()
     env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", HOME=str(tmp_path / "home"),
                UV_STUB_LOG=str(log), UV_LINK_MODE="copy", TMPDIR=(tmp_path / "tmp").as_posix())
-    for key in UV_STUB_SWITCHES:
+    for key in (*UV_STUB_SWITCHES, "ULTRASINGER_PYTORCH_INDEX"):
         env.pop(key, None)
 
     def run(**extra):
@@ -554,6 +554,32 @@ def test_update_keeps_a_cuda_variant_chosen_by_hand(install, tmp_path):
     result, calls = run(SMI_CC="8.6")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_bash
+def test_update_uses_the_cuda_variant_chosen_for_it(install, tmp_path):
+    """ULTRASINGER_PYTORCH_INDEX chooses the build by hand, as for the install."""
+    app, run = install
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC="12.0", ULTRASINGER_PYTORCH_INDEX="cu126")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert "Using the cu126 build" in result.stdout
+    assert _protected(app)
+
+
+@needs_bash
+@pytest.mark.parametrize("cc, note", [("N/A", True), ("8.6", False)])
+def test_update_tells_when_the_gpu_reports_no_compute_capability(install, tmp_path, cc, note):
+    app, run = install
+    _make_cuda(app)
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("did not report the compute capability" in result.stdout) == note
+    assert ("ULTRASINGER_PYTORCH_INDEX=cu126" in result.stdout) == note
 
 
 def _native(path: str) -> Path:
@@ -1612,7 +1638,7 @@ def _bat_runner(tmp_path: Path, bin_dir: Path, cwd: Path):
         (tmp_path / name).mkdir(exist_ok=True)
     env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", USERPROFILE=str(tmp_path / "home"),
                TEMP=str(tmp_path / "tmp"), TMP=str(tmp_path / "tmp"), UV_STUB_LOG=str(log), UV_LINK_MODE="copy")
-    for key in UV_STUB_SWITCHES:
+    for key in (*UV_STUB_SWITCHES, "ULTRASINGER_PYTORCH_INDEX"):
         env.pop(key, None)
 
     def run(script: Path, **extra):
@@ -1712,6 +1738,32 @@ def test_bat_update_keeps_a_cuda_variant_chosen_by_hand(bat_update, tmp_path, st
     result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, '8.6')}")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_cmd
+def test_bat_update_uses_the_cuda_variant_chosen_for_it(bat_update, tmp_path, stub_uv_exe):
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, '12.0')}",
+                        ULTRASINGER_PYTORCH_INDEX="cu126")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert "Using the cu126 build" in result.stdout
+    assert _protected(app)
+
+
+@needs_cmd
+@pytest.mark.parametrize("cc, note", [("N/A", True), ("8.6", False)])
+def test_bat_update_tells_when_the_gpu_reports_no_compute_capability(bat_update, tmp_path, stub_uv_exe, cc, note):
+    app, run = bat_update
+    _make_cuda(app)
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, cc)}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("did not report the compute capability" in result.stdout) == note
+    assert ("set ULTRASINGER_PYTORCH_INDEX=cu126" in result.stdout) == note
 
 
 @needs_cmd

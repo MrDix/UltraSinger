@@ -122,8 +122,18 @@ if [ -n "$IS_CUDA" ]; then
     # The default CUDA build no longer runs on every GPU it used to: an older
     # GPU moves to the build that still has kernels for it, and a GPU newer
     # than the cu126 build supports moves to cu128. A cu126 chosen by hand for
-    # a GPU both builds support stays.
-    if [ "$CUDA_VARIANT" = "cu128" ] && [ -f "$SCRIPT_DIR/helpers/cuda_variant.sh" ]; then
+    # a GPU both builds support stays. ULTRASINGER_PYTORCH_INDEX chooses the
+    # build by hand, as for the install.
+    if [ -n "${ULTRASINGER_PYTORCH_INDEX:-}" ]; then
+        CUDA_VARIANT="$ULTRASINGER_PYTORCH_INDEX"
+        echo "Using the $CUDA_VARIANT build of PyTorch (ULTRASINGER_PYTORCH_INDEX)."
+    elif [ "$CUDA_VARIANT" = "cu128" ] && [ -f "$SCRIPT_DIR/helpers/cuda_variant.sh" ]; then
+        if [ -z "$(bash "$SCRIPT_DIR/helpers/cuda_variant.sh" --capability)" ]; then
+            echo "Note: nvidia-smi did not report the compute capability of the GPU, so the"
+            echo "cu128 build of PyTorch is kept. If UltraSinger says at its start that the"
+            echo "build does not support the GPU, run the update again with"
+            echo "ULTRASINGER_PYTORCH_INDEX=cu126 install/update.sh"
+        fi
         CUDA_VARIANT="$(bash "$SCRIPT_DIR/helpers/cuda_variant.sh")"
         CUDA_VARIANT="${CUDA_VARIANT:-cu128}"
         if [ "$CUDA_VARIANT" != "cu128" ]; then
