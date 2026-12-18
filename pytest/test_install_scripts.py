@@ -589,6 +589,8 @@ def _run_cuda_variant(tmp_path: Path, smi: str, *args: str, **extra) -> subproce
                                                (["--lowest-capability"], "12.0 N/A", ""),
                                                (["--capability"], "12.0 N/A", ""),
                                                ([], "6.1 N/A", "cu128"),
+                                               (["--capabilities"], "6.1 12.0 7.5", "120 61"),
+                                               (["--capabilities"], "12.0 N/A", ""),
                                                ([], "6.1 7.0", "cu126")])
 def test_cuda_variant_reports_the_capabilities_of_several_gpus(tmp_path, args, cc, printed):
     result = _run_cuda_variant(tmp_path, STUB_NVIDIA_SMI, *args, SMI_CC=cc)
@@ -597,7 +599,22 @@ def test_cuda_variant_reports_the_capabilities_of_several_gpus(tmp_path, args, c
 
 
 @needs_bash
-@pytest.mark.parametrize("args", [["--capability"], ["--lowest-capability"]])
+def test_update_asks_nvidia_smi_once(install, tmp_path):
+    """Both capabilities the decision uses come from the same answer."""
+    app, run = install
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_helper(app, tmp_path)
+    log = tmp_path / "smi.log"
+    smi = tmp_path / "bin" / "nvidia-smi"
+    _write_script(smi, STUB_NVIDIA_SMI.replace("#!/bin/bash\n", f'#!/bin/bash\necho "$*" >> "{log.as_posix()}"\n', 1))
+    result, calls = run(SMI_CC="12.0 8.6")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert log.read_text(encoding="utf-8").count("compute_cap") == 1
+
+
+@needs_bash
+@pytest.mark.parametrize("args", [["--capability"], ["--lowest-capability"], ["--capabilities"]])
 def test_cuda_variant_discards_the_answer_of_a_failed_query(tmp_path, args):
     """An nvidia-smi that reports one GPU and then fails has not reported them all."""
     result = _run_cuda_variant(tmp_path, "#!/bin/bash\necho 12.0\nexit 1\n", *args)

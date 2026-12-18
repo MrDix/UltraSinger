@@ -11,6 +11,8 @@
 #                                        unknown)
 #   cuda_variant.sh --lowest-capability  prints the lowest one (empty when
 #                                        unknown)
+#   cuda_variant.sh --capabilities       prints both from one query, as
+#                                        "120 61" (empty when unknown)
 # nvidia-smi gets 30 seconds to answer. A query that fails, does not answer in
 # time or cannot be bounded (no "timeout" command), and a GPU that does not
 # report its compute capability, make the whole answer unknown: an update then
@@ -44,6 +46,12 @@ if [ "$mode" = "--capability" ]; then
     echo "$highest"
 elif [ "$mode" = "--lowest-capability" ]; then
     echo "$lowest"
+elif [ "$mode" = "--capabilities" ]; then
+    if [ -n "$highest" ]; then
+        echo "$highest $lowest"
+    else
+        echo
+    fi
 elif [ -n "$highest" ] && [ "$highest" -lt 75 ]; then
     echo cu126
 else
