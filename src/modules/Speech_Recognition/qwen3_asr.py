@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 from modules.Confidence import pipeline_numbers
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted
-from modules.DeviceDetection.device_detection import free_gpu_memory, release_gpu_memory
+from modules.DeviceDetection.device_detection import free_gpu_memory, gpu_index, release_gpu_memory
 from modules.Speech_Recognition.TranscriptionResult import TranscriptionResult
 
 QWEN3_SIZE = "1.7B"
@@ -316,9 +316,9 @@ def _load_model(choice: TranscriberChoice):
     generation_logger = logging.getLogger(_GENERATION_CONFIG_LOGGER)
     generation_logger.addFilter(_without_temperature_notice)
     try:
-        # The current device: GPU 0, or the one the start chose when the
-        # installed PyTorch build does not support GPU 0
-        device = f"cuda:{torch.cuda.current_device()}"
+        # GPU 0, or the one the start chose when the installed PyTorch build
+        # does not support GPU 0
+        device = f"cuda:{gpu_index()}"
         return Qwen3ASRModel.from_pretrained(QWEN3_MODEL, dtype=dtype, device_map=device,
                                              max_inference_batch_size=choice.batch_size,
                                              max_new_tokens=MAX_PIECE_TOKENS)

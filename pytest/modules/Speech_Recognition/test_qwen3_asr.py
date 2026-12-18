@@ -332,6 +332,23 @@ class TestLoadModel(unittest.TestCase):
                 self.assertEqual((loaded["name"], loaded["dtype"], loaded["max_inference_batch_size"]),
                                  ("Qwen/Qwen3-ASR-1.7B", dtype, 2))
 
+    def test_the_model_goes_to_the_current_gpu(self):
+        """GPU 0, or the GPU the start chose when the PyTorch build does not support GPU 0."""
+        loaded = {}
+
+        class Model:
+            @staticmethod
+            def from_pretrained(name, **kwargs):
+                loaded.update(kwargs)
+                return "model"
+
+        with patch.dict(sys.modules, {"qwen_asr": types.SimpleNamespace(Qwen3ASRModel=Model)}), \
+                patch("torch.cuda.is_bf16_supported", return_value=True), \
+                patch("torch.cuda.is_available", return_value=True), \
+                patch("torch.cuda.current_device", return_value=2):
+            self.assertEqual(qwen3_asr._load_model(TranscriberChoice("qwen3", 2, "")), "model")
+        self.assertEqual(loaded["device_map"], "cuda:2")
+
     def test_no_notice_about_the_temperature_while_loading(self):
         import logging
         logger = logging.getLogger("transformers.generation.configuration_utils")
@@ -463,25 +480,6 @@ class TestSpansHeardAgain(unittest.TestCase):
         words, seen = self._run(error="CUDA out of memory")
         self.assertEqual([w.word.strip() for w in words], ["a", "d"])
         self.assertTrue(seen["released"])
-
-
-
-class TestLoadModel(unittest.TestCase):
-    def test_the_model_goes_to_the_current_gpu(self):
-        """GPU 0, or the GPU the start chose when the PyTorch build does not support GPU 0."""
-        loaded = {}
-
-        class Model:
-            @staticmethod
-            def from_pretrained(name, **kwargs):
-                loaded.update(kwargs)
-                return "model"
-
-        with patch.dict(sys.modules, {"qwen_asr": types.SimpleNamespace(Qwen3ASRModel=Model)}), \
-                patch("torch.cuda.is_bf16_supported", return_value=True), \
-                patch("torch.cuda.current_device", return_value=2):
-            self.assertEqual(qwen3_asr._load_model(TranscriberChoice("qwen3", 2, "")), "model")
-        self.assertEqual(loaded["device_map"], "cuda:2")
 
 
 if __name__ == "__main__":

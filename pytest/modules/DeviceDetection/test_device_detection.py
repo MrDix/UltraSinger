@@ -43,6 +43,13 @@ class TestAutoWhisperBatchSize:
                    return_value=_gpu_props(4.0)):
             assert auto_whisper_batch_size("cuda") == 4
 
+    def test_the_memory_of_the_gpu_the_start_chose(self):
+        with patch("torch.cuda.is_available", return_value=True), \
+             patch("torch.cuda.current_device", return_value=1), \
+             patch("torch.cuda.get_device_properties",
+                   side_effect=lambda index: _gpu_props({0: 12.0, 1: 4.0}[index])):
+            assert auto_whisper_batch_size("cuda") == 4
+
     def test_6gb_card_gets_8(self):
         with patch("torch.cuda.is_available", return_value=True), \
              patch("torch.cuda.get_device_properties",
@@ -80,6 +87,19 @@ class TestAutoWhisperBatchSize:
              patch("torch.cuda.get_device_properties",
                    side_effect=RuntimeError("driver in a bad state")):
             assert auto_whisper_batch_size("cuda") == 16
+
+
+class TestGpuIndex:
+    """The GPU the models run on: the current device, which the start set."""
+
+    def test_no_gpu(self):
+        with patch("torch.cuda.is_available", return_value=False):
+            assert device_detection.gpu_index() == 0
+
+    def test_the_gpu_the_start_chose(self):
+        with patch("torch.cuda.is_available", return_value=True), \
+                patch("torch.cuda.current_device", return_value=1):
+            assert device_detection.gpu_index() == 1
 
 
 class TestFreeGpuMemory:

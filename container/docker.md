@@ -39,12 +39,15 @@ docker compose -f container/compose-cpu.yml build
 | GPU | `container/compose-gpu.yml` | Docker + NVIDIA Container Toolkit |
 
 The image has the CUDA 12.8 build of PyTorch, which runs on GPUs with compute capability 7.5 or newer
-(`nvidia-smi --query-gpu=compute_cap --format=csv` shows it). For an older GPU build the image with the
-CUDA 12.6 build with the GPU compose file:
+(`nvidia-smi --query-gpu=compute_cap --format=csv` shows it; with several GPUs the newest one decides,
+as in the installer). For an older GPU build the image with the CUDA 12.6 build with the GPU compose file:
 
 ```bash
 docker compose -f container/compose-gpu.yml build --build-arg PYTORCH_INDEX=cu126
 ```
+
+The base image stays the CUDA 12.8 one with either build, so the host driver has to support CUDA 12.8
+(`nvidia-smi` shows the CUDA version the driver supports).
 
 Both compose files build an image of the same name: building with the CPU file afterwards replaces it.
 
@@ -142,7 +145,7 @@ If you prefer to use `docker build` and `docker run` directly (create `input/` a
 `docker run -v` would otherwise create them as root):
 
 ```bash
-# Build
+# Build (for a GPU older than compute capability 7.5: add --build-arg PYTORCH_INDEX=cu126)
 docker build -t ultrasinger .
 
 # Run (CPU)

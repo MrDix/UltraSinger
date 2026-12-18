@@ -55,6 +55,12 @@ def ctranslate2_device(device: str) -> str:
     return "cpu" if device == "cuda" and is_rocm() else device
 
 
+def gpu_index() -> int:
+    """The GPU the models run on: GPU 0, or the GPU check_gpu_support chose
+    when the installed PyTorch build does not support GPU 0."""
+    return torch.cuda.current_device() if torch.cuda.is_available() else 0
+
+
 def gpu_unusable() -> bool:
     """Whether check_gpu_support found a GPU that the installed PyTorch build
     cannot run on. PyTorch still reports it as available, so everything that
@@ -143,7 +149,8 @@ def auto_whisper_batch_size(device: str) -> int:
     if ctranslate2_device(device) != "cuda" or not torch.cuda.is_available():
         return 16
     try:
-        vram_gb = torch.cuda.get_device_properties(0).total_memory / 1024 ** 3
+        # the GPU Whisper runs on: the one the start chose
+        vram_gb = torch.cuda.get_device_properties(gpu_index()).total_memory / 1024 ** 3
     except RuntimeError:
         return 16
     if vram_gb < 5:
