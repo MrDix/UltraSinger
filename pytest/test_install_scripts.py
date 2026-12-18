@@ -632,7 +632,7 @@ def test_update_puts_back_the_gpu_build_an_unfinished_update_lost(install, prote
 
 
 @needs_bash
-@pytest.mark.parametrize("content", ["", "cpu\n", "cu128; rm -rf /\n"])
+@pytest.mark.parametrize("content", ["", "cpu\n", "cu128; rm -rf /\n", "junk\ncu126\n"])
 def test_update_ignores_a_missing_or_odd_gpu_build_record(install, content):
     app, run = install
     if content:
@@ -1976,7 +1976,10 @@ def test_bat_update_checks_the_gpu_with_the_cuda_index_already_back(bat_update, 
 
 
 @needs_cmd
-@pytest.mark.parametrize("record, variant", [(b"cu126\r\n", "cu126"), (b"cu12 & echo x\r\n", "cpu"), (None, "cpu")])
+@pytest.mark.parametrize("record, variant", [(b"cu126\r\n", "cu126"), (b"cu12 & echo x\r\n", "cpu"), (None, "cpu"),
+                                             (b"junk\r\ncu126\r\n", "cpu"), (b"cu126 x\r\n", "cpu"),
+                                             (b"cu\r\n", "cpu"), (b"cu12!x\r\n", "cpu"),
+                                             (b"cu128;x\r\n", "cpu"), (b"cu;x\r\n", "cpu"), (b"cu126", "cu126")])
 def test_bat_update_puts_back_the_cuda_build_an_unfinished_update_lost(bat_update, record, variant):
     """A stopped update left pyproject.toml with the CPU index; the recorded build returns (odd records do not)."""
     app, run = bat_update

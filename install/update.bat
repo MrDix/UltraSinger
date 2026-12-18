@@ -91,8 +91,14 @@ REM .ultrasinger-gpu-build ^(the CPU installer removes it^). A stopped update or
 REM a failed write can leave pyproject.toml without its CUDA index; the file
 REM then tells which build to put back.
 set "SAVED_BUILD="
-findstr /r /x "cu[0-9][0-9]*" ".ultrasinger-gpu-build" >nul 2>&1
-if not errorlevel 1 for /f "usebackq tokens=1" %%V in (".ultrasinger-gpu-build") do if not defined SAVED_BUILD set "SAVED_BUILD=%%V"
+REM Only a first line of "cu" and digits counts.
+if exist ".ultrasinger-gpu-build" set /p SAVED_BUILD=<".ultrasinger-gpu-build" 2>nul
+set "SAVED_REST="
+if defined SAVED_BUILD if "!SAVED_BUILD:~0,2!"=="cu" set "SAVED_REST=!SAVED_BUILD:~2!"
+if not defined SAVED_REST set "SAVED_BUILD="
+REM what is left after removing every digit must be nothing
+for %%D in (0 1 2 3 4 5 6 7 8 9) do if defined SAVED_REST set "SAVED_REST=!SAVED_REST:%%D=!"
+if defined SAVED_REST set "SAVED_BUILD="
 if not defined IS_CUDA if defined SAVED_BUILD (
     set "IS_CUDA=1"
     echo pyproject.toml has no CUDA index, but this installation uses the !SAVED_BUILD! build
