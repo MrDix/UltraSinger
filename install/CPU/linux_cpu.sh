@@ -111,18 +111,19 @@ else
 fi
 echo "Syncing dependencies (core + GUI + scoring + PO-token plugin)..."
 uv sync --extra gui --extra scoring --extra potoken
-# The new environment is complete: mark it, nothing is restored from here on
-touch .venv/.ultrasinger-complete
-trap - EXIT
-rm -rf .venv.old "$BACKUP_DIR"
-# The CPU build is installed: no GPU build for install/update.sh to put back
-# (removed only now, so a failed install keeps the record of the GPU build)
+# The CPU build replaces the GPU one: no GPU build for install/update.sh to put
+# back. Removed before the new environment is committed, so a record that
+# cannot be removed still restores the previous installation.
 rm -f .ultrasinger-gpu-build 2>/dev/null || true
 if [ -e .ultrasinger-gpu-build ]; then
     echo "Error: could not remove .ultrasinger-gpu-build - delete it, or the next update"
     echo "puts the GPU build back."
     exit 1
 fi
+# The new environment is complete: mark it, nothing is restored from here on
+touch .venv/.ultrasinger-complete
+trap - EXIT
+rm -rf .venv.old "$BACKUP_DIR"
 
 # Set up the PO-token provider (Node.js) for full-quality video downloads
 POT_RC=0

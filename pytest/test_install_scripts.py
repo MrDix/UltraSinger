@@ -13,6 +13,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -946,6 +947,18 @@ def test_linux_cpu_install_that_fails_keeps_the_gpu_build_record(linux_install):
     result, calls = run("CPU/linux_cpu.sh", UV_STUB_FAIL_SYNC="1")
     assert result.returncode != 0
     assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "rocm7.2"
+
+
+@needs_bash
+def test_linux_cpu_install_keeps_the_previous_one_when_the_gpu_build_record_stays(linux_install):
+    """A record that cannot be removed would turn the CPU install back to GPU: the install fails and restores."""
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).mkdir()
+    (app / GPU_BUILD_FILE / "x").write_text("", encoding="utf-8")
+    result, calls = run("CPU/linux_cpu.sh")
+    assert result.returncode != 0
+    assert "could not remove .ultrasinger-gpu-build" in result.stdout
+    assert _venv(app) == ["marker-old"]
 
 
 @needs_bash
@@ -2169,6 +2182,22 @@ def test_bat_cpu_install_that_fails_keeps_the_cuda_build_record(bat_install):
     result, calls = run("CPU/windows_cpu.bat", UV_STUB_FAIL_SYNC="1")
     assert result.returncode == 1, result.stdout + result.stderr
     assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu128"
+
+
+@needs_cmd
+def test_bat_cpu_install_keeps_the_previous_one_when_the_cuda_build_record_stays(bat_install):
+    """A record that cannot be removed would turn the CPU install back to CUDA: the install fails and restores."""
+    app, run = bat_install
+    record = app / GPU_BUILD_FILE
+    record.write_text("cu128\n", encoding="utf-8")
+    os.chmod(record, stat.S_IREAD)
+    try:
+        result, calls = run("CPU/windows_cpu.bat")
+    finally:
+        os.chmod(record, stat.S_IREAD | stat.S_IWRITE)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "could not remove .ultrasinger-gpu-build" in result.stdout
+    assert _venv(app) == ["marker-old"]
 
 
 @needs_cmd

@@ -203,20 +203,19 @@ if !errorlevel! neq 0 (
     echo Error during uv sync
     goto :restore_and_fail
 )
+:: The CPU build replaces the CUDA one: no CUDA build for install\update.bat
+:: to put back. Removed before the new environment is committed, so a record
+:: that cannot be removed still restores the previous installation.
+del /q ".ultrasinger-gpu-build" 2>nul
+if exist ".ultrasinger-gpu-build" (
+    echo Error: could not remove .ultrasinger-gpu-build - delete it, or the next
+    echo update puts the CUDA build back.
+    goto :restore_and_fail
+)
 :: The new environment is complete: mark it, nothing is restored from here on
 type nul > ".venv\.ultrasinger-complete"
 if exist ".venv.old\" rmdir /s /q ".venv.old"
 rmdir /s /q "!BACKUP_DIR!" 2>nul
-:: The CPU build is installed: no CUDA build for install\update.bat to put
-:: back (removed only now, so a failed install keeps the record of the CUDA
-:: build)
-del ".ultrasinger-gpu-build" 2>nul
-if exist ".ultrasinger-gpu-build" (
-    echo Error: could not remove .ultrasinger-gpu-build - delete it, or the next
-    echo update puts the CUDA build back.
-    pause
-    exit /b 1
-)
 
 REM Set up the PO-token provider (Node.js) for full-quality video downloads
 call install\helpers\setup_potoken_provider.bat "install\CPU\windows_cpu.bat"
