@@ -97,6 +97,12 @@ if defined IS_CUDA if defined ULTRASINGER_PYTORCH_INDEX (
     set "CUDA_VARIANT=!ULTRASINGER_PYTORCH_INDEX!"
     echo Using the !CUDA_VARIANT! build of PyTorch ^(ULTRASINGER_PYTORCH_INDEX^).
 )
+REM The index the installation had goes back into pyproject.toml before the
+REM GPU is checked: a run stopped during the check leaves a CUDA installation
+REM that the next update recognises.
+if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX (
+    powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/cpu','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
+)
 if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX if exist "%~dp0helpers\cuda_variant.bat" (
     set "PREVIOUS_VARIANT=!CUDA_VARIANT!"
     call "%~dp0helpers\cuda_variant.bat"
@@ -130,7 +136,7 @@ if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX if exist "%~dp0helpe
 
 if defined IS_CUDA (
     echo Re-applying the CUDA PyTorch index ^(!CUDA_VARIANT!^)...
-    powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/cpu','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
+    powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/(cpu|cu\d+)','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
 )
 
 echo Resolving dependencies with the newest yt-dlp...
@@ -211,11 +217,12 @@ for /f "delims=" %%V in ('powershell -NoProfile -Command "$m = [regex]::Match([I
 REM Only the index line is carried over to the new pyproject.toml: say so, and
 REM keep the copy, when the file had other local changes - that is, when it is
 REM not the file of a recent commit with just the index line changed. Recent
-REM commits are the one before this pull (ORIG_HEAD) and the two HEAD was on
+REM commits are the current one (a run stopped after its pull left that
+REM file), the one before this pull (ORIG_HEAD) and the two HEAD was on
 REM before its latest moves: an update that failed after its pull put back
 REM the file of the commit before that pull.
 set "KEEP_BACKUP=1"
-for %%R in (ORIG_HEAD HEAD@{1} HEAD@{2}) do if defined KEEP_BACKUP call :compare_with_commit %%R
+for %%R in (HEAD ORIG_HEAD HEAD@{1} HEAD@{2}) do if defined KEEP_BACKUP call :compare_with_commit %%R
 del "!BACKUP_DIR!\pyproject.base" "!BACKUP_DIR!\numstat.txt" 2>nul
 if defined KEEP_BACKUP (
     echo Note: pyproject.toml has local changes besides the CUDA index. The

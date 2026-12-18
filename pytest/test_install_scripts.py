@@ -599,6 +599,21 @@ def test_cuda_variant_reports_the_capabilities_of_several_gpus(tmp_path, args, c
 
 
 @needs_bash
+def test_update_checks_the_gpu_before_the_gpu_configuration_is_reset(install, tmp_path):
+    """A run stopped while nvidia-smi is slow must leave an installation the next update sees as GPU."""
+    app, run = install
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_helper(app, tmp_path)
+    seen = tmp_path / "seen_pyproject.toml"
+    _write_script(tmp_path / "bin" / "nvidia-smi",
+                  STUB_NVIDIA_SMI.replace("#!/bin/bash\n", f'#!/bin/bash\ncp pyproject.toml "{seen.as_posix()}"\n', 1))
+    result, calls = run(SMI_CC="12.0")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in seen.read_text(encoding="utf-8")
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_bash
 def test_update_asks_nvidia_smi_once(install, tmp_path):
     """Both capabilities the decision uses come from the same answer."""
     app, run = install
@@ -1867,6 +1882,24 @@ def test_bat_cuda_variant_stops_waiting_for_an_nvidia_smi_that_does_not_answer(t
                             text=True, timeout=100)
     assert time.monotonic() - started < 90
     assert "VARIANT=cu128 CAP=0" in result.stdout, result.stdout + result.stderr
+
+
+@needs_cmd
+def test_bat_update_checks_the_gpu_with_the_cuda_index_already_back(bat_update, tmp_path, stub_uv_exe):
+    """A run stopped while nvidia-smi is slow must leave an installation the next update sees as CUDA."""
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_bat(app)
+    seen = tmp_path / "seen_pyproject.toml"
+    smi = tmp_path / "smi"
+    smi.mkdir()
+    (smi / "nvidia-smi.bat").write_bytes(f'@echo off\r\ntype pyproject.toml > "{seen}"\r\necho 12.0\r\n'.encode())
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{smi}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in seen.read_text(encoding="utf-8")
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert "whl/cu126" not in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
 
 
 @needs_cmd
