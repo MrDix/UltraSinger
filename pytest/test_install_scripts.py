@@ -950,6 +950,19 @@ def test_linux_cpu_install_that_fails_keeps_the_gpu_build_record(linux_install):
 
 
 @needs_bash
+def test_linux_cpu_install_puts_the_gpu_build_record_back_when_marking_it_complete_fails(linux_install):
+    """The record is removed before the completion marker: a failed marker restores both."""
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).write_text("rocm7.2\n", encoding="utf-8")
+    result, calls = run("CPU/linux_cpu.sh", **{"BASH_FUNC_touch%%": "() { return 1; }"})
+    assert result.returncode != 0
+    assert "restoring the previous installation" in result.stdout
+    assert _venv(app) == ["marker-old"]
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "rocm7.2"
+    assert not (app / (GPU_BUILD_FILE + ".tmp")).exists()
+
+
+@needs_bash
 def test_linux_cpu_install_keeps_the_previous_one_when_the_gpu_build_record_stays(linux_install):
     """A record that cannot be removed would turn the CPU install back to GPU: the install fails and restores."""
     app, run = linux_install
@@ -2198,6 +2211,8 @@ def test_bat_cpu_install_keeps_the_previous_one_when_the_cuda_build_record_stays
     assert result.returncode == 1, result.stdout + result.stderr
     assert "could not remove .ultrasinger-gpu-build" in result.stdout
     assert _venv(app) == ["marker-old"]
+    assert record.read_text(encoding="utf-8").strip() == "cu128"
+    assert not (app / (GPU_BUILD_FILE + ".tmp")).exists()
 
 
 @needs_cmd

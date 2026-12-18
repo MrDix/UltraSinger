@@ -133,6 +133,12 @@ git ls-files -v pyproject.toml 2>nul | findstr /b /c:"S" >nul 2>&1
 if !errorlevel! equ 0 set "WAS_PROTECTED=1"
 set "VENV_MOVED="
 set "NEW_VENV="
+:: The GPU build record is removed below; a failed run puts it back
+set "GPU_RECORD_SAVED="
+if exist ".ultrasinger-gpu-build" if not exist ".ultrasinger-gpu-build\" (
+    copy /y ".ultrasinger-gpu-build" "!BACKUP_DIR!\gpu-build" >nul 2>&1
+    if exist "!BACKUP_DIR!\gpu-build" set "GPU_RECORD_SAVED=1"
+)
 
 :: Clear skip-worktree flags if previously set by CUDA install script
 :: (allows git to manage these files normally again since CPU is the default)
@@ -255,6 +261,13 @@ if defined NEW_VENV if exist ".venv\" (
 )
 copy /y "!BACKUP_DIR!\pyproject.toml" pyproject.toml >nul 2>&1
 copy /y "!BACKUP_DIR!\uv.lock" uv.lock >nul 2>&1
+REM The GPU build record goes back with the installation it belongs to
+if defined GPU_RECORD_SAVED (
+    copy /y "!BACKUP_DIR!\gpu-build" ".ultrasinger-gpu-build.tmp" >nul 2>&1
+    move /y ".ultrasinger-gpu-build.tmp" ".ultrasinger-gpu-build" >nul 2>&1
+    REM a read-only record cannot be replaced: it is still the one saved
+    if exist ".ultrasinger-gpu-build.tmp" del /q ".ultrasinger-gpu-build.tmp" 2>nul
+)
 if defined WAS_PROTECTED (
     git update-index --skip-worktree pyproject.toml uv.lock >nul 2>&1
 )

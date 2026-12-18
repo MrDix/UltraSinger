@@ -42,6 +42,7 @@ if git ls-files -v pyproject.toml 2>/dev/null | grep -q '^S'; then
 fi
 VENV_MOVED=""
 NEW_VENV=""
+GPU_RECORD_SAVED=""
 restore_previous_install() {
     rc=$?
     set +e  # every restore step is best effort, none may end it early
@@ -59,6 +60,11 @@ restore_previous_install() {
             rm -rf .venv
         fi
         cp -f "$BACKUP_DIR/pyproject.toml" "$BACKUP_DIR/uv.lock" .
+        if [ -n "$GPU_RECORD_SAVED" ]; then
+            # the GPU build record goes back with the installation it belongs to
+            cp -f "$BACKUP_DIR/gpu-build" .ultrasinger-gpu-build.tmp \
+                && mv -f .ultrasinger-gpu-build.tmp .ultrasinger-gpu-build
+        fi
         if [ -n "$WAS_PROTECTED" ]; then
             git update-index --skip-worktree pyproject.toml uv.lock 2>/dev/null || true
         fi
@@ -68,6 +74,11 @@ restore_previous_install() {
     exit "$rc"
 }
 trap restore_previous_install EXIT
+# The GPU build record is removed below; a failed run puts it back
+if [ -f .ultrasinger-gpu-build ]; then
+    cp -f .ultrasinger-gpu-build "$BACKUP_DIR/gpu-build"
+    GPU_RECORD_SAVED=1
+fi
 
 # Clear skip-worktree flags if previously set by a GPU install script
 # (allows git to manage these files normally again since CPU is the default)
