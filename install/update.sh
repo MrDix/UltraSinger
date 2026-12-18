@@ -45,6 +45,21 @@ fi
 # rocm7.2 for an AMD GPU), put back after the pull
 CUDA_VARIANT="$(grep -oE 'whl/(cu[0-9]+|rocm[0-9.]+)' pyproject.toml 2>/dev/null | head -n1 | cut -d/ -f2)"
 CUDA_VARIANT="${CUDA_VARIANT:-cu128}"
+# The compute capabilities of the GPUs (see below) are read before the GPU
+# configuration is reset for the pull, so a run stopped while nvidia-smi is
+# slow still finds a GPU installation. One query gives both values.
+GPU_QUERIED=""
+HIGHEST_CAPABILITY=""
+LOWEST_CAPABILITY=""
+if [ -n "$IS_CUDA" ] && [ -z "${ULTRASINGER_PYTORCH_INDEX:-}" ] \
+        && { [ "$CUDA_VARIANT" = "cu128" ] || [ "$CUDA_VARIANT" = "cu126" ]; } \
+        && [ -f "$SCRIPT_DIR/helpers/cuda_variant.sh" ]; then
+    GPU_QUERIED=1
+    echo "Checking the compute capability of the GPU..."
+    read -r HIGHEST_CAPABILITY LOWEST_CAPABILITY <<EOF_CAPABILITIES
+$(bash "$SCRIPT_DIR/helpers/cuda_variant.sh" --capabilities)
+EOF_CAPABILITIES
+fi
 
 # --- Failure safety: back up the protected files, restore them on any error --
 BACKUP_DIR=""
@@ -127,13 +142,7 @@ if [ -n "$IS_CUDA" ]; then
     if [ -n "${ULTRASINGER_PYTORCH_INDEX:-}" ]; then
         CUDA_VARIANT="$ULTRASINGER_PYTORCH_INDEX"
         echo "Using the $CUDA_VARIANT build of PyTorch (ULTRASINGER_PYTORCH_INDEX)."
-    elif { [ "$CUDA_VARIANT" = "cu128" ] || [ "$CUDA_VARIANT" = "cu126" ]; } \
-            && [ -f "$SCRIPT_DIR/helpers/cuda_variant.sh" ]; then
-        # One query decides: the highest and the lowest compute capability
-        # come from the same answer of nvidia-smi.
-        read -r HIGHEST_CAPABILITY LOWEST_CAPABILITY <<EOF_CAPABILITIES
-$(bash "$SCRIPT_DIR/helpers/cuda_variant.sh" --capabilities)
-EOF_CAPABILITIES
+    elif [ -n "$GPU_QUERIED" ]; then
         if [ "$CUDA_VARIANT" = "cu128" ]; then
             if [ -z "$HIGHEST_CAPABILITY" ]; then
                 echo "Note: nvidia-smi did not report the compute capability of the GPU, so the"
