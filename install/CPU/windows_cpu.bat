@@ -141,8 +141,6 @@ if !errorlevel! equ 0 (
     git update-index --no-skip-worktree pyproject.toml 2>nul
     git update-index --no-skip-worktree uv.lock 2>nul
 )
-:: no CUDA build for install\update.bat to put back
-del ".ultrasinger-gpu-build" 2>nul
 
 :: Ensure PyTorch index is set to CPU in pyproject.toml
 :: (restores default if previously changed by CUDA install script)
@@ -209,6 +207,16 @@ if !errorlevel! neq 0 (
 type nul > ".venv\.ultrasinger-complete"
 if exist ".venv.old\" rmdir /s /q ".venv.old"
 rmdir /s /q "!BACKUP_DIR!" 2>nul
+:: The CPU build is installed: no CUDA build for install\update.bat to put
+:: back (removed only now, so a failed install keeps the record of the CUDA
+:: build)
+del ".ultrasinger-gpu-build" 2>nul
+if exist ".ultrasinger-gpu-build" (
+    echo Error: could not remove .ultrasinger-gpu-build - delete it, or the next
+    echo update puts the CUDA build back.
+    pause
+    exit /b 1
+)
 
 REM Set up the PO-token provider (Node.js) for full-quality video downloads
 call install\helpers\setup_potoken_provider.bat "install\CPU\windows_cpu.bat"

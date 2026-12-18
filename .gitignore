@@ -10,6 +10,7 @@ venv
 uv.toml
 # the GPU build of PyTorch this installation uses (written by the GPU installers)
 .ultrasinger-gpu-build
+.ultrasinger-gpu-build.tmp
 
 # python
 **__pycache__

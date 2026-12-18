@@ -218,7 +218,13 @@ if !errorlevel! equ 0 (
 )
 :: install\update.bat puts this build back if an update leaves pyproject.toml
 :: without its CUDA index
-(echo !CUDA_VARIANT!)> ".ultrasinger-gpu-build"
+(echo !CUDA_VARIANT!)> ".ultrasinger-gpu-build.tmp" 2>nul
+move /y ".ultrasinger-gpu-build.tmp" ".ultrasinger-gpu-build" >nul 2>&1
+findstr /x /c:"!CUDA_VARIANT!" ".ultrasinger-gpu-build" >nul 2>&1
+if errorlevel 1 (
+    echo Warning: could not record the CUDA build in .ultrasinger-gpu-build; the
+    echo next update records it.
+)
 
 echo.
 echo Installation completed.

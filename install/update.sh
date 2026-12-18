@@ -61,8 +61,19 @@ fi
 # rocm7.2 for an AMD GPU), put back after the pull
 CUDA_VARIANT="$(grep -oE 'whl/(cu[0-9]+|rocm[0-9.]+)' pyproject.toml 2>/dev/null | head -n1 | cut -d/ -f2)"
 CUDA_VARIANT="${CUDA_VARIANT:-${SAVED_BUILD:-cu128}}"
-if [ -n "$IS_CUDA" ]; then
-    printf '%s\n' "$CUDA_VARIANT" > "$GPU_BUILD_FILE" 2>/dev/null || true
+# Records the GPU build: written to a new file that then replaces the record,
+# so a run stopped while writing leaves the previous record intact.
+record_gpu_build() {
+    [ "$SAVED_BUILD" = "$1" ] && return 0
+    printf '%s\n' "$1" > "$GPU_BUILD_FILE.tmp" && mv -f "$GPU_BUILD_FILE.tmp" "$GPU_BUILD_FILE" \
+        && [ "$(head -n1 "$GPU_BUILD_FILE" | tr -d '[:space:]')" = "$1" ] && SAVED_BUILD="$1"
+}
+# Before the GPU configuration is reset for the pull, the record must hold the
+# build: a run stopped after the reset then still finds it.
+if [ -n "$IS_CUDA" ] && ! record_gpu_build "$CUDA_VARIANT"; then
+    echo "Error: could not record the GPU build ($CUDA_VARIANT) in $GPU_BUILD_FILE."
+    echo "Nothing was changed. Make the folder writable and run the update again."
+    exit 1
 fi
 # The compute capabilities of the GPUs (see below) are read before the GPU
 # configuration is reset for the pull, so a run stopped while nvidia-smi is
@@ -188,7 +199,10 @@ if [ -n "$IS_CUDA" ]; then
         fi
     fi
     echo "Re-applying the GPU PyTorch index ($CUDA_VARIANT)..."
-    printf '%s\n' "$CUDA_VARIANT" > "$GPU_BUILD_FILE" 2>/dev/null || true
+    if ! record_gpu_build "$CUDA_VARIANT"; then
+        echo "Error: could not record the GPU build ($CUDA_VARIANT) in $GPU_BUILD_FILE."
+        exit 1
+    fi
     # BSD/macOS sed needs a suffix argument for -i
     sed -i.bak "s|whl/cpu|whl/$CUDA_VARIANT|" pyproject.toml
     rm -f pyproject.toml.bak

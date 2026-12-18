@@ -75,8 +75,6 @@ if command -v git &> /dev/null && git rev-parse --is-inside-work-tree &> /dev/nu
     git update-index --no-skip-worktree pyproject.toml 2>/dev/null || true
     git update-index --no-skip-worktree uv.lock 2>/dev/null || true
 fi
-# no GPU build for install/update.sh to put back
-rm -f .ultrasinger-gpu-build
 
 # Ensure PyTorch index is set to CPU in pyproject.toml
 # (restores default if previously changed by a GPU install script)
@@ -117,6 +115,14 @@ uv sync --extra gui --extra scoring --extra potoken
 touch .venv/.ultrasinger-complete
 trap - EXIT
 rm -rf .venv.old "$BACKUP_DIR"
+# The CPU build is installed: no GPU build for install/update.sh to put back
+# (removed only now, so a failed install keeps the record of the GPU build)
+rm -f .ultrasinger-gpu-build 2>/dev/null || true
+if [ -e .ultrasinger-gpu-build ]; then
+    echo "Error: could not remove .ultrasinger-gpu-build - delete it, or the next update"
+    echo "puts the GPU build back."
+    exit 1
+fi
 
 # Set up the PO-token provider (Node.js) for full-quality video downloads
 POT_RC=0

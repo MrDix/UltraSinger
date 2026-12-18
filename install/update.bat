@@ -113,9 +113,14 @@ if defined IS_CUDA if defined ULTRASINGER_PYTORCH_INDEX (
 )
 REM The index the installation had goes back into pyproject.toml before the
 REM GPU is checked: a run stopped during the check leaves a CUDA installation
-REM that the next update recognises.
+REM that the next update recognises. The record of the build must hold it
+REM before the check starts.
 if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX (
-    (echo !CUDA_VARIANT!)> ".ultrasinger-gpu-build" 2>nul
+    call :record_gpu_build
+    if errorlevel 1 (
+        echo Error: could not record the CUDA build ^(!CUDA_VARIANT!^) in .ultrasinger-gpu-build.
+        goto :restore_and_fail
+    )
     powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/cpu','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
 )
 if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX if exist "%~dp0helpers\cuda_variant.bat" (
@@ -151,7 +156,11 @@ if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX if exist "%~dp0helpe
 
 if defined IS_CUDA (
     echo Re-applying the CUDA PyTorch index ^(!CUDA_VARIANT!^)...
-    (echo !CUDA_VARIANT!)> ".ultrasinger-gpu-build" 2>nul
+    call :record_gpu_build
+    if errorlevel 1 (
+        echo Error: could not record the CUDA build ^(!CUDA_VARIANT!^) in .ultrasinger-gpu-build.
+        goto :restore_and_fail
+    )
     powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/(cpu|cu\d+)','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
     findstr /c:"whl/!CUDA_VARIANT!" pyproject.toml >nul 2>&1
     if errorlevel 1 (
@@ -225,6 +234,18 @@ if defined ULTRASINGER_RESTART_GUI (
     exit /b 0
 )
 pause
+exit /b 0
+
+:record_gpu_build
+REM Records CUDA_VARIANT in .ultrasinger-gpu-build: written to a new file that
+REM then replaces the record, so a run stopped while writing leaves the
+REM previous record intact. Exits with 1 when the record does not hold it.
+if "!SAVED_BUILD!"=="!CUDA_VARIANT!" exit /b 0
+(echo !CUDA_VARIANT!)> ".ultrasinger-gpu-build.tmp" 2>nul
+move /y ".ultrasinger-gpu-build.tmp" ".ultrasinger-gpu-build" >nul 2>&1
+findstr /x /c:"!CUDA_VARIANT!" ".ultrasinger-gpu-build" >nul 2>&1
+if errorlevel 1 exit /b 1
+set "SAVED_BUILD=!CUDA_VARIANT!"
 exit /b 0
 
 :read_previous_pyproject

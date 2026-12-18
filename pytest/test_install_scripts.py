@@ -644,6 +644,20 @@ def test_update_ignores_a_missing_or_odd_gpu_build_record(install, content):
 
 
 @needs_bash
+def test_update_changes_nothing_when_it_cannot_record_the_gpu_build(install):
+    """The record must hold the build before the GPU configuration is reset for the pull."""
+    app, run = install
+    _make_cuda(app, "cu126")
+    (app / GPU_BUILD_FILE).mkdir()
+    result, calls = run()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "could not record the GPU build" in result.stdout
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+    assert calls == []
+
+
+@needs_bash
 def test_update_records_the_gpu_build(install, tmp_path):
     app, run = install
     _make_cuda(app)
@@ -923,6 +937,15 @@ def test_linux_cpu_install_forgets_the_gpu_build(linux_install):
     result, calls = run("CPU/linux_cpu.sh")
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (app / GPU_BUILD_FILE).exists()
+
+
+@needs_bash
+def test_linux_cpu_install_that_fails_keeps_the_gpu_build_record(linux_install):
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).write_text("rocm7.2\n", encoding="utf-8")
+    result, calls = run("CPU/linux_cpu.sh", UV_STUB_FAIL_SYNC="1")
+    assert result.returncode != 0
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "rocm7.2"
 
 
 @needs_bash
@@ -1969,6 +1992,18 @@ def test_bat_update_puts_back_the_cuda_build_an_unfinished_update_lost(bat_updat
 
 
 @needs_cmd
+def test_bat_update_stops_when_it_cannot_record_the_cuda_build(bat_update):
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    (app / GPU_BUILD_FILE).mkdir()
+    result, calls = run()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "could not record the CUDA build" in result.stdout
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+
+
+@needs_cmd
 def test_bat_update_keeps_a_cuda_variant_chosen_by_hand(bat_update, tmp_path, stub_uv_exe):
     app, run = bat_update
     _make_cuda(app, "cu126")
@@ -2122,6 +2157,15 @@ def test_bat_cuda_install_picks_the_cuda_build_for_the_gpu(bat_install, tmp_path
     assert (app / "pyproject.toml").read_text(encoding="utf-8") == f'url = "https://download.pytorch.org/whl/{variant}"\n'
     assert _protected(app)
     assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == variant
+
+
+@needs_cmd
+def test_bat_cpu_install_that_fails_keeps_the_cuda_build_record(bat_install):
+    app, run = bat_install
+    (app / GPU_BUILD_FILE).write_text("cu128\n", encoding="utf-8")
+    result, calls = run("CPU/windows_cpu.bat", UV_STUB_FAIL_SYNC="1")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu128"
 
 
 @needs_cmd
