@@ -243,7 +243,7 @@ class TestCheckGpuSupport:
         assert self._check(capability=capability, archs=archs)[0] == "cuda"
 
     def test_gpu_newer_than_the_build_supports_uses_the_cpu(self):
-        """An RTX 50 card with the CUDA 12.6 build."""
+        """A GPU with compute capability 12.0 and the CUDA 12.6 build."""
         assert self._check(capability=(12, 0), archs=("sm_50", "sm_61", "sm_75", "sm_86", "sm_90"))[0] == "cpu"
 
     @pytest.mark.parametrize("archs", [(), ("",), ("compute_90",)])

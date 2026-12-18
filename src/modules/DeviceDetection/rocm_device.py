@@ -64,7 +64,36 @@ def list_rocm_devices() -> list[dict] | None:
     return None
 
 
-def select_rocm_device(environ=None) -> dict | None:
+# Where the amdgpu kernel driver lists the devices it offers to ROCm
+_KFD_NODES = "/sys/class/kfd/kfd/topology/nodes"
+
+# Options with which no conversion runs, so that no GPU has to be chosen
+_NO_CONVERSION_OPTIONS = ("-h", "--help", "--force_cpu")
+
+
+def kfd_gpu_count(nodes_dir: str = _KFD_NODES) -> int | None:
+    """How many GPUs the amdgpu kernel driver offers to ROCm (nodes with a
+    "gfx" target; the processor is a node without one), read from its files
+    without starting the GPU runtime; None when that cannot be told."""
+    try:
+        names = os.listdir(nodes_dir)
+    except OSError:
+        return None
+    count = 0
+    for name in names:
+        try:
+            with open(os.path.join(nodes_dir, name, "properties"), encoding="ascii", errors="replace") as file:
+                for line in file:
+                    key, _, value = line.strip().partition(" ")
+                    if key == "gfx_target_version":
+                        count += value.strip() not in ("", "0")
+                        break
+        except OSError:
+            continue
+    return count
+
+
+def select_rocm_device(environ=None, argv=None) -> dict | None:
     """With the ROCm build and several GPUs, make only one visible
     (HIP_VISIBLE_DEVICES in ``environ``, default ``os.environ``): the one
     with the most memory among those the build supports, or among all when
@@ -72,11 +101,19 @@ def select_rocm_device(environ=None) -> dict | None:
     used).
 
     Returns the chosen device, or None when nothing was chosen: another build
-    of PyTorch, a visibility variable set by the user, or fewer than two GPUs.
+    of PyTorch, a visibility variable set by the user, command-line options
+    ``argv`` with which no conversion runs (help, --force_cpu), or fewer than
+    two GPUs. The child process that lists the GPUs only starts when the
+    kernel driver offers several of them (or cannot tell).
     Call it before anything uses the GPU.
     """
     environ = os.environ if environ is None else environ
     if not is_rocm_build() or any(environ.get(name) for name in VISIBILITY_VARIABLES):
+        return None
+    if argv is not None and any(arg in _NO_CONVERSION_OPTIONS for arg in argv):
+        return None
+    gpus = kfd_gpu_count()
+    if gpus is not None and gpus < 2:
         return None
     devices = list_rocm_devices()
     if devices is None:

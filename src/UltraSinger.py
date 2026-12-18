@@ -30,7 +30,7 @@ if sys.platform == "win32":
 # most memory. Must run before anything initializes the GPU.
 from modules.DeviceDetection.rocm_device import select_rocm_device
 
-select_rocm_device()
+select_rocm_device(argv=sys.argv[1:])
 
 import librosa
 import soundfile as sf

@@ -120,12 +120,20 @@ PULLED=1
 
 if [ -n "$IS_CUDA" ]; then
     # The default CUDA build no longer runs on every GPU it used to: an older
-    # GPU moves to the build that still has kernels for it
+    # GPU moves to the build that still has kernels for it, and a GPU newer
+    # than the cu126 build supports moves to cu128. A cu126 chosen by hand for
+    # a GPU both builds support stays.
     if [ "$CUDA_VARIANT" = "cu128" ] && [ -f "$SCRIPT_DIR/helpers/cuda_variant.sh" ]; then
         CUDA_VARIANT="$(bash "$SCRIPT_DIR/helpers/cuda_variant.sh")"
         CUDA_VARIANT="${CUDA_VARIANT:-cu128}"
         if [ "$CUDA_VARIANT" != "cu128" ]; then
             echo "This GPU needs the $CUDA_VARIANT build of PyTorch (the cu128 build no longer supports it)."
+        fi
+    elif [ "$CUDA_VARIANT" = "cu126" ] && [ -f "$SCRIPT_DIR/helpers/cuda_variant.sh" ]; then
+        HIGHEST_CAPABILITY="$(bash "$SCRIPT_DIR/helpers/cuda_variant.sh" --capability)"
+        if [ -n "$HIGHEST_CAPABILITY" ] && [ "$HIGHEST_CAPABILITY" -gt 90 ]; then
+            CUDA_VARIANT="cu128"
+            echo "This GPU needs the cu128 build of PyTorch (the cu126 build does not support it)."
         fi
     fi
     echo "Re-applying the GPU PyTorch index ($CUDA_VARIANT)..."

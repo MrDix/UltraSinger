@@ -361,6 +361,9 @@ case "$BUILD" in
         echo "prints that there are no cuda devices instead, check that the amdgpu"
         echo "kernel driver is loaded and that your user is in the groups \"render\""
         echo "and \"video\" (sudo usermod -aG render,video \$USER, then log in again)."
+        echo "The ROCm build does not support every AMD GPU. If UltraSinger prints"
+        echo "that the installed PyTorch build does not support the GPU, it runs on the"
+        echo "CPU: install the smaller CPU build with install/auto_install.sh --cpu."
         echo "With several AMD GPUs the one with the most memory is used; set"
         echo "HIP_VISIBLE_DEVICES=<number> to pick another one."
         ;;

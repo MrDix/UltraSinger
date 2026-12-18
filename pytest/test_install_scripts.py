@@ -325,12 +325,13 @@ exit 0
 """
 UV_STUB_SWITCHES = ("UV_STUB_FAIL_UPGRADE", "UV_STUB_FAIL_LOCK", "UV_STUB_FAIL_SYNC", "UV_STUB_LOCK_PARTIAL")
 
-# nvidia-smi of a machine with the GPU $SMI_CC / $SMI_CUDA describe, or (SMI_NONE) without an NVIDIA GPU
+# nvidia-smi of a machine with the GPU $SMI_CC / $SMI_CUDA describe (SMI_CC "6.1 8.6": one line per GPU),
+# or (SMI_NONE) without an NVIDIA GPU
 STUB_NVIDIA_SMI = """#!/bin/bash
 [ -n "$SMI_NONE" ] && exit 9
 case "$*" in
     *name,memory.total*) echo "NVIDIA Test GPU, 8192" ;;
-    *compute_cap*) echo "${SMI_CC:-8.6}" ;;
+    *compute_cap*) printf '%s\n' ${SMI_CC:-8.6} ;;
     "") echo "| NVIDIA-SMI 999.99    Driver Version: 999.99    CUDA Version: ${SMI_CUDA:-13.0} |" ;;
 esac
 """
@@ -516,6 +517,31 @@ def test_update_moves_a_gpu_the_default_cuda_build_no_longer_supports(install, t
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
     assert ("needs the cu126 build" in result.stdout) == (variant == "cu126")
+    assert _protected(app)
+
+
+@needs_bash
+@pytest.mark.parametrize("cc, variant", [("6.1 8.6", "cu128"), ("8.6 6.1", "cu128"), ("6.1 7.0", "cu126")])
+def test_update_decides_by_the_newest_of_several_gpus(install, tmp_path, cc, variant):
+    """PyTorch takes the fastest GPU as its first device, whatever order nvidia-smi lists them in."""
+    app, run = install
+    _make_cuda(app)
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_bash
+@pytest.mark.parametrize("cc, variant", [("10.0", "cu128"), ("12.0", "cu128"), ("9.0", "cu126"), ("7.0", "cu126")])
+def test_update_moves_a_cu126_install_on_a_gpu_that_build_does_not_support(install, tmp_path, cc, variant):
+    app, run = install
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("needs the cu128 build" in result.stdout) == (variant == "cu128")
     assert _protected(app)
 
 
@@ -1615,10 +1641,11 @@ def test_bat_update_cuda_install_keeps_its_cuda_variant(bat_update):
 
 
 def _old_gpu_path(tmp_path: Path, compute_cap: str) -> str:
-    """A PATH on which nvidia-smi reports the given compute capability."""
+    """A PATH on which nvidia-smi reports the given compute capability ("6.1 8.6": one line per GPU)."""
     smi = tmp_path / "smi"
     smi.mkdir()
-    (smi / "nvidia-smi.bat").write_bytes(f"@echo off\r\necho {compute_cap}\r\n".encode())
+    lines = "".join(f"echo {cc}\r\n" for cc in compute_cap.split())
+    (smi / "nvidia-smi.bat").write_bytes(f"@echo off\r\n{lines}".encode())
     return f"{smi}{os.pathsep}{os.environ['PATH']}"
 
 
@@ -1640,6 +1667,31 @@ def test_bat_update_moves_a_gpu_the_default_cuda_build_no_longer_supports(bat_up
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
     assert ("needs the cu126 build" in result.stdout) == (variant == "cu126")
+    assert _protected(app)
+
+
+@needs_cmd
+@pytest.mark.parametrize("cc, variant", [("6.1 8.6", "cu128"), ("8.6 6.1", "cu128"), ("6.1 7.0", "cu126")])
+def test_bat_update_decides_by_the_newest_of_several_gpus(bat_update, tmp_path, stub_uv_exe, cc, variant):
+    app, run = bat_update
+    _make_cuda(app)
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, cc)}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_cmd
+@pytest.mark.parametrize("cc, variant", [("12.0", "cu128"), ("9.0", "cu126"), ("6.1", "cu126")])
+def test_bat_update_moves_a_cu126_install_on_a_gpu_that_build_does_not_support(bat_update, tmp_path, stub_uv_exe,
+                                                                               cc, variant):
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, cc)}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("needs the cu128 build" in result.stdout) == (variant == "cu128")
     assert _protected(app)
 
 

@@ -689,10 +689,6 @@ class TranscribeWithWhisperReleasesModelsTest(unittest.TestCase):
         self.assertIsNone(models[0]())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class WhisperOnRocmTest(unittest.TestCase):
     """With the ROCm (AMD) build of PyTorch the Whisper model, which runs in
     CTranslate2, uses the CPU with int8; the alignment keeps the GPU."""
@@ -782,3 +778,7 @@ class WhisperComputeTypeTest(unittest.TestCase):
             self.assertEqual(whisper_device("cpu", None), ("cpu", "int8"))
             self.assertEqual(whisper_device("cuda", "float32"), ("cuda", "float32"))
         asked.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

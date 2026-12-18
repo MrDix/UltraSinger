@@ -14,12 +14,13 @@ CARD = {"index": 0, "name": "Example Graphics Card", "memory": 16 * GB, "support
 INTEGRATED = {"index": 1, "name": "Example Processor Graphics", "memory": 2 * GB, "supported": False}
 
 
-def _select(devices, environ=None, rocm=True):
+def _select(devices, environ=None, rocm=True, argv=None, kfd_gpus=None):
     environ = {} if environ is None else environ
     with patch.object(rocm_device, "is_rocm_build", return_value=rocm), \
+            patch.object(rocm_device, "kfd_gpu_count", return_value=kfd_gpus), \
             patch.object(rocm_device, "list_rocm_devices", return_value=devices) as listed, \
             patch("builtins.print") as printed:
-        chosen = select_rocm_device(environ)
+        chosen = select_rocm_device(environ, argv)
     return chosen, environ, listed, " ".join(str(call.args[0]) for call in printed.call_args_list)
 
 
@@ -82,6 +83,27 @@ class TestSelectRocmDevice:
         assert chosen is None and environ == {}
         listed.assert_not_called()
 
+    @pytest.mark.parametrize("argv", [["-h"], ["--help"], ["-i", "song.mp3", "--force_cpu"]])
+    def test_no_child_process_when_no_conversion_runs_on_the_gpu(self, argv):
+        chosen, environ, listed, _ = _select([CARD, INTEGRATED], argv=argv)
+        assert chosen is None and environ == {}
+        listed.assert_not_called()
+
+    def test_a_conversion_chooses(self):
+        chosen, environ, _, _ = _select([CARD, INTEGRATED], argv=["-i", "song.mp3"])
+        assert chosen == CARD and environ == {"HIP_VISIBLE_DEVICES": "0"}
+
+    @pytest.mark.parametrize("kfd_gpus", [0, 1])
+    def test_no_child_process_when_the_driver_offers_fewer_than_two_gpus(self, kfd_gpus):
+        chosen, environ, listed, _ = _select([CARD, INTEGRATED], kfd_gpus=kfd_gpus)
+        assert chosen is None and environ == {}
+        listed.assert_not_called()
+
+    def test_the_driver_offers_two_gpus(self):
+        chosen, _, listed, _ = _select([CARD, INTEGRATED], kfd_gpus=2)
+        assert chosen == CARD
+        listed.assert_called_once()
+
     def test_devices_that_cannot_be_listed(self):
         chosen, environ, _, said = _select(None)
         assert chosen is None and environ == {}
@@ -130,3 +152,26 @@ class TestListRocmDevices:
     @pytest.mark.parametrize("error", [subprocess.TimeoutExpired("python", 1), OSError("no python")])
     def test_a_child_process_that_fails_or_hangs(self, error):
         assert self._run(error=error)[0] is None
+
+
+class TestKfdGpuCount:
+    @staticmethod
+    def _node(nodes, name, properties):
+        node = nodes / name
+        node.mkdir(parents=True)
+        (node / "properties").write_text(properties, encoding="ascii")
+
+    def test_counts_the_nodes_with_a_gfx_target(self, tmp_path):
+        self._node(tmp_path, "0", "cpu_cores_count 16\nsimd_count 0\ngfx_target_version 0\n")
+        self._node(tmp_path, "1", "cpu_cores_count 0\nsimd_count 128\ngfx_target_version 120001\n")
+        self._node(tmp_path, "2", "cpu_cores_count 0\nsimd_count 4\ngfx_target_version 100306\n")
+        assert rocm_device.kfd_gpu_count(str(tmp_path)) == 2
+
+    def test_one_card(self, tmp_path):
+        self._node(tmp_path, "0", "gfx_target_version 0\n")
+        self._node(tmp_path, "1", "gfx_target_version 120001\n")
+        (tmp_path / "2").mkdir()  # a node without its file
+        assert rocm_device.kfd_gpu_count(str(tmp_path)) == 1
+
+    def test_no_driver_files(self, tmp_path):
+        assert rocm_device.kfd_gpu_count(str(tmp_path / "missing")) is None
