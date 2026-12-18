@@ -58,7 +58,12 @@ def ctranslate2_device(device: str) -> str:
 def gpu_index() -> int:
     """The GPU the models run on: GPU 0, or the GPU check_gpu_support chose
     when the installed PyTorch build does not support GPU 0."""
-    return torch.cuda.current_device() if torch.cuda.is_available() else 0
+    if not torch.cuda.is_available():
+        return 0
+    try:
+        return torch.cuda.current_device()
+    except (AssertionError, RuntimeError):  # no CUDA in this build, or a GPU in an error state
+        return 0
 
 
 def gpu_unusable() -> bool:

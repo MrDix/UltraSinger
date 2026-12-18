@@ -30,6 +30,12 @@ def _gpu_props(vram_gb: float):
 class TestAutoWhisperBatchSize:
     """VRAM-based scaling: 16 on 8+ GB, 8 on 6 GB, 4 on 4 GB cards."""
 
+    @pytest.fixture(autouse=True)
+    def _gpu_0(self):
+        """GPU 0 is the current device, also with a PyTorch build without CUDA."""
+        with patch("torch.cuda.current_device", return_value=0):
+            yield
+
     def test_cpu_keeps_historic_default(self):
         assert auto_whisper_batch_size("cpu") == 16
 
@@ -94,6 +100,11 @@ class TestGpuIndex:
 
     def test_no_gpu(self):
         with patch("torch.cuda.is_available", return_value=False):
+            assert device_detection.gpu_index() == 0
+
+    def test_a_build_without_cuda(self):
+        with patch("torch.cuda.is_available", return_value=True), \
+                patch("torch.cuda.current_device", side_effect=AssertionError("Torch not compiled with CUDA enabled")):
             assert device_detection.gpu_index() == 0
 
     def test_the_gpu_the_start_chose(self):
