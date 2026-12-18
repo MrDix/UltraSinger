@@ -62,7 +62,7 @@ def gpu_index() -> int:
         return 0
     try:
         return torch.cuda.current_device()
-    except (AssertionError, RuntimeError):  # no CUDA in this build, or a GPU in an error state
+    except AssertionError:  # a PyTorch build without CUDA
         return 0
 
 
