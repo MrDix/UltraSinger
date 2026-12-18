@@ -12,8 +12,8 @@ need to update. It pulls the latest changes, upgrades `yt-dlp` to its newest
 release, syncs dependencies (without rebuilding the venv), refreshes the
 PO-token provider, and handles the protected `pyproject.toml`/`uv.lock` of a
 GPU install transparently (keeping the variant of the PyTorch index you use:
-`cu128`, `cu126` or `rocm7.2`). You
-never need to re-run `auto_install` — that is for the first-time install only.
+`cu128`, `cu126` or `rocm7.2`, unless the GPU needs the other CUDA build).
+You never need to re-run `auto_install` — that is for the first-time install only.
 
 Install and update always lock the newest `yt-dlp`: video platforms change
 their internals often, so the version pinned in `uv.lock` soon fails to
