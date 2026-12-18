@@ -112,9 +112,19 @@ if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX if exist "%~dp0helpe
         set "CUDA_VARIANT=cu126"
         echo This GPU needs the cu126 build of PyTorch ^(the cu128 build no longer supports it^).
     )
+    REM The move must leave no GPU without kernels: with a GPU older than
+    REM compute capability 7.5 beside it, cu126 stays: UltraSinger then runs
+    REM on the GPU the build supports.
     if "!PREVIOUS_VARIANT!"=="cu126" if !CUDA_CAPABILITY! GTR 90 (
-        set "CUDA_VARIANT=cu128"
-        echo This GPU needs the cu128 build of PyTorch ^(the cu126 build does not support it^).
+        if !CUDA_LOWEST_CAPABILITY! GEQ 75 (
+            set "CUDA_VARIANT=cu128"
+            echo This GPU needs the cu128 build of PyTorch ^(the cu126 build does not support it^).
+        ) else (
+            echo Note: the cu126 build of PyTorch is kept for the older GPU of this machine
+            echo ^(another GPU is older than compute capability 7.5 or did not report it^); it
+            echo does not support the newest one. To use the newest GPU, run the update again after
+            echo   set ULTRASINGER_PYTORCH_INDEX=cu128
+        )
     )
 )
 

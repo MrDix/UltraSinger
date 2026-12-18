@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -543,6 +544,51 @@ def test_update_moves_a_cu126_install_on_a_gpu_that_build_does_not_support(insta
     assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
     assert ("needs the cu128 build" in result.stdout) == (variant == "cu128")
     assert _protected(app)
+
+
+@needs_bash
+@pytest.mark.parametrize("cc, variant", [("12.0 7.5", "cu128"), ("12.0 6.1", "cu126"), ("6.1 12.0", "cu126"),
+                                         ("12.0 N/A", "cu126")])
+def test_update_moves_a_cu126_install_only_when_every_gpu_keeps_its_kernels(install, tmp_path, cc, variant):
+    """With a GPU older than compute capability 7.5 beside the new one, cu126 stays: it runs on the older GPU."""
+    app, run = install
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("kept for the older GPU" in result.stdout) == (variant == "cu126")
+    assert ("ULTRASINGER_PYTORCH_INDEX=cu128" in result.stdout) == (variant == "cu126")
+
+
+def _run_cuda_variant(tmp_path: Path, smi: str, *args: str, **extra) -> subprocess.CompletedProcess:
+    bin_dir = tmp_path / "bin"
+    _write_script(bin_dir / "nvidia-smi", smi)
+    env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", **extra)
+    env.pop("ULTRASINGER_PYTORCH_INDEX", None)
+    return subprocess.run([BASH, str(INSTALL / "helpers/cuda_variant.sh"), *args], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100)
+
+
+@needs_bash
+@pytest.mark.parametrize("args, cc, printed", [(["--capability"], "6.1 12.0", "120"),
+                                               (["--lowest-capability"], "12.0 6.1", "61"),
+                                               (["--lowest-capability"], "12.0 N/A", ""),
+                                               ([], "6.1 7.0", "cu126")])
+def test_cuda_variant_reports_the_capabilities_of_several_gpus(tmp_path, args, cc, printed):
+    result = _run_cuda_variant(tmp_path, STUB_NVIDIA_SMI, *args, SMI_CC=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == printed
+
+
+@needs_bash
+def test_cuda_variant_stops_waiting_for_an_nvidia_smi_that_does_not_answer(tmp_path):
+    """A driver whose nvidia-smi does not answer must not hold up the update: after 30 s it counts as unknown."""
+    started = time.monotonic()
+    result = _run_cuda_variant(tmp_path, "#!/bin/bash\nexec sleep 120\n", "--capability")
+    assert time.monotonic() - started < 90
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == ""
 
 
 @needs_bash
@@ -1728,6 +1774,41 @@ def test_bat_update_moves_a_cu126_install_on_a_gpu_that_build_does_not_support(b
     assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
     assert ("needs the cu128 build" in result.stdout) == (variant == "cu128")
     assert _protected(app)
+
+
+@needs_cmd
+@pytest.mark.parametrize("cc, variant", [("12.0 7.5", "cu128"), ("12.0 6.1", "cu126"), ("6.1 12.0", "cu126"),
+                                         ("12.0 N/A", "cu126")])
+def test_bat_update_moves_a_cu126_install_only_when_every_gpu_keeps_its_kernels(bat_update, tmp_path, stub_uv_exe,
+                                                                               cc, variant):
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, cc)}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("kept for the older GPU" in result.stdout) == (variant == "cu126")
+    assert ("set ULTRASINGER_PYTORCH_INDEX=cu128" in result.stdout) == (variant == "cu126")
+
+
+@needs_cmd
+def test_bat_cuda_variant_stops_waiting_for_an_nvidia_smi_that_does_not_answer(tmp_path):
+    """A driver whose nvidia-smi does not answer must not hold up the update: after 30 s it counts as unknown."""
+    smi = tmp_path / "smi"
+    smi.mkdir()
+    (smi / "nvidia-smi.bat").write_bytes(b"@echo off\r\nping -n 120 127.0.0.1 >nul\r\necho 6.1\r\n")
+    helper = tmp_path / "cuda_variant.bat"
+    helper.write_bytes((INSTALL / "helpers/cuda_variant.bat").read_bytes().replace(b"\r\n", b"\n")
+                       .replace(b"\n", b"\r\n"))
+    probe = tmp_path / "probe.bat"
+    probe.write_bytes(f'@echo off\r\ncall "{helper}"\r\necho VARIANT=%CUDA_VARIANT% CAP=%CUDA_CAPABILITY%\r\n'.encode())
+    env = dict(os.environ, PATH=f"{smi}{os.pathsep}{os.environ['PATH']}")
+    env.pop("ULTRASINGER_PYTORCH_INDEX", None)
+    started = time.monotonic()
+    result = subprocess.run(["cmd", "/c", str(probe)], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, timeout=100)
+    assert time.monotonic() - started < 90
+    assert "VARIANT=cu128 CAP=0" in result.stdout, result.stdout + result.stderr
 
 
 @needs_cmd

@@ -6,23 +6,46 @@
 # With several GPUs the newest one decides: PyTorch takes the fastest GPU as
 # its first device. A compute capability nvidia-smi cannot report gives cu128.
 #
-#   cuda_variant.sh --capability   prints the highest compute capability
-#                                  instead, as 75 for 7.5 (empty when unknown)
+#   cuda_variant.sh --capability         prints the highest compute capability
+#                                        instead, as 75 for 7.5 (empty when
+#                                        unknown)
+#   cuda_variant.sh --lowest-capability  prints the lowest one (empty when
+#                                        unknown for any GPU)
+# nvidia-smi gets 30 seconds to answer; a driver that does not answer counts as
+# an unknown compute capability.
 mode="$1"
 highest=""
+lowest=""
+unknown=""
+query_gpus() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout -k 5 30 nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null
+    else
+        nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null
+    fi
+}
 while IFS= read -r line; do
+    [ -n "$line" ] || continue
     major="$(printf '%s' "$line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1/p')"
     minor="$(printf '%s' "$line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\2/p')"
-    [ -n "$major" ] || continue
+    if [ -z "$major" ]; then
+        unknown=1
+        continue
+    fi
     value=$((major * 10 + minor))
     if [ -z "$highest" ] || [ "$value" -gt "$highest" ]; then
         highest="$value"
     fi
-done <<EOF
-$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null)
-EOF
+    if [ -z "$lowest" ] || [ "$value" -lt "$lowest" ]; then
+        lowest="$value"
+    fi
+done <<EOF2
+$(query_gpus)
+EOF2
 if [ "$mode" = "--capability" ]; then
     echo "$highest"
+elif [ "$mode" = "--lowest-capability" ]; then
+    [ -n "$unknown" ] || echo "$lowest"
 elif [ -n "$highest" ] && [ "$highest" -lt 75 ]; then
     echo cu126
 else

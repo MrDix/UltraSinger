@@ -140,10 +140,21 @@ if [ -n "$IS_CUDA" ]; then
             echo "This GPU needs the $CUDA_VARIANT build of PyTorch (the cu128 build no longer supports it)."
         fi
     elif [ "$CUDA_VARIANT" = "cu126" ] && [ -f "$SCRIPT_DIR/helpers/cuda_variant.sh" ]; then
+        # The move must leave no GPU without kernels: with a GPU older than
+        # compute capability 7.5 beside it, cu126 stays (UltraSinger then runs
+        # on the GPU the build supports).
         HIGHEST_CAPABILITY="$(bash "$SCRIPT_DIR/helpers/cuda_variant.sh" --capability)"
         if [ -n "$HIGHEST_CAPABILITY" ] && [ "$HIGHEST_CAPABILITY" -gt 90 ]; then
-            CUDA_VARIANT="cu128"
-            echo "This GPU needs the cu128 build of PyTorch (the cu126 build does not support it)."
+            LOWEST_CAPABILITY="$(bash "$SCRIPT_DIR/helpers/cuda_variant.sh" --lowest-capability)"
+            if [ -n "$LOWEST_CAPABILITY" ] && [ "$LOWEST_CAPABILITY" -ge 75 ]; then
+                CUDA_VARIANT="cu128"
+                echo "This GPU needs the cu128 build of PyTorch (the cu126 build does not support it)."
+            else
+                echo "Note: the cu126 build of PyTorch is kept for the older GPU of this machine"
+                echo "(another GPU is older than compute capability 7.5 or did not report it); it"
+                echo "does not support the newest one. To use the newest GPU, run the update with"
+                echo "ULTRASINGER_PYTORCH_INDEX=cu128 install/update.sh"
+            fi
         fi
     fi
     echo "Re-applying the GPU PyTorch index ($CUDA_VARIANT)..."

@@ -12,7 +12,8 @@ need to update. It pulls the latest changes, upgrades `yt-dlp` to its newest
 release, syncs dependencies (without rebuilding the venv), refreshes the
 PO-token provider, and handles the protected `pyproject.toml`/`uv.lock` of a
 GPU install transparently (keeping the variant of the PyTorch index you use:
-`cu128`, `cu126` or `rocm7.2`, unless the GPU needs the other CUDA build;
+`cu128`, `cu126` or `rocm7.2`, unless the GPU needs the other CUDA build -
+`cu126` stays while a GPU older than compute capability 7.5 is in the machine;
 `ULTRASINGER_PYTORCH_INDEX` chooses it by hand for the update too). On Linux
 the move of an older GPU to `cu126` takes a second run of `update.sh`: the
 update that brings it still runs the previous script.
