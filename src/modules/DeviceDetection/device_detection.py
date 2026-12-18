@@ -192,8 +192,8 @@ def is_out_of_memory(error: BaseException) -> bool:
             or "not enough memory" in message)
 
 
-def _unsupported_by_this_build() -> str | None:
-    """Why the installed build of PyTorch cannot run on GPU 0, or None when it
+def _unsupported_by_this_build(index: int = 0) -> str | None:
+    """Why the installed build of PyTorch cannot run on GPU ``index``, or None when it
     can (or when that cannot be told). Each build has kernels for some GPU
     generations only: the CUDA 12.8 build starts at compute capability 7.5,
     the CUDA 12.6 build ends at 9.0, and the ROCm build lists the "gfx"
@@ -201,7 +201,7 @@ def _unsupported_by_this_build() -> str | None:
     usually not among them)."""
     if is_rocm():
         try:
-            architecture = str(getattr(torch.cuda.get_device_properties(0), "gcnArchName", None) or "").split(":")[0]
+            architecture = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", None) or "").split(":")[0]
             built_for = [arch for arch in torch.cuda.get_arch_list() if arch.startswith("gfx")]
         except (RuntimeError, AssertionError, ValueError):
             return None
@@ -209,7 +209,7 @@ def _unsupported_by_this_build() -> str | None:
             return None
         return f"architecture {architecture}, the build is for {', '.join(built_for)}"
     try:
-        major, minor = torch.cuda.get_device_capability(0)
+        major, minor = torch.cuda.get_device_capability(index)
         built_for = [int(arch[3:]) for arch in torch.cuda.get_arch_list()
                      if arch.startswith("sm_") and arch[3:].isdigit()]
     except (RuntimeError, AssertionError, ValueError):
@@ -223,6 +223,18 @@ def _unsupported_by_this_build() -> str | None:
             f"{', '.join(f'{arch // 10}.{arch % 10}' for arch in sorted(built_for))}")
 
 
+def _first_supported_gpu() -> int | None:
+    """The first GPU after GPU 0 that the installed PyTorch build supports, or None."""
+    try:
+        count = torch.cuda.device_count()
+    except (RuntimeError, AssertionError):
+        return None
+    for index in range(1, count):
+        if _unsupported_by_this_build(index) is None:
+            return index
+    return None
+
+
 def __check_pytorch_support():
     pytorch_gpu_supported = torch.cuda.is_available()
     if not pytorch_gpu_supported:
@@ -230,19 +242,29 @@ def __check_pytorch_support():
             f"{ULTRASINGER_HEAD} {blue_highlighted('pytorch')} - there are no {red_highlighted('cuda')} devices available -> Using {red_highlighted('cpu')}."
         )
     else:
-        gpu_name = torch.cuda.get_device_name(0)
+        index = 0
+        gpu_name = torch.cuda.get_device_name(index)
         unsupported = _unsupported_by_this_build()
         if unsupported:
-            global _gpu_unusable
-            _gpu_unusable = True
-            print(
-                f"{ULTRASINGER_HEAD} {red_highlighted('Warning:')} the installed PyTorch build does not support "
-                f"the GPU {blue_highlighted(gpu_name)} ({unsupported}). Run the update script (install/update) "
-                f"or the installer (install/auto_install) to get the build for this GPU, if there is one "
-                f"-> Using {red_highlighted('cpu')}."
-            )
-            return False
-        gpu_properties = torch.cuda.get_device_properties(0)
+            # With several GPUs the build may have been chosen for another one
+            # (the installer goes by the newest): the PyTorch models use that
+            other = _first_supported_gpu()
+            if other is None:
+                global _gpu_unusable
+                _gpu_unusable = True
+                print(
+                    f"{ULTRASINGER_HEAD} {red_highlighted('Warning:')} the installed PyTorch build does not support "
+                    f"the GPU {blue_highlighted(gpu_name)} ({unsupported}). Run the update script (install/update) "
+                    f"or the installer (install/auto_install) to get the build for this GPU, if there is one "
+                    f"-> Using {red_highlighted('cpu')}."
+                )
+                return False
+            torch.cuda.set_device(other)
+            print(f"{ULTRASINGER_HEAD} The installed PyTorch build does not support the GPU "
+                  f"{blue_highlighted(gpu_name)} ({unsupported}) - the PyTorch models use GPU {other}.")
+            index = other
+            gpu_name = torch.cuda.get_device_name(index)
+        gpu_properties = torch.cuda.get_device_properties(index)
         gpu_vram = round(gpu_properties.total_memory / 1024 ** 3, 2)  # Convert bytes to GB and round to 2 decimal places
         backend = " (ROCm)" if is_rocm() else ""
         print(f"{ULTRASINGER_HEAD} Found GPU: {blue_highlighted(gpu_name)}{backend} VRAM: {blue_highlighted(gpu_vram)} GB.")

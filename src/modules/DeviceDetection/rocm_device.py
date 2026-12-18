@@ -106,7 +106,7 @@ def select_rocm_device(environ=None, argv=None) -> dict | None:
 
     Returns the chosen device, or None when nothing was chosen: another build
     of PyTorch, a visibility variable set by the user, command-line options
-    ``argv`` with which no conversion runs (help, --force_cpu), or fewer than
+    ``argv`` with which no conversion runs (none, help, --force_cpu), or fewer than
     two GPUs. The child process that lists the GPUs only starts when the
     kernel driver offers several of them (or cannot tell).
     Call it before anything uses the GPU.
@@ -114,7 +114,8 @@ def select_rocm_device(environ=None, argv=None) -> dict | None:
     environ = os.environ if environ is None else environ
     if not is_rocm_build() or any(environ.get(name) for name in VISIBILITY_VARIABLES):
         return None
-    if argv is not None and any(arg in _NO_CONVERSION_OPTIONS for arg in argv):
+    # Without options UltraSinger only prints its help
+    if argv is not None and (not argv or any(arg in _NO_CONVERSION_OPTIONS for arg in argv)):
         return None
     gpus = kfd_gpu_count()
     if gpus is not None and gpus < 2:

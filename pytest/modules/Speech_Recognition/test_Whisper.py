@@ -2,6 +2,9 @@
 
 import unittest
 from unittest.mock import patch, MagicMock
+
+import pytest
+
 from src.modules.Speech_Recognition.TranscribedData import TranscribedData
 from src.modules.Speech_Recognition.Whisper import (
     convert_to_transcribed_data,
@@ -11,6 +14,16 @@ from src.modules.Speech_Recognition.Whisper import (
     transcribe_with_whisper,
     WhisperModel,
 )
+
+
+@pytest.fixture(autouse=True)
+def _cuda_build(monkeypatch):
+    """Every test starts from a CUDA build of PyTorch, also where the ROCm build is
+    installed (Whisper then leaves the GPU); the ROCm tests set torch.version.hip themselves."""
+    import torch
+
+    monkeypatch.setattr(torch.version, "hip", None, raising=False)
+
 
 class ConvertToTranscribedDataTest(unittest.TestCase):
     def test_convert_to_transcribed_data(self):

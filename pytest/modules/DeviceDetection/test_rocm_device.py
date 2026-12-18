@@ -83,7 +83,7 @@ class TestSelectRocmDevice:
         assert chosen is None and environ == {}
         listed.assert_not_called()
 
-    @pytest.mark.parametrize("argv", [["-h"], ["--help"], ["-i", "song.mp3", "--force_cpu"]])
+    @pytest.mark.parametrize("argv", [[], ["-h"], ["--help"], ["-i", "song.mp3", "--force_cpu"]])
     def test_no_child_process_when_no_conversion_runs_on_the_gpu(self, argv):
         chosen, environ, listed, _ = _select([CARD, INTEGRATED], argv=argv)
         assert chosen is None and environ == {}

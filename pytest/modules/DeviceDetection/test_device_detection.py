@@ -14,6 +14,13 @@ from modules.DeviceDetection.device_detection import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _cuda_build(monkeypatch):
+    """Every test starts from a CUDA build of PyTorch, also where the ROCm build is
+    installed; the ROCm tests set torch.version.hip themselves (``_rocm``)."""
+    monkeypatch.setattr(torch.version, "hip", None, raising=False)
+
+
 def _gpu_props(vram_gb: float):
     props = MagicMock()
     props.total_memory = int(vram_gb * 1024 ** 3)
@@ -171,13 +178,19 @@ class TestCheckGpuSupport:
 
     @staticmethod
     def _check(capability=(8, 6), archs=("sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120"), available=True,
-               architecture=None):
+               architecture=None, others=()):
+        """``others``: the compute capabilities of further GPUs after GPU 0."""
         properties = _gpu_props(16.0)
         properties.gcnArchName = architecture
+        capabilities = [capability, *others]
+        current = [0]
         with patch("torch.cuda.is_available", return_value=available), \
-                patch("torch.cuda.get_device_name", return_value="Test GPU"), \
+                patch("torch.cuda.device_count", return_value=len(capabilities)), \
+                patch("torch.cuda.current_device", side_effect=lambda: current[0]), \
+                patch("torch.cuda.set_device", side_effect=lambda index: current.__setitem__(0, index)), \
+                patch("torch.cuda.get_device_name", side_effect=lambda index=0: f"Test GPU {index}"), \
                 patch("torch.cuda.get_device_properties", return_value=properties), \
-                patch("torch.cuda.get_device_capability", return_value=capability), \
+                patch("torch.cuda.get_device_capability", side_effect=lambda index=0: capabilities[index]), \
                 patch("torch.cuda.get_arch_list", return_value=list(archs)), \
                 patch.object(device_detection, "_enable_deterministic_mode") as deterministic, \
                 patch.dict("os.environ"), patch("builtins.print") as printed:
@@ -241,6 +254,20 @@ class TestCheckGpuSupport:
         ((6, 1), ("sm_50", "sm_60", "sm_61", "sm_70")), ((5, 2), ("sm_50", "sm_60"))])
     def test_gpu_the_build_supports(self, capability, archs):
         assert self._check(capability=capability, archs=archs)[0] == "cuda"
+
+    def test_another_gpu_the_build_supports(self):
+        """The installer chose the build for the newest GPU; PyTorch lists an older one first."""
+        device, deterministic, said = self._check(capability=(6, 1), others=((7, 0), (8, 6)))
+        assert device == "cuda"
+        deterministic.assert_called_once()
+        assert "does not support the GPU" in said and "Test GPU 0" in said and "use GPU 2" in said
+        assert "Found GPU" in said and "Test GPU 2" in said
+        assert not device_detection.gpu_unusable()
+
+    def test_no_other_gpu_the_build_supports(self):
+        device, _, said = self._check(capability=(6, 1), others=((7, 0),))
+        assert device == "cpu" and "install/update" in said
+        assert device_detection.gpu_unusable()
 
     def test_gpu_newer_than_the_build_supports_uses_the_cpu(self):
         """A GPU with compute capability 12.0 and the CUDA 12.6 build."""
