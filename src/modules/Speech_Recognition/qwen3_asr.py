@@ -316,7 +316,10 @@ def _load_model(choice: TranscriberChoice):
     generation_logger = logging.getLogger(_GENERATION_CONFIG_LOGGER)
     generation_logger.addFilter(_without_temperature_notice)
     try:
-        return Qwen3ASRModel.from_pretrained(QWEN3_MODEL, dtype=dtype, device_map="cuda:0",
+        # The current device: GPU 0, or the one the start chose when the
+        # installed PyTorch build does not support GPU 0
+        device = f"cuda:{torch.cuda.current_device()}"
+        return Qwen3ASRModel.from_pretrained(QWEN3_MODEL, dtype=dtype, device_map=device,
                                              max_inference_batch_size=choice.batch_size,
                                              max_new_tokens=MAX_PIECE_TOKENS)
     finally:

@@ -465,5 +465,24 @@ class TestSpansHeardAgain(unittest.TestCase):
         self.assertTrue(seen["released"])
 
 
+
+class TestLoadModel(unittest.TestCase):
+    def test_the_model_goes_to_the_current_gpu(self):
+        """GPU 0, or the GPU the start chose when the PyTorch build does not support GPU 0."""
+        loaded = {}
+
+        class Model:
+            @staticmethod
+            def from_pretrained(name, **kwargs):
+                loaded.update(kwargs)
+                return "model"
+
+        with patch.dict(sys.modules, {"qwen_asr": types.SimpleNamespace(Qwen3ASRModel=Model)}), \
+                patch("torch.cuda.is_bf16_supported", return_value=True), \
+                patch("torch.cuda.current_device", return_value=2):
+            self.assertEqual(qwen3_asr._load_model(TranscriberChoice("qwen3", 2, "")), "model")
+        self.assertEqual(loaded["device_map"], "cuda:2")
+
+
 if __name__ == "__main__":
     unittest.main()
