@@ -151,7 +151,7 @@ if [ -n "$IS_CUDA" ]; then
                 echo "This GPU needs the cu128 build of PyTorch (the cu126 build does not support it)."
             else
                 echo "Note: the cu126 build of PyTorch is kept for the older GPU of this machine"
-                echo "(another GPU is older than compute capability 7.5 or did not report it); it"
+                echo "(another GPU is older than compute capability 7.5); it"
                 echo "does not support the newest one. To use the newest GPU, run the update with"
                 echo "ULTRASINGER_PYTORCH_INDEX=cu128 install/update.sh"
             fi

@@ -547,18 +547,31 @@ def test_update_moves_a_cu126_install_on_a_gpu_that_build_does_not_support(insta
 
 
 @needs_bash
-@pytest.mark.parametrize("cc, variant", [("12.0 7.5", "cu128"), ("12.0 6.1", "cu126"), ("6.1 12.0", "cu126"),
-                                         ("12.0 N/A", "cu126")])
-def test_update_moves_a_cu126_install_only_when_every_gpu_keeps_its_kernels(install, tmp_path, cc, variant):
-    """With a GPU older than compute capability 7.5 beside the new one, cu126 stays: it runs on the older GPU."""
+@pytest.mark.parametrize("cc, variant, note", [("12.0 7.5", "cu128", False), ("12.0 6.1", "cu126", True),
+                                               ("6.1 12.0", "cu126", True), ("12.0 N/A", "cu126", False)])
+def test_update_moves_a_cu126_install_only_when_every_gpu_keeps_its_kernels(install, tmp_path, cc, variant, note):
+    """With a GPU older than compute capability 7.5 beside the new one, cu126 stays: it runs on the older GPU.
+    A GPU that does not report its compute capability makes the answer unknown: the build stays too."""
     app, run = install
     _make_cuda(app, "cu126")
     _add_cuda_variant_helper(app, tmp_path)
     result, calls = run(SMI_CC=cc)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
-    assert ("kept for the older GPU" in result.stdout) == (variant == "cu126")
-    assert ("ULTRASINGER_PYTORCH_INDEX=cu128" in result.stdout) == (variant == "cu126")
+    assert ("kept for the older GPU" in result.stdout) == note
+    assert ("ULTRASINGER_PYTORCH_INDEX=cu128" in result.stdout) == note
+
+
+@needs_bash
+def test_update_keeps_cu128_when_a_gpu_does_not_report_its_compute_capability(install, tmp_path):
+    """The unreported GPU may be the newer one the conversion uses: no move to cu126."""
+    app, run = install
+    _make_cuda(app)
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC="6.1 N/A")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert "did not report the compute capability" in result.stdout
 
 
 def _run_cuda_variant(tmp_path: Path, smi: str, *args: str, **extra) -> subprocess.CompletedProcess:
@@ -574,11 +587,22 @@ def _run_cuda_variant(tmp_path: Path, smi: str, *args: str, **extra) -> subproce
 @pytest.mark.parametrize("args, cc, printed", [(["--capability"], "6.1 12.0", "120"),
                                                (["--lowest-capability"], "12.0 6.1", "61"),
                                                (["--lowest-capability"], "12.0 N/A", ""),
+                                               (["--capability"], "12.0 N/A", ""),
+                                               ([], "6.1 N/A", "cu128"),
                                                ([], "6.1 7.0", "cu126")])
 def test_cuda_variant_reports_the_capabilities_of_several_gpus(tmp_path, args, cc, printed):
     result = _run_cuda_variant(tmp_path, STUB_NVIDIA_SMI, *args, SMI_CC=cc)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.strip() == printed
+
+
+@needs_bash
+@pytest.mark.parametrize("args", [["--capability"], ["--lowest-capability"]])
+def test_cuda_variant_discards_the_answer_of_a_failed_query(tmp_path, args):
+    """An nvidia-smi that reports one GPU and then fails has not reported them all."""
+    result = _run_cuda_variant(tmp_path, "#!/bin/bash\necho 12.0\nexit 1\n", *args)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == ""
 
 
 @needs_bash
@@ -1777,18 +1801,35 @@ def test_bat_update_moves_a_cu126_install_on_a_gpu_that_build_does_not_support(b
 
 
 @needs_cmd
-@pytest.mark.parametrize("cc, variant", [("12.0 7.5", "cu128"), ("12.0 6.1", "cu126"), ("6.1 12.0", "cu126"),
-                                         ("12.0 N/A", "cu126")])
+@pytest.mark.parametrize("cc, variant, note", [("12.0 7.5", "cu128", False), ("12.0 6.1", "cu126", True),
+                                               ("6.1 12.0", "cu126", True), ("12.0 N/A", "cu126", False)])
 def test_bat_update_moves_a_cu126_install_only_when_every_gpu_keeps_its_kernels(bat_update, tmp_path, stub_uv_exe,
-                                                                               cc, variant):
+                                                                               cc, variant, note):
     app, run = bat_update
     _make_cuda(app, "cu126")
     _add_cuda_variant_bat(app)
     result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, cc)}")
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
-    assert ("kept for the older GPU" in result.stdout) == (variant == "cu126")
-    assert ("set ULTRASINGER_PYTORCH_INDEX=cu128" in result.stdout) == (variant == "cu126")
+    assert ("kept for the older GPU" in result.stdout) == note
+    assert ("set ULTRASINGER_PYTORCH_INDEX=cu128" in result.stdout) == note
+
+
+@needs_cmd
+@pytest.mark.parametrize("smi", [b"echo 6.1\r\necho N/A\r\n", b"echo 6.1\r\nexit /b 1\r\n"])
+def test_bat_update_keeps_cu128_unless_every_gpu_reports_its_compute_capability(bat_update, tmp_path, stub_uv_exe,
+                                                                                smi):
+    """A GPU that does not report, or a failed query, may hide the newer GPU the conversion uses."""
+    app, run = bat_update
+    _make_cuda(app)
+    _add_cuda_variant_bat(app)
+    bin_dir = tmp_path / "smi"
+    bin_dir.mkdir()
+    (bin_dir / "nvidia-smi.bat").write_bytes(b"@echo off\r\n" + smi)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert "did not report the compute capability" in result.stdout
 
 
 @needs_cmd
