@@ -16,7 +16,11 @@ GPU install transparently (keeping the variant of the PyTorch index you use:
 `cu126` stays while a GPU older than compute capability 7.5 is in the machine;
 `ULTRASINGER_PYTORCH_INDEX` chooses it by hand for the update too). On Linux
 the move of an older GPU to `cu126` takes a second run of `update.sh`: the
-update that brings it still runs the previous script.
+update that brings it still runs the previous script. The GPU installers
+record the build in `.ultrasinger-gpu-build` (the CPU installers remove it): an
+update that finds `pyproject.toml` without its GPU index, e.g. after an update
+that was stopped, puts that build back. Switching to the CPU build by hand
+rather than with the CPU installer also needs that file deleted.
 You never need to re-run `auto_install` — that is for the first-time install only.
 
 Install and update always lock the newest `yt-dlp`: video platforms change

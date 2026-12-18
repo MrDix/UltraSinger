@@ -75,6 +75,8 @@ if command -v git &> /dev/null && git rev-parse --is-inside-work-tree &> /dev/nu
     git update-index --no-skip-worktree pyproject.toml 2>/dev/null || true
     git update-index --no-skip-worktree uv.lock 2>/dev/null || true
 fi
+# no GPU build for install/update.sh to put back
+rm -f .ultrasinger-gpu-build
 
 # Ensure PyTorch index is set to CPU in pyproject.toml
 # (restores default if previously changed by a GPU install script)

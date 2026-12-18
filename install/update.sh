@@ -41,10 +41,29 @@ fi
 if grep -Eq 'whl/(cu|rocm)' pyproject.toml 2>/dev/null; then
     IS_CUDA=1
 fi
+# The GPU build the GPU installer and every update record in
+# .ultrasinger-gpu-build (the CPU installers remove it). A stopped update or a
+# failed write can leave pyproject.toml without its GPU index; the file then
+# tells which build to put back.
+GPU_BUILD_FILE=".ultrasinger-gpu-build"
+SAVED_BUILD=""
+if [ -f "$GPU_BUILD_FILE" ]; then
+    SAVED_BUILD="$(head -n1 "$GPU_BUILD_FILE" | tr -d '[:space:]')"
+    printf '%s' "$SAVED_BUILD" | grep -Eqx 'cu[0-9]+|rocm[0-9.]+' || SAVED_BUILD=""
+fi
+if [ -z "$IS_CUDA" ] && [ -n "$SAVED_BUILD" ]; then
+    IS_CUDA=1
+    echo "pyproject.toml has no GPU index, but this installation uses the $SAVED_BUILD build"
+    echo "of PyTorch (an earlier update did not finish): the update puts it back. To stay"
+    echo "on the CPU build, delete $GPU_BUILD_FILE and run the update again."
+fi
 # The GPU variant of the PyTorch index (cu128, cu126 for an older NVIDIA GPU,
 # rocm7.2 for an AMD GPU), put back after the pull
 CUDA_VARIANT="$(grep -oE 'whl/(cu[0-9]+|rocm[0-9.]+)' pyproject.toml 2>/dev/null | head -n1 | cut -d/ -f2)"
-CUDA_VARIANT="${CUDA_VARIANT:-cu128}"
+CUDA_VARIANT="${CUDA_VARIANT:-${SAVED_BUILD:-cu128}}"
+if [ -n "$IS_CUDA" ]; then
+    printf '%s\n' "$CUDA_VARIANT" > "$GPU_BUILD_FILE" 2>/dev/null || true
+fi
 # The compute capabilities of the GPUs (see below) are read before the GPU
 # configuration is reset for the pull, so a run stopped while nvidia-smi is
 # slow still finds a GPU installation. One query gives both values.
@@ -169,8 +188,14 @@ if [ -n "$IS_CUDA" ]; then
         fi
     fi
     echo "Re-applying the GPU PyTorch index ($CUDA_VARIANT)..."
+    printf '%s\n' "$CUDA_VARIANT" > "$GPU_BUILD_FILE" 2>/dev/null || true
     # BSD/macOS sed needs a suffix argument for -i
-    sed -i.bak "s|whl/cpu|whl/$CUDA_VARIANT|" pyproject.toml && rm -f pyproject.toml.bak
+    sed -i.bak "s|whl/cpu|whl/$CUDA_VARIANT|" pyproject.toml
+    rm -f pyproject.toml.bak
+    if ! grep -Fq "whl/$CUDA_VARIANT" pyproject.toml; then
+        echo "Error: could not write the GPU index ($CUDA_VARIANT) into pyproject.toml."
+        exit 1
+    fi
 fi
 
 echo "Resolving dependencies with the newest yt-dlp..."

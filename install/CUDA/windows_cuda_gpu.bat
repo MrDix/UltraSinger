@@ -216,6 +216,9 @@ if !errorlevel! equ 0 (
     git update-index --skip-worktree pyproject.toml
     git update-index --skip-worktree uv.lock
 )
+:: install\update.bat puts this build back if an update leaves pyproject.toml
+:: without its CUDA index
+(echo !CUDA_VARIANT!)> ".ultrasinger-gpu-build"
 
 echo.
 echo Installation completed.

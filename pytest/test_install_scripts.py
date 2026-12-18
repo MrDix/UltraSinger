@@ -432,6 +432,9 @@ def test_update_cpu_install_continues_when_the_upgrade_fails(install):
     assert calls == ["lock --upgrade-package yt-dlp", "sync --extra gui --extra scoring --extra potoken"]
 
 
+GPU_BUILD_FILE = ".ultrasinger-gpu-build"  # the GPU build an installation uses, for the updates to put back
+
+
 def _make_cuda(app: Path, variant: str = "cu128", extra: str = "") -> None:
     (app / "pyproject.toml").write_text(f'url = "https://download.pytorch.org/whl/{variant}"\n{extra}',
                                         encoding="utf-8")
@@ -611,6 +614,43 @@ def test_update_checks_the_gpu_before_the_gpu_configuration_is_reset(install, tm
     assert result.returncode == 0, result.stdout + result.stderr
     assert "whl/cu126" in seen.read_text(encoding="utf-8")
     assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_bash
+@pytest.mark.parametrize("protected", [False, True])
+def test_update_puts_back_the_gpu_build_an_unfinished_update_lost(install, protected):
+    """A stopped update (or a failed write) left pyproject.toml with the CPU index; the recorded build returns."""
+    app, run = install
+    (app / GPU_BUILD_FILE).write_text("rocm7.2\n", encoding="utf-8")
+    if protected:
+        _git(app, "update-index", "--skip-worktree", "pyproject.toml", "uv.lock")
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/rocm7.2" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+    assert ("an earlier update did not finish" in result.stdout) == (not protected)
+
+
+@needs_bash
+@pytest.mark.parametrize("content", ["", "cpu\n", "cu128; rm -rf /\n"])
+def test_update_ignores_a_missing_or_odd_gpu_build_record(install, content):
+    app, run = install
+    if content:
+        (app / GPU_BUILD_FILE).write_text(content, encoding="utf-8")
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cpu" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert not _protected(app)
+
+
+@needs_bash
+def test_update_records_the_gpu_build(install, tmp_path):
+    app, run = install
+    _make_cuda(app)
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC="6.1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu126"
 
 
 @needs_bash
@@ -877,6 +917,15 @@ def test_linux_cuda_install_restores_the_cpu_installation_when_syncing_fails(lin
 
 
 @needs_bash
+def test_linux_cpu_install_forgets_the_gpu_build(linux_install):
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).write_text("cu128\n", encoding="utf-8")
+    result, calls = run("CPU/linux_cpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (app / GPU_BUILD_FILE).exists()
+
+
+@needs_bash
 def test_linux_cuda_install_protects_its_configuration(linux_install):
     app, run = linux_install
     result, calls = run("CUDA/linux_cuda_gpu.sh")
@@ -898,6 +947,7 @@ def test_linux_cuda_install_picks_the_cuda_build_for_the_gpu(linux_install, smi,
     result, calls = run("CUDA/linux_cuda_gpu.sh", **smi)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"whl/{index}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == index
     assert "stub provider for install/CUDA/linux_cuda_gpu.sh" in result.stdout
 
 
@@ -1903,6 +1953,22 @@ def test_bat_update_checks_the_gpu_with_the_cuda_index_already_back(bat_update, 
 
 
 @needs_cmd
+@pytest.mark.parametrize("record, variant", [(b"cu126\r\n", "cu126"), (b"cu12 & echo x\r\n", "cpu"), (None, "cpu")])
+def test_bat_update_puts_back_the_cuda_build_an_unfinished_update_lost(bat_update, record, variant):
+    """A stopped update left pyproject.toml with the CPU index; the recorded build returns (odd records do not)."""
+    app, run = bat_update
+    if record:
+        (app / GPU_BUILD_FILE).write_bytes(record)
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app) == (variant != "cpu")
+    if variant != "cpu":
+        assert "an earlier update did not finish" in result.stdout
+        assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == variant
+
+
+@needs_cmd
 def test_bat_update_keeps_a_cuda_variant_chosen_by_hand(bat_update, tmp_path, stub_uv_exe):
     app, run = bat_update
     _make_cuda(app, "cu126")
@@ -2055,6 +2121,16 @@ def test_bat_cuda_install_picks_the_cuda_build_for_the_gpu(bat_install, tmp_path
     assert result.returncode == 0, result.stdout + result.stderr
     assert (app / "pyproject.toml").read_text(encoding="utf-8") == f'url = "https://download.pytorch.org/whl/{variant}"\n'
     assert _protected(app)
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == variant
+
+
+@needs_cmd
+def test_bat_cpu_install_forgets_the_cuda_build(bat_install):
+    app, run = bat_install
+    (app / GPU_BUILD_FILE).write_text("cu128\n", encoding="utf-8")
+    result, calls = run("CPU/windows_cpu.bat")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (app / GPU_BUILD_FILE).exists()
 
 
 @needs_cmd

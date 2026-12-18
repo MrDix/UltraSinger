@@ -130,6 +130,9 @@ if command -v git &> /dev/null && git rev-parse --is-inside-work-tree &> /dev/nu
     git update-index --skip-worktree pyproject.toml
     git update-index --skip-worktree uv.lock
 fi
+# install/update.sh puts this build back if an update leaves pyproject.toml
+# without its GPU index
+printf '%s\n' "$PYTORCH_INDEX" > .ultrasinger-gpu-build
 
 echo ""
 echo "Installation completed."

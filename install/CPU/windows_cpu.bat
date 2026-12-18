@@ -141,6 +141,8 @@ if !errorlevel! equ 0 (
     git update-index --no-skip-worktree pyproject.toml 2>nul
     git update-index --no-skip-worktree uv.lock 2>nul
 )
+:: no CUDA build for install\update.bat to put back
+del ".ultrasinger-gpu-build" 2>nul
 
 :: Ensure PyTorch index is set to CPU in pyproject.toml
 :: (restores default if previously changed by CUDA install script)

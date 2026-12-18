@@ -86,7 +86,21 @@ REM ---------------------------------------------------------------------------
 set "PULLED=1"
 set "KEEP_BACKUP="
 set "CUDA_VARIANT="
+REM The CUDA build the CUDA installer and every update record in
+REM .ultrasinger-gpu-build ^(the CPU installer removes it^). A stopped update or
+REM a failed write can leave pyproject.toml without its CUDA index; the file
+REM then tells which build to put back.
+set "SAVED_BUILD="
+findstr /r /x "cu[0-9][0-9]*" ".ultrasinger-gpu-build" >nul 2>&1
+if not errorlevel 1 for /f "usebackq tokens=1" %%V in (".ultrasinger-gpu-build") do if not defined SAVED_BUILD set "SAVED_BUILD=%%V"
+if not defined IS_CUDA if defined SAVED_BUILD (
+    set "IS_CUDA=1"
+    echo pyproject.toml has no CUDA index, but this installation uses the !SAVED_BUILD! build
+    echo of PyTorch ^(an earlier update did not finish^): the update puts it back. To stay
+    echo on the CPU build, delete .ultrasinger-gpu-build and run the update again.
+)
 if defined IS_CUDA call :read_previous_pyproject
+if not defined CUDA_VARIANT if defined SAVED_BUILD set "CUDA_VARIANT=!SAVED_BUILD!"
 if not defined CUDA_VARIANT set "CUDA_VARIANT=cu128"
 REM The default CUDA build no longer runs on every GPU it used to: an older
 REM GPU moves to the build that still has kernels for it, and a GPU newer
@@ -101,6 +115,7 @@ REM The index the installation had goes back into pyproject.toml before the
 REM GPU is checked: a run stopped during the check leaves a CUDA installation
 REM that the next update recognises.
 if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX (
+    (echo !CUDA_VARIANT!)> ".ultrasinger-gpu-build" 2>nul
     powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/cpu','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
 )
 if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX if exist "%~dp0helpers\cuda_variant.bat" (
@@ -136,7 +151,13 @@ if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX if exist "%~dp0helpe
 
 if defined IS_CUDA (
     echo Re-applying the CUDA PyTorch index ^(!CUDA_VARIANT!^)...
+    (echo !CUDA_VARIANT!)> ".ultrasinger-gpu-build" 2>nul
     powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/(cpu|cu\d+)','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
+    findstr /c:"whl/!CUDA_VARIANT!" pyproject.toml >nul 2>&1
+    if errorlevel 1 (
+        echo Error: could not write the CUDA index ^(!CUDA_VARIANT!^) into pyproject.toml.
+        goto :restore_and_fail
+    )
 )
 
 echo Resolving dependencies with the newest yt-dlp...
@@ -243,7 +264,7 @@ for /f "usebackq tokens=1,2" %%A in ("!BACKUP_DIR!\numstat.txt") do if "%%A %%B"
 exit /b 0
 
 :restore_and_fail
-if defined IS_CUDA (
+if defined IS_CUDA if defined BACKUP_DIR (
     echo.
     echo Update failed - restoring the previous CUDA configuration...
     copy /y "!BACKUP_DIR!\pyproject.toml" pyproject.toml >nul 2>&1
