@@ -203,7 +203,7 @@ cuda_unsuitable_reason() {
 CUDA_UNSUITABLE=""
 if [ "$GPU_DETECTED" = true ]; then
     CUDA_UNSUITABLE="$(cuda_unsuitable_reason \
-        "$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n1)" \
+        "$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | sort -t. -k1,1nr -k2,2nr | head -n1)" \
         "$(nvidia-smi 2>/dev/null)")"
 fi
 

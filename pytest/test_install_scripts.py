@@ -1004,6 +1004,15 @@ def test_auto_install_uses_the_cpu_build_for_an_unsuitable_gpu(auto_install, cc,
 
 
 @needs_bash
+@pytest.mark.parametrize("cc", ["3.7 8.6", "8.6 3.7"])
+def test_auto_install_judges_the_newest_of_several_gpus(auto_install, cc):
+    """PyTorch takes the fastest GPU as its first device, whatever order nvidia-smi lists them in."""
+    result = auto_install(cc=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "RAN cuda" in result.stdout
+
+
+@needs_bash
 def test_auto_install_does_not_hold_unknown_values_against_the_gpu(auto_install):
     """An old nvidia-smi without the compute_cap field answers with an error text."""
     result = auto_install(cc='Field "compute_cap" is not a valid field to query.')

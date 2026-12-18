@@ -81,15 +81,19 @@ def kfd_gpu_count(nodes_dir: str = _KFD_NODES) -> int | None:
         return None
     count = 0
     for name in names:
+        target = None
         try:
             with open(os.path.join(nodes_dir, name, "properties"), encoding="ascii", errors="replace") as file:
                 for line in file:
                     key, _, value = line.strip().partition(" ")
                     if key == "gfx_target_version":
-                        count += value.strip() not in ("", "0")
+                        target = value.strip()
                         break
         except OSError:
-            continue
+            return None  # a node that cannot be read could be a GPU
+        if target is None:
+            return None
+        count += target not in ("", "0")
     return count
 
 

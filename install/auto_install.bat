@@ -69,7 +69,7 @@ if !errorlevel! neq 0 (
     set "NVIDIA_SMI_MISSING=1"
 ) else (
     for /f "usebackq delims=" %%L in (`powershell -NoProfile -Command ^
-        "$p = (nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1) -split ','; if ($p.Count -ge 2) { $cc = 0; $c = nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>$null | Select-Object -First 1; if ($c -match '^\s*(\d+)\.(\d+)') { $cc = [int]$matches[1] * 10 + [int]$matches[2] }; $cu = 0; $h = (nvidia-smi 2>$null) -join ' '; if ($h -match 'CUDA Version:\s*(\d+)') { $cu = [int]$matches[1] }; Write-Output ($p[0].Trim() + '|' + $p[1].Trim() + '|' + $cc + '|' + $cu) }"`) do (
+        "$p = (nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1) -split ','; if ($p.Count -ge 2) { $cc = 0; foreach ($c in (nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>$null)) { if ($c -match '^\s*(\d+)\.(\d+)') { $v = [int]$matches[1] * 10 + [int]$matches[2]; if ($v -gt $cc) { $cc = $v } } }; $cu = 0; $h = (nvidia-smi 2>$null) -join ' '; if ($h -match 'CUDA Version:\s*(\d+)') { $cu = [int]$matches[1] }; Write-Output ($p[0].Trim() + '|' + $p[1].Trim() + '|' + $cc + '|' + $cu) }"`) do (
         set "GPU_LINE=%%L"
     )
     if defined GPU_LINE (

@@ -170,8 +170,18 @@ class TestKfdGpuCount:
     def test_one_card(self, tmp_path):
         self._node(tmp_path, "0", "gfx_target_version 0\n")
         self._node(tmp_path, "1", "gfx_target_version 120001\n")
-        (tmp_path / "2").mkdir()  # a node without its file
         assert rocm_device.kfd_gpu_count(str(tmp_path)) == 1
+
+    def test_a_node_that_cannot_be_read_could_be_a_gpu(self, tmp_path):
+        self._node(tmp_path, "0", "gfx_target_version 0\n")
+        self._node(tmp_path, "1", "gfx_target_version 120001\n")
+        (tmp_path / "2").mkdir()  # a node without its file
+        assert rocm_device.kfd_gpu_count(str(tmp_path)) is None
+
+    def test_a_node_without_a_target_could_be_a_gpu(self, tmp_path):
+        self._node(tmp_path, "0", "gfx_target_version 0\n")
+        self._node(tmp_path, "1", "simd_count 128\n")
+        assert rocm_device.kfd_gpu_count(str(tmp_path)) is None
 
     def test_no_driver_files(self, tmp_path):
         assert rocm_device.kfd_gpu_count(str(tmp_path / "missing")) is None
