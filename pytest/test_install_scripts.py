@@ -49,8 +49,11 @@ def test_shell_scripts_are_executable_in_git():
     is sourced, not run, needs none."""
     if shutil.which("git") is None or not (REPO / ".git").exists():
         pytest.skip("not a git checkout")
-    listing = subprocess.run(["git", "ls-files", "-s", "--", "*.sh", "*.command"], cwd=REPO,
-                             capture_output=True, text=True, check=True).stdout
+    result = subprocess.run(["git", "ls-files", "-s", "--", "*.sh", "*.command"], cwd=REPO,
+                            capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        pytest.skip(f"git cannot read this checkout: {result.stderr.strip()}")
+    listing = result.stdout
     modes = {line.split("\t", 1)[1]: line.split()[0] for line in listing.splitlines()}
     assert "install/auto_install.sh" in modes, listing
     sourced = {"install/helpers/gpu_build_record.sh"}
