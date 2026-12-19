@@ -41,6 +41,26 @@ def _index(lines: list[str], predicate) -> int:
     return next(i for i, line in enumerate(lines) if predicate(line))
 
 
+def test_shell_scripts_are_executable_in_git():
+    """A clone on Linux or macOS can start every shell script directly
+    (install/auto_install.sh, install/update.sh, ...): git stores them as
+    executable. A checkout on Windows does not keep the mode itself, so it
+    is set in the index (git update-index --chmod=+x). Only the helper that
+    is sourced, not run, needs none."""
+    if shutil.which("git") is None or not (REPO / ".git").exists():
+        pytest.skip("not a git checkout")
+    result = subprocess.run(["git", "ls-files", "-s", "--", "*.sh", "*.command"], cwd=REPO,
+                            capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        pytest.skip(f"git cannot read this checkout: {result.stderr.strip()}")
+    listing = result.stdout
+    modes = {line.split("\t", 1)[1]: line.split()[0] for line in listing.splitlines()}
+    assert "install/auto_install.sh" in modes, listing
+    sourced = {"install/helpers/gpu_build_record.sh"}
+    not_executable = sorted(path for path, mode in modes.items() if mode != "100755" and path not in sourced)
+    assert not not_executable, not_executable
+
+
 @pytest.mark.parametrize("script", INSTALL_SCRIPTS + UPDATE_SCRIPTS)
 def test_locks_the_newest_ytdlp_before_syncing(script):
     lines = _lines(script)
