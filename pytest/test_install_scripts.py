@@ -666,6 +666,21 @@ def test_update_changes_nothing_when_it_cannot_record_the_gpu_build(install):
 
 
 @needs_bash
+def test_update_goes_on_when_it_cannot_record_another_gpu_build_after_the_pull(install, tmp_path):
+    """The code is pulled by then: stopping would leave it beside the old packages."""
+    app, run = install
+    _make_cuda(app)
+    (app / GPU_BUILD_FILE).write_text("cu128\n", encoding="utf-8")  # the pre-pull check needs no write
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC="6.1", **{"BASH_FUNC_mktemp%%": '() { case "$1" in .ultrasinger-gpu-build.*) return 1;; esac; command mktemp "$@"; }'})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Warning: could not record the GPU build (cu126)" in result.stdout
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+    assert any(c.startswith("sync") for c in calls), calls
+
+
+@needs_bash
 def test_update_records_the_gpu_build(install, tmp_path):
     app, run = install
     _make_cuda(app)

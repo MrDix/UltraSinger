@@ -197,9 +197,13 @@ if [ -n "$IS_CUDA" ]; then
         fi
     fi
     echo "Re-applying the GPU PyTorch index ($CUDA_VARIANT)..."
+    # The code is already pulled: stopping now would leave it beside the old
+    # packages. The record only lets a later update that stops half-way find
+    # the GPU build again, so this update goes on without it.
     if ! record_gpu_build "$CUDA_VARIANT"; then
-        echo "Error: could not record the GPU build ($CUDA_VARIANT) in $GPU_BUILD_FILE."
-        exit 1
+        echo "Warning: could not record the GPU build ($CUDA_VARIANT) in $GPU_BUILD_FILE."
+        echo "The update goes on; if a later update stops half-way, it may not find the"
+        echo "right GPU build again. Make $GPU_BUILD_FILE a writable file to fix this."
     fi
     # BSD/macOS sed needs a suffix argument for -i
     sed -i.bak "s|whl/cpu|whl/$CUDA_VARIANT|" pyproject.toml
