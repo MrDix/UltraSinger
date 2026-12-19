@@ -12,9 +12,11 @@ need to update. It pulls the latest changes, upgrades `yt-dlp` to its newest
 release, syncs dependencies (without rebuilding the venv), refreshes the
 PO-token provider, and handles the protected `pyproject.toml`/`uv.lock` of a
 GPU install transparently (keeping the variant of the PyTorch index you use:
-`cu128`, `cu126` or `rocm7.2`, unless the GPU needs the other CUDA build -
-`cu126` stays while a GPU older than compute capability 7.5 is in the machine;
-`ULTRASINGER_PYTORCH_INDEX` chooses it by hand for the update too). On Linux
+`cu128`, `cu126` or `rocm7.2`, unless the GPUs need the other CUDA build:
+`cu128` becomes `cu126` when every NVIDIA GPU is older than compute capability
+7.5, and `cu126` becomes `cu128` when the newest GPU is too new for `cu126` and
+none is older than 7.5; `ULTRASINGER_PYTORCH_INDEX` chooses it by hand for the
+update too). On Linux
 the move of an older GPU to `cu126` takes a second run of `update.sh`: the
 update that brings it still runs the previous script. The GPU installers
 record the build in `.ultrasinger-gpu-build` (the CPU installers remove it): an
@@ -36,11 +38,15 @@ download. If the upgrade is not possible (e.g. offline), the pinned version is
 used.
 
 They detect your hardware (NVIDIA GPU → CUDA build; on Linux, AMD GPU → ROCm
-build; otherwise CPU; a GPU no build can run gets the CPU build), detect a
+build; otherwise CPU; an NVIDIA GPU no build can run gets the CPU build). The
+installer does not check the architecture of an AMD GPU: if the ROCm build
+supports none of them, UltraSinger says so at its start and runs on the CPU. They
+also detect a
 corporate proxy, download a portable Python if needed, and set everything up.
 Force a specific build with `--cuda` / `--rocm` (Linux only) / `--cpu`. The
-CUDA build is the CUDA 12.8 one (`cu128`), or the CUDA 12.6 one (`cu126`) for
-GPUs older than compute capability 7.5; `ULTRASINGER_PYTORCH_INDEX=cu126` (or
+CUDA build is the CUDA 12.8 one (`cu128`), or the CUDA 12.6 one (`cu126`) when
+every NVIDIA GPU is older than compute capability 7.5 (with several GPUs the
+newest one decides); `ULTRASINGER_PYTORCH_INDEX=cu126` (or
 `cu128`) chooses it by hand. If an install fails (e.g. offline), the previous
 installation keeps working. On Linux and macOS some dependencies are built from
 source: a C compiler (on Linux also the Python headers) is needed, and the
