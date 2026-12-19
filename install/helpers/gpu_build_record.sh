@@ -17,7 +17,11 @@ write_gpu_build_record() {
     fi
     local tmp
     tmp="$(mktemp "$GPU_BUILD_FILE.XXXXXX" 2>/dev/null)" || return 1
-    if printf '%s\n' "$1" > "$tmp" 2>/dev/null && mv -f "$tmp" "$GPU_BUILD_FILE" 2>/dev/null \
+    # the staging file is checked before it replaces the record (a full disk can
+    # leave it short), the record after (the replacement can fail)
+    if printf '%s\n' "$1" > "$tmp" 2>/dev/null \
+            && [ "$(head -n1 "$tmp" 2>/dev/null | tr -d '[:space:]')" = "$1" ] \
+            && mv -f "$tmp" "$GPU_BUILD_FILE" 2>/dev/null \
             && [ "$(head -n1 "$GPU_BUILD_FILE" 2>/dev/null | tr -d '[:space:]')" = "$1" ]; then
         return 0
     fi

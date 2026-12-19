@@ -223,7 +223,9 @@ if !errorlevel! equ 0 (
 set "GPU_BUILD_TMP=.ultrasinger-gpu-build.!RANDOM!!RANDOM!.tmp"
 if not exist ".ultrasinger-gpu-build\" (
     (echo !CUDA_VARIANT!)> "!GPU_BUILD_TMP!" 2>nul
-    if exist "!GPU_BUILD_TMP!" move /y "!GPU_BUILD_TMP!" ".ultrasinger-gpu-build" >nul 2>&1
+    REM the staging file is checked before it replaces the record (a full disk
+    REM can leave it short)
+    findstr /x /c:"!CUDA_VARIANT!" "!GPU_BUILD_TMP!" >nul 2>&1 && move /y "!GPU_BUILD_TMP!" ".ultrasinger-gpu-build" >nul 2>&1
     if exist "!GPU_BUILD_TMP!" del /q "!GPU_BUILD_TMP!" 2>nul
 )
 findstr /x /c:"!CUDA_VARIANT!" ".ultrasinger-gpu-build" >nul 2>&1

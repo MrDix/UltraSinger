@@ -99,11 +99,32 @@ if not defined SAVED_REST set "SAVED_BUILD="
 REM what is left after removing every digit must be nothing
 for %%D in (0 1 2 3 4 5 6 7 8 9) do if defined SAVED_REST set "SAVED_REST=!SAVED_REST:%%D=!"
 if defined SAVED_REST set "SAVED_BUILD="
+set "RECOVERY_BACKUP="
 if not defined IS_CUDA if defined SAVED_BUILD (
     set "IS_CUDA=1"
     echo pyproject.toml has no CUDA index, but this installation uses the !SAVED_BUILD! build
     echo of PyTorch ^(an earlier update did not finish^): the update puts it back. To stay
     echo on the CPU build, delete .ultrasinger-gpu-build and run the update again.
+    REM The part before the pull took this for a CPU installation and saved
+    REM nothing: the files as pulled are saved now, so a failure below goes back
+    REM to them ^(and the record^), and the next update tries again.
+    if not defined BACKUP_DIR (
+        set "RECOVERY_BACKUP=1"
+        set "BACKUP_DIR=%TEMP%\ultrasinger_update_!RANDOM!!RANDOM!"
+        mkdir "!BACKUP_DIR!" >nul 2>&1
+        copy /y pyproject.toml "!BACKUP_DIR!\" >nul 2>&1
+        copy /y uv.lock "!BACKUP_DIR!\" >nul 2>&1
+        set "SAVED_BOTH=1"
+        if not exist "!BACKUP_DIR!\pyproject.toml" set "SAVED_BOTH="
+        if not exist "!BACKUP_DIR!\uv.lock" set "SAVED_BOTH="
+        if not defined SAVED_BOTH (
+            echo Error: could not save pyproject.toml and uv.lock before putting the
+            echo CUDA build back, so they were left as pulled.
+            rmdir /s /q "!BACKUP_DIR!" 2>nul
+            set "BACKUP_DIR="
+            goto :restore_and_fail
+        )
+    )
 )
 if defined IS_CUDA call :read_previous_pyproject
 if not defined CUDA_VARIANT if defined SAVED_BUILD set "CUDA_VARIANT=!SAVED_BUILD!"
@@ -254,7 +275,9 @@ if exist ".ultrasinger-gpu-build\" (
 )
 set "GPU_BUILD_TMP=.ultrasinger-gpu-build.!RANDOM!!RANDOM!.tmp"
 (echo !CUDA_VARIANT!)> "!GPU_BUILD_TMP!" 2>nul
-if exist "!GPU_BUILD_TMP!" move /y "!GPU_BUILD_TMP!" ".ultrasinger-gpu-build" >nul 2>&1
+REM the staging file is checked before it replaces the record (a full disk
+REM can leave it short)
+findstr /x /c:"!CUDA_VARIANT!" "!GPU_BUILD_TMP!" >nul 2>&1 && move /y "!GPU_BUILD_TMP!" ".ultrasinger-gpu-build" >nul 2>&1
 if exist "!GPU_BUILD_TMP!" del /q "!GPU_BUILD_TMP!" 2>nul
 findstr /x /c:"!CUDA_VARIANT!" ".ultrasinger-gpu-build" >nul 2>&1
 if errorlevel 1 exit /b 1
@@ -303,8 +326,10 @@ if defined IS_CUDA if defined BACKUP_DIR (
     echo Update failed - restoring the previous CUDA configuration...
     copy /y "!BACKUP_DIR!\pyproject.toml" pyproject.toml >nul 2>&1
     copy /y "!BACKUP_DIR!\uv.lock" uv.lock >nul 2>&1
-    git update-index --skip-worktree pyproject.toml 2>nul
-    git update-index --skip-worktree uv.lock 2>nul
+    REM files saved after the pull were not protected: protection would make
+    REM the next pull refuse an upstream change to them
+    if not defined RECOVERY_BACKUP git update-index --skip-worktree pyproject.toml 2>nul
+    if not defined RECOVERY_BACKUP git update-index --skip-worktree uv.lock 2>nul
     if not defined KEEP_BACKUP rmdir /s /q "!BACKUP_DIR!" 2>nul
 )
 if defined PULLED (

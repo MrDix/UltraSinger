@@ -2080,6 +2080,23 @@ def test_bat_update_puts_back_the_cuda_build_an_unfinished_update_lost(bat_updat
 
 
 @needs_cmd
+def test_bat_update_that_fails_while_putting_the_cuda_build_back_can_be_run_again(bat_update):
+    """The part before the pull saw a CPU installation and saved nothing: a failure goes back to the pulled files."""
+    app, run = bat_update
+    (app / GPU_BUILD_FILE).write_bytes(b"cu126\r\n")
+    result, calls = run(UV_STUB_FAIL_SYNC="1")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "restoring the previous CUDA configuration" in result.stdout
+    assert "whl/cpu" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert not _protected(app)  # protected CPU files would make the next pull refuse upstream changes
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu126"
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+
+
+@needs_cmd
 def test_bat_update_stops_when_it_cannot_record_the_cuda_build(bat_update):
     app, run = bat_update
     _make_cuda(app, "cu126")
