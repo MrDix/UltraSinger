@@ -2216,6 +2216,19 @@ def test_bat_cpu_install_keeps_the_previous_one_when_the_cuda_build_record_stays
 
 
 @needs_cmd
+def test_bat_cpu_install_leaves_a_folder_in_place_of_the_cuda_build_record_as_it_is(bat_install):
+    """del would empty a folder of that name: the install refuses it before deleting and restores."""
+    app, run = bat_install
+    (app / GPU_BUILD_FILE).mkdir()
+    (app / GPU_BUILD_FILE / "keep").write_text("data", encoding="utf-8")
+    result, calls = run("CPU/windows_cpu.bat")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert ".ultrasinger-gpu-build is a folder" in result.stdout
+    assert (app / GPU_BUILD_FILE / "keep").read_text(encoding="utf-8") == "data"
+    assert _venv(app) == ["marker-old"]
+
+
+@needs_cmd
 def test_bat_cpu_install_forgets_the_cuda_build(bat_install):
     app, run = bat_install
     (app / GPU_BUILD_FILE).write_text("cu128\n", encoding="utf-8")

@@ -139,6 +139,12 @@ if exist ".ultrasinger-gpu-build" if not exist ".ultrasinger-gpu-build\" (
     copy /y ".ultrasinger-gpu-build" "!BACKUP_DIR!\gpu-build" >nul 2>&1
     if exist "!BACKUP_DIR!\gpu-build" set "GPU_RECORD_SAVED=1"
 )
+if exist ".ultrasinger-gpu-build\" (
+    REM checked again before the removal below; failing here saves the download
+    echo Error: .ultrasinger-gpu-build is a folder - remove it, or the next
+    echo update puts the CUDA build back.
+    goto :restore_and_fail
+)
 
 :: Clear skip-worktree flags if previously set by CUDA install script
 :: (allows git to manage these files normally again since CPU is the default)
@@ -212,6 +218,12 @@ if !errorlevel! neq 0 (
 :: The CPU build replaces the CUDA one: no CUDA build for install\update.bat
 :: to put back. Removed before the new environment is committed, so a record
 :: that cannot be removed still restores the previous installation.
+if exist ".ultrasinger-gpu-build\" (
+    REM del would empty a folder of that name: it is left as it is
+    echo Error: .ultrasinger-gpu-build is a folder - remove it, or the next
+    echo update puts the CUDA build back.
+    goto :restore_and_fail
+)
 del /q ".ultrasinger-gpu-build" 2>nul
 if exist ".ultrasinger-gpu-build" (
     echo Error: could not remove .ultrasinger-gpu-build - delete it, or the next
@@ -263,10 +275,9 @@ copy /y "!BACKUP_DIR!\pyproject.toml" pyproject.toml >nul 2>&1
 copy /y "!BACKUP_DIR!\uv.lock" uv.lock >nul 2>&1
 REM The GPU build record goes back with the installation it belongs to
 if defined GPU_RECORD_SAVED (
-    copy /y "!BACKUP_DIR!\gpu-build" ".ultrasinger-gpu-build.tmp" >nul 2>&1
-    move /y ".ultrasinger-gpu-build.tmp" ".ultrasinger-gpu-build" >nul 2>&1
+    copy /y "!BACKUP_DIR!\gpu-build" ".ultrasinger-gpu-build.tmp" >nul 2>&1 && move /y ".ultrasinger-gpu-build.tmp" ".ultrasinger-gpu-build" >nul 2>&1
     REM a read-only record cannot be replaced: it is still the one saved
-    if exist ".ultrasinger-gpu-build.tmp" del /q ".ultrasinger-gpu-build.tmp" 2>nul
+    if exist ".ultrasinger-gpu-build.tmp" if not exist ".ultrasinger-gpu-build.tmp\" del /q ".ultrasinger-gpu-build.tmp" 2>nul
 )
 if defined WAS_PROTECTED (
     git update-index --skip-worktree pyproject.toml uv.lock >nul 2>&1
