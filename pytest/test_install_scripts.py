@@ -963,6 +963,20 @@ def test_linux_cpu_install_puts_the_gpu_build_record_back_when_marking_it_comple
 
 
 @needs_bash
+def test_linux_cpu_install_puts_the_gpu_build_record_back_without_touching_other_paths(linux_install):
+    """The record is written straight to its own name: a folder next to it is left as it is."""
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).write_text("cu126\n", encoding="utf-8")
+    (app / (GPU_BUILD_FILE + ".tmp")).mkdir()
+    (app / (GPU_BUILD_FILE + ".tmp") / "keep").write_text("data", encoding="utf-8")
+    result, calls = run("CPU/linux_cpu.sh", **{"BASH_FUNC_touch%%": "() { return 1; }"})
+    assert result.returncode != 0
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu126"
+    assert (app / (GPU_BUILD_FILE + ".tmp") / "keep").read_text(encoding="utf-8") == "data"
+    assert "could not be put back" not in result.stdout
+
+
+@needs_bash
 def test_linux_cpu_install_keeps_the_previous_one_when_the_gpu_build_record_stays(linux_install):
     """A record that cannot be removed would turn the CPU install back to GPU: the install fails and restores."""
     app, run = linux_install

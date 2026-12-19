@@ -61,9 +61,16 @@ restore_previous_install() {
         fi
         cp -f "$BACKUP_DIR/pyproject.toml" "$BACKUP_DIR/uv.lock" .
         if [ -n "$GPU_RECORD_SAVED" ]; then
-            # the GPU build record goes back with the installation it belongs to
-            cp -f "$BACKUP_DIR/gpu-build" .ultrasinger-gpu-build.tmp \
-                && mv -f .ultrasinger-gpu-build.tmp .ultrasinger-gpu-build
+            # the GPU build record goes back with the installation it belongs to;
+            # a record still in place is the saved one, nothing else is written
+            if [ ! -e .ultrasinger-gpu-build ] && [ ! -L .ultrasinger-gpu-build ]; then
+                cp "$BACKUP_DIR/gpu-build" .ultrasinger-gpu-build
+            fi
+            if [ ! -f .ultrasinger-gpu-build ]; then
+                echo "The GPU build record could not be put back. The next update writes it"
+                echo "again; or create the file .ultrasinger-gpu-build with the line"
+                echo "$(head -n 1 "$BACKUP_DIR/gpu-build")."
+            fi
         fi
         if [ -n "$WAS_PROTECTED" ]; then
             git update-index --skip-worktree pyproject.toml uv.lock 2>/dev/null || true
