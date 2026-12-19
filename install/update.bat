@@ -84,6 +84,7 @@ REM before its pull. pytest/test_install_scripts.py checks that the beginning
 REM stays unchanged.
 REM ---------------------------------------------------------------------------
 set "PULLED=1"
+set "UNRECORDED_WARNED="
 set "KEEP_BACKUP="
 set "CUDA_VARIANT="
 REM The CUDA build the CUDA installer and every update record in
@@ -142,10 +143,7 @@ REM that the next update recognises. The record of the build must hold it
 REM before the check starts.
 if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX (
     call :record_gpu_build
-    if errorlevel 1 (
-        echo Error: could not record the CUDA build ^(!CUDA_VARIANT!^) in .ultrasinger-gpu-build.
-        goto :restore_and_fail
-    )
+    if errorlevel 1 call :warn_unrecorded
     powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/cpu','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
 )
 if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX if exist "%~dp0helpers\cuda_variant.bat" (
@@ -182,10 +180,7 @@ if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX if exist "%~dp0helpe
 if defined IS_CUDA (
     echo Re-applying the CUDA PyTorch index ^(!CUDA_VARIANT!^)...
     call :record_gpu_build
-    if errorlevel 1 (
-        echo Error: could not record the CUDA build ^(!CUDA_VARIANT!^) in .ultrasinger-gpu-build.
-        goto :restore_and_fail
-    )
+    if errorlevel 1 call :warn_unrecorded
     powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/(cpu|cu\d+)','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
     findstr /c:"whl/!CUDA_VARIANT!" pyproject.toml >nul 2>&1
     if errorlevel 1 (
@@ -259,6 +254,17 @@ if defined ULTRASINGER_RESTART_GUI (
     exit /b 0
 )
 pause
+exit /b 0
+
+:warn_unrecorded
+REM The code is already pulled: stopping now would leave it beside the old
+REM packages. The record only lets a later update that stops half-way find
+REM the CUDA build again, so this update goes on without it.
+if defined UNRECORDED_WARNED exit /b 0
+set "UNRECORDED_WARNED=1"
+echo Warning: could not record the CUDA build ^(!CUDA_VARIANT!^) in .ultrasinger-gpu-build.
+echo The update goes on; if a later update stops half-way, it may not find the
+echo right CUDA build again. Make .ultrasinger-gpu-build a writable file to fix this.
 exit /b 0
 
 :record_gpu_build

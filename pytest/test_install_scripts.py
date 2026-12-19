@@ -2113,15 +2113,18 @@ def test_bat_update_that_fails_while_putting_the_cuda_build_back_can_be_run_agai
 
 
 @needs_cmd
-def test_bat_update_stops_when_it_cannot_record_the_cuda_build(bat_update):
+def test_bat_update_goes_on_when_it_cannot_record_the_cuda_build(bat_update):
+    """The record is written after the pull: stopping then would leave new code beside the old packages."""
     app, run = bat_update
     _make_cuda(app, "cu126")
     (app / GPU_BUILD_FILE).mkdir()
     result, calls = run()
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "could not record the CUDA build" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("could not record the CUDA build") == 1
+    assert "Update completed." in result.stdout
     assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
     assert _protected(app)
+    assert list((app / GPU_BUILD_FILE).iterdir()) == []
 
 
 @needs_cmd
