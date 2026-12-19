@@ -133,17 +133,30 @@ git ls-files -v pyproject.toml 2>nul | findstr /b /c:"S" >nul 2>&1
 if !errorlevel! equ 0 set "WAS_PROTECTED=1"
 set "VENV_MOVED="
 set "NEW_VENV="
-:: The GPU build record is removed below; a failed run puts it back
+:: The CPU build replaces the CUDA one: no CUDA build for install\update.bat
+:: to put back. The record goes first, before pyproject.toml is changed: an
+:: install stopped at any later point leaves no record beside a CPU
+:: pyproject.toml for the next update to take for an unfinished CUDA update.
+:: It is saved with the rest of the backup, and a failed run puts it back.
 set "GPU_RECORD_SAVED="
-if exist ".ultrasinger-gpu-build" if not exist ".ultrasinger-gpu-build\" (
-    copy /y ".ultrasinger-gpu-build" "!BACKUP_DIR!\gpu-build" >nul 2>&1
-    if exist "!BACKUP_DIR!\gpu-build" set "GPU_RECORD_SAVED=1"
-)
 if exist ".ultrasinger-gpu-build\" (
-    REM checked again before the removal below; failing here saves the download
+    REM del would empty a folder of that name: it is left as it is
     echo Error: .ultrasinger-gpu-build is a folder - remove it, or the next
     echo update puts the CUDA build back.
     goto :restore_and_fail
+)
+if exist ".ultrasinger-gpu-build" (
+    copy /y ".ultrasinger-gpu-build" "!BACKUP_DIR!\gpu-build" >nul 2>&1 && set "GPU_RECORD_SAVED=1"
+    if not defined GPU_RECORD_SAVED (
+        echo Error: could not save .ultrasinger-gpu-build with the backup.
+        goto :restore_and_fail
+    )
+    del /q ".ultrasinger-gpu-build" 2>nul
+    if exist ".ultrasinger-gpu-build" (
+        echo Error: could not remove .ultrasinger-gpu-build - delete it, or the next
+        echo update puts the CUDA build back.
+        goto :restore_and_fail
+    )
 )
 
 :: Clear skip-worktree flags if previously set by CUDA install script
@@ -213,21 +226,6 @@ echo Syncing dependencies (core + GUI + scoring + PO-token plugin)...
 uv sync --python "!PYTHON_VERSION!" --extra gui --extra scoring --extra potoken
 if !errorlevel! neq 0 (
     echo Error during uv sync
-    goto :restore_and_fail
-)
-:: The CPU build replaces the CUDA one: no CUDA build for install\update.bat
-:: to put back. Removed before the new environment is committed, so a record
-:: that cannot be removed still restores the previous installation.
-if exist ".ultrasinger-gpu-build\" (
-    REM del would empty a folder of that name: it is left as it is
-    echo Error: .ultrasinger-gpu-build is a folder - remove it, or the next
-    echo update puts the CUDA build back.
-    goto :restore_and_fail
-)
-del /q ".ultrasinger-gpu-build" 2>nul
-if exist ".ultrasinger-gpu-build" (
-    echo Error: could not remove .ultrasinger-gpu-build - delete it, or the next
-    echo update puts the CUDA build back.
     goto :restore_and_fail
 )
 :: The new environment is complete: mark it, nothing is restored from here on

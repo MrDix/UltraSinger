@@ -1007,8 +1007,24 @@ def test_linux_cpu_install_keeps_the_previous_one_when_the_gpu_build_record_stay
     (app / GPU_BUILD_FILE / "x").write_text("", encoding="utf-8")
     result, calls = run("CPU/linux_cpu.sh")
     assert result.returncode != 0
-    assert "could not remove .ultrasinger-gpu-build" in result.stdout
+    assert ".ultrasinger-gpu-build is a folder" in result.stdout
     assert _venv(app) == ["marker-old"]
+    assert (app / GPU_BUILD_FILE / "x").exists()
+
+
+@needs_bash
+def test_linux_cpu_install_removes_the_gpu_build_record_before_it_changes_anything(linux_install, tmp_path):
+    """An install stopped later (killed, no rollback) leaves no record beside a CPU pyproject.toml."""
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).write_text("cu128\n", encoding="utf-8")
+    seen = tmp_path / "record_seen.log"
+    uv = tmp_path / "bin" / "uv"
+    _write_script(uv, uv.read_text(encoding="utf-8").replace(
+        "#!/bin/bash\n", f'#!/bin/bash\ncase "$1" in lock|sync) [ -e {GPU_BUILD_FILE} ] && echo "$1" >> "{seen.as_posix()}";; esac\n', 1))
+    result, calls = run("CPU/linux_cpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not seen.exists()  # neither uv lock nor uv sync ran with the record in place
+    assert not (app / GPU_BUILD_FILE).exists()
 
 
 @needs_bash

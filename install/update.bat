@@ -112,11 +112,9 @@ if not defined IS_CUDA if defined SAVED_BUILD (
         set "RECOVERY_BACKUP=1"
         set "BACKUP_DIR=%TEMP%\ultrasinger_update_!RANDOM!!RANDOM!"
         mkdir "!BACKUP_DIR!" >nul 2>&1
-        copy /y pyproject.toml "!BACKUP_DIR!\" >nul 2>&1
-        copy /y uv.lock "!BACKUP_DIR!\" >nul 2>&1
-        set "SAVED_BOTH=1"
-        if not exist "!BACKUP_DIR!\pyproject.toml" set "SAVED_BOTH="
-        if not exist "!BACKUP_DIR!\uv.lock" set "SAVED_BOTH="
+        set "SAVED_BOTH="
+        REM a copy that fails (a full disk) can leave a short file: its result counts
+        copy /y pyproject.toml "!BACKUP_DIR!\" >nul 2>&1 && copy /y uv.lock "!BACKUP_DIR!\" >nul 2>&1 && set "SAVED_BOTH=1"
         if not defined SAVED_BOTH (
             echo Error: could not save pyproject.toml and uv.lock before putting the
             echo CUDA build back, so they were left as pulled.

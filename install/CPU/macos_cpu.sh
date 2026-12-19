@@ -81,11 +81,28 @@ restore_previous_install() {
     exit "$rc"
 }
 trap restore_previous_install EXIT
-# The GPU build record is removed below; a failed run puts it back
+# The CPU build replaces the GPU one: no GPU build for install/update.sh to put
+# back. The record goes first, before pyproject.toml is changed: an install
+# stopped at any later point leaves no record beside a CPU pyproject.toml for
+# the next update to take for an unfinished GPU update. It is saved with the
+# rest of the backup, and a failed run puts it back.
 . install/helpers/gpu_build_record.sh
-if [ -f .ultrasinger-gpu-build ]; then
-    cp -f .ultrasinger-gpu-build "$BACKUP_DIR/gpu-build"
-    GPU_RECORD_SAVED=1
+if [ -d .ultrasinger-gpu-build ]; then
+    echo "Error: .ultrasinger-gpu-build is a folder - remove it, or the next update"
+    echo "puts the GPU build back."
+    exit 1
+fi
+if [ -e .ultrasinger-gpu-build ] || [ -L .ultrasinger-gpu-build ]; then
+    if [ -f .ultrasinger-gpu-build ]; then
+        cp -f .ultrasinger-gpu-build "$BACKUP_DIR/gpu-build"
+        GPU_RECORD_SAVED=1
+    fi
+    rm -f .ultrasinger-gpu-build 2>/dev/null || true
+    if [ -e .ultrasinger-gpu-build ] || [ -L .ultrasinger-gpu-build ]; then
+        echo "Error: could not remove .ultrasinger-gpu-build - delete it, or the next update"
+        echo "puts the GPU build back."
+        exit 1
+    fi
 fi
 
 # Clear skip-worktree flags if previously set by a GPU install script
@@ -130,15 +147,6 @@ else
 fi
 echo "Syncing dependencies (core + GUI + scoring + PO-token plugin)..."
 uv sync --extra gui --extra scoring --extra potoken
-# The CPU build replaces the GPU one: no GPU build for install/update.sh to put
-# back. Removed before the new environment is committed, so a record that
-# cannot be removed still restores the previous installation.
-rm -f .ultrasinger-gpu-build 2>/dev/null || true
-if [ -e .ultrasinger-gpu-build ]; then
-    echo "Error: could not remove .ultrasinger-gpu-build - delete it, or the next update"
-    echo "puts the GPU build back."
-    exit 1
-fi
 # The new environment is complete: mark it, nothing is restored from here on
 touch .venv/.ultrasinger-complete
 trap - EXIT
