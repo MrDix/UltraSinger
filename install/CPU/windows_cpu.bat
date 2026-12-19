@@ -276,13 +276,18 @@ copy /y "!BACKUP_DIR!\uv.lock" uv.lock >nul 2>&1
 REM The GPU build record goes back with the installation it belongs to
 if defined GPU_RECORD_SAVED (
     REM a record still in place is the saved one, nothing else is written
-    if not exist ".ultrasinger-gpu-build" copy /y "!BACKUP_DIR!\gpu-build" ".ultrasinger-gpu-build" >nul 2>&1
     if not exist ".ultrasinger-gpu-build" (
         set "SAVED_BUILD="
         set /p SAVED_BUILD=<"!BACKUP_DIR!\gpu-build"
-        echo The CUDA build record could not be put back. The next update writes
-        echo it again; or create the file .ultrasinger-gpu-build with the line
-        echo !SAVED_BUILD!
+        REM an empty record held no build: nothing to put back
+        if defined SAVED_BUILD copy /y "!BACKUP_DIR!\gpu-build" ".ultrasinger-gpu-build" >nul 2>&1
+        if defined SAVED_BUILD findstr /x /c:"!SAVED_BUILD!" ".ultrasinger-gpu-build" >nul 2>&1
+        if defined SAVED_BUILD if errorlevel 1 (
+            echo The CUDA build record could not be put back. The next update
+            echo writes it again; or create the file .ultrasinger-gpu-build with
+            echo this line:
+            echo !SAVED_BUILD!
+        )
     )
 )
 if defined WAS_PROTECTED (

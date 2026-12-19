@@ -371,7 +371,13 @@ def _installation(tmp_path: Path, script: str) -> Path:
                                            newline="\r\n" if script.endswith(".bat") else "\n")
     (seed / "pyproject.toml").write_text('url = "https://download.pytorch.org/whl/cpu"\n', encoding="utf-8")
     (seed / "uv.lock").write_text("lock v1\n", encoding="utf-8")
-    _git(seed, "add", f"install/{script}", "pyproject.toml", "uv.lock")
+    added = [f"install/{script}"]
+    if script.endswith(".sh"):  # the shell scripts source the writer of the GPU build record
+        (seed / "install/helpers").mkdir()
+        (seed / "install" / GPU_RECORD_HELPER).write_text(
+            (INSTALL / GPU_RECORD_HELPER).read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+        added.append(f"install/{GPU_RECORD_HELPER}")
+    _git(seed, "add", *added, "pyproject.toml", "uv.lock")
     _git(seed, "commit", "-qm", "init")
     _git(seed, "push", "-q", "origin", "main")
     _git(tmp_path, "clone", "-q", "-c", "core.autocrlf=false", str(remote), str(app))
@@ -434,6 +440,7 @@ def test_update_cpu_install_continues_when_the_upgrade_fails(install):
 
 
 GPU_BUILD_FILE = ".ultrasinger-gpu-build"  # the GPU build an installation uses, for the updates to put back
+GPU_RECORD_HELPER = "helpers/gpu_build_record.sh"  # writes GPU_BUILD_FILE, sourced by the shell scripts
 
 
 def _make_cuda(app: Path, variant: str = "cu128", extra: str = "") -> None:
@@ -669,6 +676,21 @@ def test_update_records_the_gpu_build(install, tmp_path):
 
 
 @needs_bash
+def test_update_records_the_gpu_build_with_a_folder_next_to_the_record(install, tmp_path):
+    """The record is written through a temporary file of its own: no fixed staging name can block it."""
+    app, run = install
+    _make_cuda(app)
+    _add_cuda_variant_helper(app, tmp_path)
+    (app / (GPU_BUILD_FILE + ".tmp")).mkdir()
+    (app / (GPU_BUILD_FILE + ".tmp") / "keep").write_text("data", encoding="utf-8")
+    result, calls = run(SMI_CC="6.1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu126"
+    assert (app / (GPU_BUILD_FILE + ".tmp") / "keep").read_text(encoding="utf-8") == "data"
+    assert sorted(p.name for p in app.glob(GPU_BUILD_FILE + "*")) == [GPU_BUILD_FILE, GPU_BUILD_FILE + ".tmp"]
+
+
+@needs_bash
 def test_update_asks_nvidia_smi_once(install, tmp_path):
     """Both capabilities the decision uses come from the same answer."""
     app, run = install
@@ -827,7 +849,8 @@ def _venv(app: Path) -> list[str]:
 def linux_install(tmp_path):
     """A CPU installation with a working .venv; the helpers and uv are stubs."""
     app = tmp_path / "app"
-    for rel in ("CPU/linux_cpu.sh", "CUDA/linux_cuda_gpu.sh", "ROCm/linux_rocm_gpu.sh", "helpers/cuda_variant.sh"):
+    for rel in ("CPU/linux_cpu.sh", "CUDA/linux_cuda_gpu.sh", "ROCm/linux_rocm_gpu.sh", "helpers/cuda_variant.sh",
+                GPU_RECORD_HELPER):
         _write_script(app / "install" / rel, (INSTALL / rel).read_text(encoding="utf-8"))
     _write_script(app / "install/helpers/check_build_tools.sh", "#!/bin/bash\nexit 0\n")
     _write_script(app / "install/helpers/setup_potoken_provider.sh",
@@ -1012,6 +1035,28 @@ def test_linux_cuda_install_picks_the_cuda_build_for_the_gpu(linux_install, smi,
     assert f"whl/{index}" in (app / "pyproject.toml").read_text(encoding="utf-8")
     assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == index
     assert "stub provider for install/CUDA/linux_cuda_gpu.sh" in result.stdout
+
+
+@needs_bash
+def test_linux_cuda_install_warns_when_a_folder_is_in_place_of_the_gpu_build_record(linux_install):
+    """Nothing is put inside the folder, and the install says the build is not recorded."""
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).mkdir()
+    result, calls = run("CUDA/linux_cuda_gpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "could not record the GPU build" in result.stdout
+    assert list((app / GPU_BUILD_FILE).iterdir()) == []
+    assert not list(app.glob(GPU_BUILD_FILE + ".*"))
+
+
+@needs_bash
+def test_linux_cuda_install_records_the_gpu_build_with_a_folder_next_to_the_record(linux_install):
+    app, run = linux_install
+    (app / (GPU_BUILD_FILE + ".tmp")).mkdir()
+    result, calls = run("CUDA/linux_cuda_gpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu128"
+    assert list((app / (GPU_BUILD_FILE + ".tmp")).iterdir()) == []
 
 
 @needs_bash
@@ -2044,6 +2089,32 @@ def test_bat_update_stops_when_it_cannot_record_the_cuda_build(bat_update):
     assert "could not record the CUDA build" in result.stdout
     assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
     assert _protected(app)
+
+
+@needs_cmd
+def test_bat_update_records_the_cuda_build_with_a_folder_next_to_the_record(bat_update):
+    """The record is written through a temporary file of its own: no fixed staging name can block it."""
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    (app / GPU_BUILD_FILE).write_bytes(b"cu128\r\n")  # an older record: the update writes the build again
+    (app / (GPU_BUILD_FILE + ".tmp")).mkdir()
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu126"
+    assert sorted(p.name for p in app.glob(GPU_BUILD_FILE + "*")) == [GPU_BUILD_FILE, GPU_BUILD_FILE + ".tmp"]
+
+
+@needs_cmd
+def test_bat_cuda_install_warns_when_a_folder_is_in_place_of_the_cuda_build_record(bat_install, tmp_path,
+                                                                                    stub_uv_exe):
+    app, run = bat_install
+    (app / GPU_BUILD_FILE).mkdir()
+    result, calls = run("CUDA/windows_cuda_gpu.bat", PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, '8.6')}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "could not record the CUDA build" in result.stdout
+    assert list((app / GPU_BUILD_FILE).iterdir()) == []
+    assert not list(app.glob(GPU_BUILD_FILE + ".*"))
 
 
 @needs_cmd

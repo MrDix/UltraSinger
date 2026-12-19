@@ -64,12 +64,12 @@ restore_previous_install() {
             # the GPU build record goes back with the installation it belongs to;
             # a record still in place is the saved one, nothing else is written
             if [ ! -e .ultrasinger-gpu-build ] && [ ! -L .ultrasinger-gpu-build ]; then
-                cp "$BACKUP_DIR/gpu-build" .ultrasinger-gpu-build
-            fi
-            if [ ! -f .ultrasinger-gpu-build ]; then
-                echo "The GPU build record could not be put back. The next update writes it"
-                echo "again; or create the file .ultrasinger-gpu-build with the line"
-                echo "$(head -n 1 "$BACKUP_DIR/gpu-build")."
+                saved_build="$(head -n 1 "$BACKUP_DIR/gpu-build" | tr -d '[:space:]')"
+                if ! write_gpu_build_record "$saved_build"; then
+                    echo "The GPU build record could not be put back. The next update writes it"
+                    echo "again; or create the file .ultrasinger-gpu-build with this line:"
+                    echo "$saved_build"
+                fi
             fi
         fi
         if [ -n "$WAS_PROTECTED" ]; then
@@ -82,6 +82,7 @@ restore_previous_install() {
 }
 trap restore_previous_install EXIT
 # The GPU build record is removed below; a failed run puts it back
+. install/helpers/gpu_build_record.sh
 if [ -f .ultrasinger-gpu-build ]; then
     cp -f .ultrasinger-gpu-build "$BACKUP_DIR/gpu-build"
     GPU_RECORD_SAVED=1

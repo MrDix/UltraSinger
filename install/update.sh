@@ -45,7 +45,7 @@ fi
 # .ultrasinger-gpu-build (the CPU installers remove it). A stopped update or a
 # failed write can leave pyproject.toml without its GPU index; the file then
 # tells which build to put back.
-GPU_BUILD_FILE=".ultrasinger-gpu-build"
+. "$SCRIPT_DIR/helpers/gpu_build_record.sh"  # GPU_BUILD_FILE, write_gpu_build_record
 SAVED_BUILD=""
 if [ -f "$GPU_BUILD_FILE" ]; then
     SAVED_BUILD="$(head -n1 "$GPU_BUILD_FILE" | tr -d '[:space:]')"
@@ -61,12 +61,10 @@ fi
 # rocm7.2 for an AMD GPU), put back after the pull
 CUDA_VARIANT="$(grep -oE 'whl/(cu[0-9]+|rocm[0-9.]+)' pyproject.toml 2>/dev/null | head -n1 | cut -d/ -f2)"
 CUDA_VARIANT="${CUDA_VARIANT:-${SAVED_BUILD:-cu128}}"
-# Records the GPU build: written to a new file that then replaces the record,
-# so a run stopped while writing leaves the previous record intact.
+# Records the GPU build (see helpers/gpu_build_record.sh)
 record_gpu_build() {
     [ "$SAVED_BUILD" = "$1" ] && return 0
-    printf '%s\n' "$1" > "$GPU_BUILD_FILE.tmp" && mv -f "$GPU_BUILD_FILE.tmp" "$GPU_BUILD_FILE" \
-        && [ "$(head -n1 "$GPU_BUILD_FILE" | tr -d '[:space:]')" = "$1" ] && SAVED_BUILD="$1"
+    write_gpu_build_record "$1" && SAVED_BUILD="$1"
 }
 # Before the GPU configuration is reset for the pull, the record must hold the
 # build: a run stopped after the reset then still finds it.

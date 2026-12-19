@@ -243,12 +243,19 @@ pause
 exit /b 0
 
 :record_gpu_build
-REM Records CUDA_VARIANT in .ultrasinger-gpu-build: written to a new file that
-REM then replaces the record, so a run stopped while writing leaves the
-REM previous record intact. Exits with 1 when the record does not hold it.
+REM Records CUDA_VARIANT in .ultrasinger-gpu-build: written to a temporary file
+REM of its own that then replaces the record, so a run stopped while writing
+REM leaves the previous record intact and no other path is used. Exits with 1
+REM when the record does not hold it (also when a folder is in its place).
 if "!SAVED_BUILD!"=="!CUDA_VARIANT!" exit /b 0
-(echo !CUDA_VARIANT!)> ".ultrasinger-gpu-build.tmp" 2>nul
-move /y ".ultrasinger-gpu-build.tmp" ".ultrasinger-gpu-build" >nul 2>&1
+if exist ".ultrasinger-gpu-build\" (
+    echo .ultrasinger-gpu-build is a folder - remove it so the CUDA build can be recorded.
+    exit /b 1
+)
+set "GPU_BUILD_TMP=.ultrasinger-gpu-build.!RANDOM!!RANDOM!.tmp"
+(echo !CUDA_VARIANT!)> "!GPU_BUILD_TMP!" 2>nul
+if exist "!GPU_BUILD_TMP!" move /y "!GPU_BUILD_TMP!" ".ultrasinger-gpu-build" >nul 2>&1
+if exist "!GPU_BUILD_TMP!" del /q "!GPU_BUILD_TMP!" 2>nul
 findstr /x /c:"!CUDA_VARIANT!" ".ultrasinger-gpu-build" >nul 2>&1
 if errorlevel 1 exit /b 1
 set "SAVED_BUILD=!CUDA_VARIANT!"

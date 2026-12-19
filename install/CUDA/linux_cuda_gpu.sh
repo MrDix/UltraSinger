@@ -132,10 +132,10 @@ if command -v git &> /dev/null && git rev-parse --is-inside-work-tree &> /dev/nu
 fi
 # install/update.sh puts this build back if an update leaves pyproject.toml
 # without its GPU index
-if ! { printf '%s\n' "$PYTORCH_INDEX" > .ultrasinger-gpu-build.tmp \
-        && mv -f .ultrasinger-gpu-build.tmp .ultrasinger-gpu-build; } 2>/dev/null; then
+. install/helpers/gpu_build_record.sh
+if ! write_gpu_build_record "$PYTORCH_INDEX"; then
     echo "Warning: could not record the GPU build in .ultrasinger-gpu-build; the next"
-    echo "update records it."
+    echo "update records it, once it can be written."
 fi
 
 echo ""
