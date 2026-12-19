@@ -21,6 +21,13 @@ record the build in `.ultrasinger-gpu-build` (the CPU installers remove it): an
 update that finds `pyproject.toml` without its GPU index, e.g. after an update
 that was stopped, puts that build back. Switching to the CPU build by hand
 rather than with the CPU installer also needs that file deleted.
+Run one install or update at a time per checkout, with UltraSinger closed:
+the scripts share that file and the protected files, and do not wait for each
+other. If an update or GPU install warns that it could not record the build,
+or `update.sh` stops before the pull because it cannot, make
+`.ultrasinger-gpu-build` a writable file (remove a folder of that name, fix
+the permissions of the file or of the checkout folder) and run the update
+again; after a GPU install the next update records it.
 You never need to re-run `auto_install` — that is for the first-time install only.
 
 Install and update always lock the newest `yt-dlp`: video platforms change
