@@ -26,6 +26,12 @@ if sys.platform == "win32":
             except Exception:
                 pass
 
+# With the ROCm build of PyTorch and several AMD GPUs: use the one with the
+# most memory. Must run before anything initializes the GPU.
+from modules.DeviceDetection.rocm_device import select_rocm_device
+
+select_rocm_device(argv=sys.argv[1:])
+
 import librosa
 import soundfile as sf
 
@@ -135,6 +141,7 @@ from modules.ProcessData import ProcessData, ProcessDataPaths, MediaInfo
 from modules.DeviceDetection.device_detection import (
     auto_whisper_batch_size,
     check_gpu_support,
+    gpu_unusable,
     release_gpu_memory,
 )
 from modules.Image.image_helper import save_image
@@ -1958,6 +1965,7 @@ def _write_settings_info_file(
             f.write(f"  Force CPU:                {settings.force_cpu}\n")
             f.write(f"  Force Whisper CPU:        {settings.force_whisper_cpu}\n")
             import torch
+            f.write(f"  PyTorch build:            {torch.__version__}\n")
             f.write(f"  cuDNN deterministic:      {torch.backends.cudnn.deterministic}\n")
             f.write(f"  cuDNN benchmark:          {torch.backends.cudnn.benchmark}\n")
             f.write(f"  Deterministic algorithms: {torch.are_deterministic_algorithms_enabled()}\n")
@@ -3453,6 +3461,10 @@ def main(argv: list[str]) -> None:
 def check_requirements() -> None:
     if not settings.force_cpu:
         settings.pytorch_device = check_gpu_support()
+        if gpu_unusable():
+            # A GPU the installed PyTorch build cannot run on: the libraries
+            # that look for a GPU themselves would still take it
+            settings.force_cpu = True
 
     # Resolve the automatic Whisper batch size now that the device (and
     # its VRAM) is known. An explicit --whisper_batch_size wins.
@@ -3663,6 +3675,7 @@ def init_settings(argv: list[str]) -> Settings:
         elif opt in ("--force_cpu"):
             settings.force_cpu = True
             os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+            os.environ["HIP_VISIBLE_DEVICES"] = "-1"  # the ROCm build
         elif opt in ("--force_whisper_cpu"):
             settings.force_whisper_cpu = True
         elif opt == "--linebreak_timing":

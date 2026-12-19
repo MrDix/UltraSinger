@@ -108,7 +108,8 @@ This will help me a lot to keep this project alive and improve it.
    cd UltraSinger
    ```
 2. Run the installer — `install\auto_install.bat` (Windows) or `install/auto_install.sh` (Linux/macOS). It takes care of everything:
-   * detects your NVIDIA GPU via `nvidia-smi` and picks the CUDA or CPU build automatically (force with `--cuda` / `--cpu`); a GPU the CUDA build cannot run (compute capability below 7.0 on Linux or below 6.1 on Windows, or a driver without CUDA 12 support) gets the CPU build,
+   * detects your NVIDIA GPU via `nvidia-smi` and picks the CUDA or CPU build automatically (force with `--cuda` / `--cpu`); the CUDA build is the CUDA 12.8 one, or the CUDA 12.6 one when every NVIDIA GPU is older than compute capability 7.5 (with several GPUs the newest one decides; `nvidia-smi --query-gpu=compute_cap --format=csv` shows it); a GPU no CUDA build can run (compute capability below 5.0, or a driver without CUDA 12 support) gets the CPU build,
+   * on Linux, without an NVIDIA GPU, detects an AMD GPU (via `rocminfo`, or via `lspci` when the `amdgpu` kernel driver runs it) and picks the ROCm build (force with `--rocm`) — see [Use GPU](#-use-gpu),
    * installs all dependencies including the GUI, scoring engine and PO-token plugin,
    * installs the newest `yt-dlp` release — video platforms change their internals often, so the version pinned in `uv.lock` soon fails to download; it is only used when the upgrade is not possible (e.g. offline),
    * builds the local PO-token provider when Node.js is available,
@@ -117,11 +118,11 @@ This will help me a lot to keep this project alive and improve it.
 
    An existing installation keeps working if the install fails (e.g. offline): the previous environment is only replaced once the new one is complete.
 
-   You can also run a specific sub-script directly: `install/CUDA/…` (NVIDIA GPU, Windows/Linux) or `install/CPU/…` (no NVIDIA GPU, or macOS — Apple Silicon has no CUDA).
+   You can also run a specific sub-script directly: `install/CUDA/…` (NVIDIA GPU, Windows/Linux), `install/ROCm/…` (AMD GPU, Linux) or `install/CPU/…` (no such GPU, or macOS — Apple Silicon has no CUDA).
 
 **Update an existing installation**
 
-Run `install\update.bat` (Windows) or `install/update.sh` (Linux/macOS). **This is the only command you need to update** — you never have to re-run `auto_install`. It pulls the latest changes, upgrades `yt-dlp` to its newest release (keeping the pinned version if that is not possible, e.g. offline), syncs the Python packages into `.venv` (so newer dependency versions land too), refreshes the PO-token provider, and re-checks ffmpeg — and it transparently handles the CUDA case, where the installer protects `pyproject.toml`/`uv.lock` from git resets (a plain `git pull` would refuse to update those files with "Your local changes ... would be overwritten"). The CUDA variant of the PyTorch index you use (e.g. `cu126` instead of the default `cu128`) is kept; other local changes to `pyproject.toml` are replaced, and the update says where it kept a copy of your file. Local changes to `uv.lock` from the in-app **Update yt-dlp** button are replaced the same way, since the newest `yt-dlp` is locked again anyway. If the Python packages cannot be updated after the new code was pulled (e.g. no internet), the update says so: fix the cause and run it again. `auto_install` is only for the first-time install.
+Run `install\update.bat` (Windows) or `install/update.sh` (Linux/macOS). **This is the only command you need to update** — you never have to re-run `auto_install`. It pulls the latest changes, upgrades `yt-dlp` to its newest release (keeping the pinned version if that is not possible, e.g. offline), syncs the Python packages into `.venv` (so newer dependency versions land too), refreshes the PO-token provider, and re-checks ffmpeg — and it transparently handles the GPU case (CUDA or ROCm build), where the installer protects `pyproject.toml`/`uv.lock` from git resets (a plain `git pull` would refuse to update those files with "Your local changes ... would be overwritten"). The GPU variant of the PyTorch index you use (`cu128`, `cu126`, `rocm7.2`) is kept — except that an installation with `cu128` on a GPU older than compute capability 7.5 moves to `cu126`, the build that still supports it (on Linux only with the update after the one that brings this change, because the update that brings it still runs the previous `update.sh`: until then UltraSinger says at its start that the build does not support the GPU, and uses the CPU, so run `install/update.sh` a second time), and an installation with `cu126` on a GPU newer than compute capability 9.0 moves to `cu128`, unless a GPU older than compute capability 7.5 is in the machine as well (then `cu126` stays, and UltraSinger runs on that GPU); with several NVIDIA GPUs the newest one decides, and if `nvidia-smi` does not report the compute capability of every GPU within 30 s, the build is kept; `ULTRASINGER_PYTORCH_INDEX=cu126` (or `cu128`) chooses the build by hand for the update too; other local changes to `pyproject.toml` are replaced, and the update says where it kept a copy of your file. Local changes to `uv.lock` from the in-app **Update yt-dlp** button are replaced the same way, since the newest `yt-dlp` is locked again anyway. If the Python packages cannot be updated after the new code was pulled (e.g. no internet), the update says so: fix the cause and run it again. `auto_install` is only for the first-time install.
 
 The GUI looks for a new version on start (in the background, with `git fetch`) and asks whether to update, listing the new changes. **Update Now** saves the settings and the queue, closes the GUI, runs `install\update.bat` in a console window of its own and starts the GUI again when the update has completed (on Linux/macOS it tells you to run `install/update.sh`). **Later** asks again on the next start, **Skip This Version** only once there is a newer version still. While a conversion runs, it asks when the queue has finished. A checkout with commits of its own (a development checkout) or without an upstream branch is never asked. Switch the check off under **Settings → Updates**.
 
@@ -314,6 +315,7 @@ _Not all options working now!_
                             alignment quality (e.g. --language en for German songs).
     --whisper_batch_size    Segments processed in parallel. 'auto' (default) scales to GPU VRAM: 16 (~8GB and larger) / 8 (5-7GB) / 4 (smaller). Lower manually if still low on GPU mem: slower, but transcription is UNCHANGED (the safe lever)
     --whisper_compute_type  Change to "int8" to save more GPU mem at a small accuracy cost; use only if lowering the batch size is not enough >> ((default) is "float16" for cuda devices, "int8" for cpu)
+                            With an AMD GPU (ROCm build of PyTorch) Whisper always runs on the CPU with "int8"; the other steps use the GPU.
     --keep_numbers          Numbers will be transcribed as numerics instead of as words
     --vad_onset             VAD (Voice Activity Detection) speech activation threshold (0.0-1.0). Lower
                             values capture more vocal segments including soft/breathy singing.
@@ -1407,19 +1409,29 @@ Without the optional `ultrastar-score` package installed, UltraSinger falls back
 
 With a GPU you can speed up the process. Also the quality of the transcription and pitching is better.
 
-You need an NVIDIA CUDA device for this to work. Sorry, there is no CUDA device for macOS.
+You need an NVIDIA CUDA device (Windows, Linux) or an AMD GPU that ROCm supports (Linux only, see [AMD GPU (ROCm)](#amd-gpu-rocm) below) for this to work. Sorry, there is no CUDA device for macOS.
 
-For GPU support on Windows and Linux, the installation script automatically installs PyTorch with CUDA support (CUDA 12.8).
+For GPU support on Windows and Linux, the installation script automatically installs PyTorch with CUDA support (CUDA 12.8; CUDA 12.6 for GPUs older than compute capability 7.5, which the CUDA 12.8 build no longer supports).
 
 It is optional (but recommended) to install the CUDA driver for your GPU: see [CUDA driver](https://developer.nvidia.com/cuda-downloads).
 Also check your GPU CUDA support. See [CUDA support](https://gist.github.com/standaloneSA/99788f30466516dbcc00338b36ad5acf)
-The CUDA build needs a GPU with compute capability 7.0 or newer on Linux (6.1 or newer on Windows) and a driver that supports CUDA 12 (`nvidia-smi` shows the supported CUDA version). `auto_install` checks both and installs the CPU build otherwise.
+The CUDA build needs a GPU with compute capability 5.0 or newer and a driver that supports CUDA 12 (`nvidia-smi` shows the supported CUDA version). `auto_install` checks both and installs the CPU build otherwise. GPUs with compute capability 7.5 or newer get the CUDA 12.8 build (`cu128`), older ones the CUDA 12.6 build (`cu126`; with several GPUs the newest one decides), which in turn has no kernels for GPUs newer than compute capability 9.0. To choose the build yourself, set `ULTRASINGER_PYTORCH_INDEX=cu126` (or `cu128`) before running the CUDA install script. If the installed build does not fit the GPU, UltraSinger says so when it starts and uses the CPU for every step; with several GPUs it first looks for another one the build supports and runs the models there. On GPUs without efficient 16-bit floating point (older than compute capability 7.0) Whisper uses `int8` unless `--whisper_compute_type` says otherwise.
 
-For a manual installation, do what the CUDA install script does: in `pyproject.toml`, change the URL of the `pytorch` index from `https://download.pytorch.org/whl/cpu` to `https://download.pytorch.org/whl/cu128`, then run:
+For a manual installation, do what the CUDA install script does: in `pyproject.toml`, change the URL of the `pytorch` index from `https://download.pytorch.org/whl/cpu` to `https://download.pytorch.org/whl/cu128` (`cu126` for a GPU older than compute capability 7.5, see above), then run:
 ```bash
 uv lock
 uv sync --extra gui --extra scoring --extra potoken
 ```
+
+#### AMD GPU (ROCm)
+
+On Linux, UltraSinger runs on AMD GPUs with the ROCm build of PyTorch (ROCm 7.2, from `https://download.pytorch.org/whl/rocm7.2`). There is no such build for Windows or macOS.
+
+* **Install:** `install/auto_install.sh` picks the ROCm build when it finds no NVIDIA GPU but an AMD one (`rocminfo` lists a `gfx…` device, or `lspci` shows an AMD graphics device that the `amdgpu` kernel driver runs; a machine whose AMD graphics devices all have less than 4 GB of memory — the graphics unit of a processor — gets the CPU build). Force it with `install/auto_install.sh --rocm`, or run `install/ROCm/linux_rocm_gpu.sh` directly. The script sets the `pytorch` index in `pyproject.toml` to `rocm7.2` and protects the file like the CUDA install does; `install/update.sh` keeps it.
+* **System requirements:** the PyTorch package brings the ROCm libraries along, so no ROCm installation is needed — only the `amdgpu` kernel driver of a recent kernel and a user who may use the GPU (member of the groups `render` and `video`). Whether a GPU is supported is up to the build, and the installer does not check it: it has kernels for a list of `gfx…` architectures (`python -c "import torch; print(torch.cuda.get_arch_list())"` prints it). A GPU whose architecture is not on the list is not used: UltraSinger names the architecture at its start and uses the CPU.
+* **What runs where:** PyTorch reports the AMD GPU as a `cuda` device, so the vocal separation, the Qwen3-ASR transcription, the alignment and the pitch models use it. Whisper runs in CTranslate2, which has no ROCm build here: with the ROCm build, the Whisper model always runs on the CPU with `int8` (`--whisper_compute_type` is ignored for it). Whisper is used for languages Qwen3-ASR does not know and with `--transcriber whisper`.
+* **Several GPUs:** with more than one AMD GPU — typically the graphics unit of the processor next to a graphics card — UltraSinger uses the one with the most memory among those the build supports (it sets `HIP_VISIBLE_DEVICES` for itself when it starts). To pick another one, set `HIP_VISIBLE_DEVICES=<number>` (or `ROCR_VISIBLE_DEVICES`) yourself; a value you set is never changed.
+* **Check:** at the start UltraSinger prints `Found GPU: <name> (ROCm) VRAM: … GB.` If it prints that there are no cuda devices, the GPU is not usable for PyTorch: check the kernel driver and the groups of your user.
 
 #### Crashes due to low VRAM
 

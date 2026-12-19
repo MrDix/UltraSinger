@@ -14,7 +14,7 @@ import whisperx
 from enum import Enum
 from torch.cuda import OutOfMemoryError
 
-from modules.DeviceDetection.device_detection import release_gpu_memory
+from modules.DeviceDetection.device_detection import ctranslate2_device, gpu_index, release_gpu_memory
 from modules.Speech_Recognition.TranscriptionResult import TranscriptionResult
 from modules.Confidence import pipeline_numbers
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted, red_highlighted
@@ -71,6 +71,43 @@ def whisperx_model_loading():
         torch.load = original_load
 
 
+def whisper_device(device: str, compute_type: str | None) -> tuple[str, str]:
+    """The device and compute type the Whisper model (CTranslate2) runs with.
+
+    ``compute_type`` None is float16 on CUDA (int8 or float32 on GPUs that
+    have no efficient float16) and int8 on the CPU. With the
+    ROCm build of PyTorch, for which there is no CTranslate2, Whisper runs on
+    the CPU with int8 whatever was asked for; the PyTorch models around it
+    (alignment) keep the GPU.
+    """
+    model_device = ctranslate2_device(device)
+    if model_device != device:
+        return model_device, "int8"
+    if compute_type is None:
+        compute_type = _gpu_compute_type() if device == "cuda" else "int8"
+    return device, compute_type
+
+
+def _index(device: str) -> int:
+    """The device index for CTranslate2: the GPU the start chose, 0 on the CPU."""
+    return gpu_index() if device == "cuda" else 0
+
+
+def _gpu_compute_type() -> str:
+    """float16, or for a GPU without efficient float16 (older than compute
+    capability 7.0) the best type CTranslate2 has for it."""
+    try:
+        import ctranslate2
+
+        supported = ctranslate2.get_supported_compute_types("cuda", gpu_index())
+    except Exception:  # no CUDA for CTranslate2 here: loading the model tells
+        return "float16"
+    for compute_type in ("float16", "int8", "float32"):
+        if compute_type in supported:
+            return compute_type
+    return "float16"
+
+
 def detect_language_from_audio(audio_path: str, device: str = "cpu", compute_type: str = None) -> str:
     """Detect the language from audio (see :func:`detect_language_with_confidence`)."""
     return detect_language_with_confidence(audio_path, device, compute_type)[0]
@@ -99,7 +136,8 @@ def detect_language_with_confidence(audio_path: str, device: str = "cpu",
 
     Args:
         audio_path: Path to the audio file.
-        device: ``"cpu"`` or ``"cuda"``.
+        device: ``"cpu"`` or ``"cuda"``. With the ROCm build of PyTorch the
+            model runs on the CPU with int8 (see ``whisper_device``).
         compute_type: As for the transcription (``--whisper_compute_type``);
             None picks the same default (float16 on CUDA, int8 on the CPU).
             When the device does not support it (float16 on older GPUs), the
@@ -112,16 +150,15 @@ def detect_language_with_confidence(audio_path: str, device: str = "cpu",
     """
     from faster_whisper import WhisperModel as FasterWhisperModel
 
-    if compute_type is None:
-        compute_type = "float16" if device == "cuda" else "int8"
+    device, compute_type = whisper_device(device, compute_type)
     try:
-        model = FasterWhisperModel("tiny", device=device, compute_type=compute_type)
+        model = FasterWhisperModel("tiny", device=device, device_index=_index(device), compute_type=compute_type)
     except ValueError as error:
         print(
             f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} compute type {compute_type} is not "
             f"supported here ({error}) -- detecting the language with the fastest supported type"
         )
-        model = FasterWhisperModel("tiny", device=device, compute_type="auto")
+        model = FasterWhisperModel("tiny", device=device, device_index=_index(device), compute_type="auto")
     audio = whisperx.load_audio(audio_path)
 
     language, probability, _ = model.detect_language(audio, vad_filter=True)
@@ -247,16 +284,14 @@ def transcribe_with_whisper(
 ) -> TranscriptionResult:
     """Transcribe with whisper"""
     # Info: Regardless of the audio sampling rate used in the original audio file, whisper resample the audio signal to 16kHz (via ffmpeg). So the standard input from (44.1 or 48 kHz) should work.
+    # The Whisper model's own device: the CPU with the ROCm build of PyTorch,
+    # while the alignment below keeps ``device``
+    model_device, compute_type = whisper_device(device, compute_type)
     print(
-        f"{ULTRASINGER_HEAD} Loading {blue_highlighted('whisper')} with model {blue_highlighted(model.value)} and {red_highlighted(device)} as worker"
+        f"{ULTRASINGER_HEAD} Loading {blue_highlighted('whisper')} with model {blue_highlighted(model.value)} and {red_highlighted(model_device)} as worker"
     )
     if alignment_model is not None:
         print(f"{ULTRASINGER_HEAD} using alignment model {blue_highlighted(alignment_model)}")
-
-    # Fixme: Why it is not none for cpu?
-    #compute_type = "int8"
-    if compute_type is None:
-        compute_type = "float16" if device == "cuda" else "int8"
 
     loaded_whisper_model = audio = None
     try:
@@ -282,7 +317,9 @@ def transcribe_with_whisper(
             loaded_whisper_model = whisperx.load_model(
                 model.value,
                 language=language,
-                device=device,
+                device=model_device,
+                # the GPU the start chose; WhisperX puts its VAD model there too
+                device_index=_index(model_device),
                 compute_type=compute_type,
                 vad_options=vad_options,
                 asr_options=asr_options,

@@ -1,18 +1,20 @@
 #!/bin/bash
 # Hardware-aware installer entry point for Linux and macOS.
 #
-# Detects whether a usable NVIDIA GPU is present and runs the matching
-# sub-script (install/CUDA/linux_cuda_gpu.sh or install/CPU/{linux,macos}_cpu.sh).
+# Detects whether a usable NVIDIA GPU or, on Linux, an AMD GPU is present and
+# runs the matching sub-script (install/CUDA/linux_cuda_gpu.sh,
+# install/ROCm/linux_rocm_gpu.sh or install/CPU/{linux,macos}_cpu.sh).
 # The sub-scripts themselves are untouched and can still be run directly.
 #
 # Usage:
 #   install/auto_install.sh              auto-detect hardware and install
 #   install/auto_install.sh --cpu        force the CPU build
-#   install/auto_install.sh --cuda       force the CUDA build (Linux only)
+#   install/auto_install.sh --cuda       force the CUDA build (NVIDIA, Linux only)
+#   install/auto_install.sh --rocm       force the ROCm build (AMD, Linux only)
 #   install/auto_install.sh --help       show this help
 #
 # Environment variable override (same effect as the flags above):
-#   ULTRASINGER_BUILD=cpu|cuda install/auto_install.sh
+#   ULTRASINGER_BUILD=cpu|cuda|rocm install/auto_install.sh
 #
 # This script does not configure any API keys; it only prints information
 # and suggested (not applied) command-line flags at the end.
@@ -20,15 +22,18 @@
 set -e
 
 print_usage() {
-    echo "Usage: auto_install.sh [--cpu|--cuda] [--help]"
+    echo "Usage: auto_install.sh [--cpu|--cuda|--rocm] [--help]"
     echo ""
-    echo "  --cpu     Force the CPU build, even if an NVIDIA GPU is detected."
+    echo "  --cpu     Force the CPU build, even if a GPU is detected."
     echo "  --cuda    Force the CUDA build, even if no NVIDIA GPU is detected"
     echo "            (not available on macOS)."
+    echo "  --rocm    Force the ROCm build, even if no AMD GPU is detected"
+    echo "            (Linux only)."
     echo "  --help    Show this help and exit."
     echo ""
-    echo "Without a flag, hardware is auto-detected via nvidia-smi."
-    echo "ULTRASINGER_BUILD=cpu|cuda in the environment has the same effect"
+    echo "Without a flag, hardware is auto-detected: an NVIDIA GPU via nvidia-smi,"
+    echo "else on Linux an AMD GPU via rocminfo, or via lspci and the amdgpu driver."
+    echo "ULTRASINGER_BUILD=cpu|cuda|rocm in the environment has the same effect"
     echo "as the matching flag."
 }
 
@@ -38,6 +43,7 @@ for arg in "$@"; do
     case "$arg" in
         --cpu) FORCE_BUILD="cpu" ;;
         --cuda) FORCE_BUILD="cuda" ;;
+        --rocm) FORCE_BUILD="rocm" ;;
         -h|--help)
             print_usage
             exit 0
@@ -54,6 +60,7 @@ if [ -z "$FORCE_BUILD" ] && [ -n "$ULTRASINGER_BUILD" ]; then
     case "$ULTRASINGER_BUILD" in
         cpu|CPU) FORCE_BUILD="cpu" ;;
         cuda|CUDA) FORCE_BUILD="cuda" ;;
+        rocm|ROCM|ROCm) FORCE_BUILD="rocm" ;;
         *) echo "Ignoring unrecognized ULTRASINGER_BUILD='$ULTRASINGER_BUILD'" ;;
     esac
 fi
@@ -67,11 +74,60 @@ parse_nvidia_smi_line() {
     PARSED_GPU_VRAM=$(echo "$line" | awk -F',' '{gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2}')
 }
 
+# --- Name of an AMD GPU the ROCm build can use, or nothing ---------------------
+# rocminfo (part of a ROCm installation) lists the GPUs ROCm can use with their
+# "gfx" architecture name. Without it, an AMD graphics device that lspci lists
+# counts when the amdgpu kernel driver runs it, which ROCm needs: only that
+# driver tells the memory of the device. A machine whose AMD graphics devices
+# all have less than 4 GB of memory of their own (the graphics unit of a
+# processor) gets nothing: the models do not run on those.
+# $1 = output of rocminfo, $2 = output of lspci, $3 = memory in bytes of each
+# AMD graphics device, one per line (empty when the kernel does not tell)
+amd_gpu_name() {
+    local name="" bytes largest=""
+    for bytes in $3; do
+        if printf '%s' "$bytes" | grep -Eq '^[0-9]+$' && { [ -z "$largest" ] || [ "$bytes" -gt "$largest" ]; }; then
+            largest="$bytes"
+        fi
+    done
+    if printf '%s\n' "$1" | grep -Eq '^[[:space:]]*Name:[[:space:]]*gfx[0-9]'; then
+        # The "Marketing Name" that follows the first "Name: gfx..."
+        name="$(printf '%s\n' "$1" | awk '
+            /^[[:space:]]*Name:[[:space:]]*gfx[0-9]/ { gpu = 1; next }
+            gpu && /Marketing Name:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }')"
+        name="${name:-AMD GPU}"
+    elif [ -n "$largest" ]; then
+        # The vendor after "... controller:", so that "compatible" is no "ATI"
+        name="$(printf '%s\n' "$2" | grep -Ei 'VGA compatible controller|3D controller|Display controller' \
+            | sed 's/^.*controller[^:]*:[[:space:]]*//' \
+            | grep -E 'AMD|ATI Technologies|Advanced Micro Devices' | head -n1)"
+    fi
+    [ -n "$name" ] || return 0
+    if [ -n "$largest" ] && [ "$largest" -lt 4294967296 ]; then
+        return 0
+    fi
+    echo "$name"
+}
+
+# Memory in bytes of each AMD graphics device, as the amdgpu kernel driver tells it
+amd_gpu_memory() {
+    local device
+    for device in "${ULTRASINGER_SYSFS_DRM:-/sys/class/drm}"/card*/device; do
+        if [ "$(cat "$device/vendor" 2>/dev/null)" = "0x1002" ]; then
+            cat "$device/mem_info_vram_total" 2>/dev/null
+        fi
+    done
+    return 0
+}
+
 # --- OS detection --------------------------------------------------------------
-OS_NAME="$(uname -s 2>/dev/null || echo unknown)"
+# (ULTRASINGER_TEST_OS: the tests name the system the script is to assume)
+OS_NAME="${ULTRASINGER_TEST_OS:-$(uname -s 2>/dev/null || echo unknown)}"
 IS_MACOS=false
+IS_LINUX=false
 case "$OS_NAME" in
     Darwin) IS_MACOS=true ;;
+    Linux) IS_LINUX=true ;;
 esac
 
 # --- GPU detection -------------------------------------------------------------
@@ -98,26 +154,38 @@ if [ "$IS_MACOS" = false ]; then
     fi
 fi
 
+# An AMD GPU is only looked for without an NVIDIA GPU, and only on Linux:
+# there are no ROCm builds of PyTorch for other systems.
+AMD_GPU_NAME=""
+if [ "$GPU_DETECTED" = false ] && [ "$IS_LINUX" = true ]; then
+    AMD_GPU_NAME="$(amd_gpu_name "$(rocminfo 2>/dev/null)" "$(lspci 2>/dev/null)" "$(amd_gpu_memory)")"
+fi
+
 echo "=================================================================="
 echo " UltraSinger installer - hardware detection"
 echo "=================================================================="
 if [ "$GPU_DETECTED" = true ]; then
     echo "Detected GPU: $GPU_NAME, ${GPU_VRAM} MB"
+elif [ -n "$AMD_GPU_NAME" ]; then
+    echo "Detected AMD GPU: $AMD_GPU_NAME"
 else
-    echo "No NVIDIA GPU detected."
+    echo "No NVIDIA or AMD GPU detected."
     if [ "$IS_MACOS" = false ] && [ "$NVIDIA_SMI_MISSING" = true ]; then
         echo "If you have an NVIDIA GPU, install its driver and re-run, or force with --cuda."
+    fi
+    if [ "$IS_LINUX" = true ]; then
+        echo "If you have an AMD GPU that ROCm supports, force the ROCm build with --rocm."
     fi
 fi
 echo ""
 
 # --- Can the GPU run the CUDA build? -----------------------------------------
-# The Linux CUDA build of PyTorch installed here (CUDA 12.8) only has kernels
-# for GPUs with compute capability 7.0 or newer (the Windows build also has
-# 6.1) and needs a driver that supports CUDA 12. On older GPUs or drivers it
-# fails at runtime, so they get the CPU build unless --cuda forces it. A value
-# nvidia-smi cannot report (e.g. an old driver without the compute_cap field)
-# is not held against the GPU.
+# The CUDA builds of PyTorch installed here have kernels for GPUs with compute
+# capability 5.0 or newer (CUDA 12.8 from 7.5 on, CUDA 12.6 for the older
+# ones: install/helpers/cuda_variant.sh picks) and need a driver that supports
+# CUDA 12. On older GPUs or drivers they fail at runtime, so those get the CPU
+# build unless --cuda forces it. A value nvidia-smi cannot report (e.g. an old
+# driver without the compute_cap field) is not held against the GPU.
 # Prints the reason, or nothing when the GPU is suitable.
 # $1 = compute capability ("8.6"), $2 = nvidia-smi output with "CUDA Version: X.Y"
 cuda_unsuitable_reason() {
@@ -125,8 +193,8 @@ cuda_unsuitable_reason() {
     cc_major="$(printf '%s' "$1" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1/p')"
     cc_minor="$(printf '%s' "$1" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\2/p')"
     driver_cuda="$(printf '%s\n' "$2" | sed -n 's/.*CUDA Version:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1)"
-    if [ -n "$cc_major" ] && [ $((cc_major * 10 + cc_minor)) -lt 70 ]; then
-        echo "its compute capability is below 7.0"
+    if [ -n "$cc_major" ] && [ $((cc_major * 10 + cc_minor)) -lt 50 ]; then
+        echo "its compute capability is below 5.0"
     elif [ -n "$driver_cuda" ] && [ "$driver_cuda" -lt 12 ]; then
         echo "its driver does not support CUDA 12 - update the NVIDIA driver to use the GPU"
     fi
@@ -135,7 +203,7 @@ cuda_unsuitable_reason() {
 CUDA_UNSUITABLE=""
 if [ "$GPU_DETECTED" = true ]; then
     CUDA_UNSUITABLE="$(cuda_unsuitable_reason \
-        "$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n1)" \
+        "$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | sort -t. -k1,1nr -k2,2nr | head -n1)" \
         "$(nvidia-smi 2>/dev/null)")"
 fi
 
@@ -144,6 +212,9 @@ if [ -n "$FORCE_BUILD" ]; then
     BUILD="$FORCE_BUILD"
     if [ "$BUILD" = "cuda" ] && [ "$IS_MACOS" = true ]; then
         echo "CUDA is not supported on macOS. Falling back to the CPU build."
+        BUILD="cpu"
+    elif [ "$BUILD" = "rocm" ] && [ "$IS_LINUX" = false ]; then
+        echo "The ROCm build is only available on Linux. Falling back to the CPU build."
         BUILD="cpu"
     elif [ "$BUILD" = "cuda" ] && [ -n "$CUDA_UNSUITABLE" ]; then
         echo "Warning: the CUDA build is forced, but this GPU cannot run it:"
@@ -165,6 +236,15 @@ else
                 [Cc]*) BUILD="cpu" ;;
             esac
         fi
+    elif [ -n "$AMD_GPU_NAME" ]; then
+        BUILD="rocm"
+        if [ -t 0 ]; then
+            printf "Detected %s, using ROCm build. Press C for CPU, Enter to continue: " "$AMD_GPU_NAME"
+            read -r REPLY || REPLY=""
+            case "$REPLY" in
+                [Cc]*) BUILD="cpu" ;;
+            esac
+        fi
     else
         BUILD="cpu"
     fi
@@ -178,6 +258,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 if [ "$BUILD" = "cuda" ]; then
     TARGET_SCRIPT="$SCRIPT_DIR/CUDA/linux_cuda_gpu.sh"
+elif [ "$BUILD" = "rocm" ]; then
+    TARGET_SCRIPT="$SCRIPT_DIR/ROCm/linux_rocm_gpu.sh"
 else
     if [ "$IS_MACOS" = true ]; then
         TARGET_SCRIPT="$SCRIPT_DIR/CPU/macos_cpu.sh"
@@ -262,14 +344,31 @@ echo " Hardware summary"
 echo "=================================================================="
 if [ "$GPU_DETECTED" = true ]; then
     echo "Detected GPU: $GPU_NAME, ${GPU_VRAM} MB"
+elif [ -n "$AMD_GPU_NAME" ]; then
+    echo "Detected AMD GPU: $AMD_GPU_NAME"
 else
-    echo "No NVIDIA GPU detected."
+    echo "No NVIDIA or AMD GPU detected."
 fi
 echo ""
 
 case "$BUILD" in
+    rocm)
+        echo "ROCm build of PyTorch installed: the AMD GPU does the vocal separation,"
+        echo "the Qwen3-ASR transcription, the alignment and the pitch detection."
+        echo "Whisper (used for languages Qwen3-ASR does not know, or with"
+        echo "--transcriber whisper) runs on the CPU: its engine has no ROCm build."
+        echo "When UltraSinger starts, it prints \"Found GPU: <name> (ROCm)\". If it"
+        echo "prints that there are no cuda devices instead, check that the amdgpu"
+        echo "kernel driver is loaded and that your user is in the groups \"render\""
+        echo "and \"video\" (sudo usermod -aG render,video \$USER, then log in again)."
+        echo "The ROCm build does not support every AMD GPU. If UltraSinger prints"
+        echo "that the installed PyTorch build does not support the GPU, it runs on the"
+        echo "CPU: install the smaller CPU build with install/auto_install.sh --cpu."
+        echo "With several AMD GPUs the one with the most memory is used; set"
+        echo "HIP_VISIBLE_DEVICES=<number> to pick another one."
+        ;;
     cpu)
-        echo "No NVIDIA GPU is being used for this install - CPU-only transcription"
+        echo "No GPU is being used for this install - CPU-only transcription"
         echo "can take several minutes per song."
         echo ""
         echo "Cost-saving tip: get a free API key at https://console.groq.com and run"

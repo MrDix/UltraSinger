@@ -34,10 +34,17 @@ jobs:
       with:
         python-version: ${{ matrix.python-version }}
 
-    - name: Install uv
+    - name: Install uv (Unix)
+      if: matrix.TARGET != 'Windows'
       run: |
         curl -LsSf https://astral.sh/uv/0.12.24/install.sh | sh
       shell: bash
+
+    # the shell installer needs unzip, which the Windows runner lacks
+    - name: Install uv (Windows)
+      if: matrix.TARGET == 'Windows'
+      run: irm https://astral.sh/uv/0.12.24/install.ps1 | iex
+      shell: pwsh
 
     - name: Add uv to PATH (Unix)
       if: matrix.TARGET != 'Windows'

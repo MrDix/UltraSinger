@@ -133,6 +133,31 @@ git ls-files -v pyproject.toml 2>nul | findstr /b /c:"S" >nul 2>&1
 if !errorlevel! equ 0 set "WAS_PROTECTED=1"
 set "VENV_MOVED="
 set "NEW_VENV="
+:: The CPU build replaces the CUDA one: no CUDA build for install\update.bat
+:: to put back. The record goes first, before pyproject.toml is changed: an
+:: install stopped at any later point leaves no record beside a CPU
+:: pyproject.toml for the next update to take for an unfinished CUDA update.
+:: It is saved with the rest of the backup, and a failed run puts it back.
+set "GPU_RECORD_SAVED="
+if exist ".ultrasinger-gpu-build\" (
+    REM del would empty a folder of that name: it is left as it is
+    echo Error: .ultrasinger-gpu-build is a folder - remove it, or the next
+    echo update puts the CUDA build back.
+    goto :restore_and_fail
+)
+if exist ".ultrasinger-gpu-build" (
+    copy /y ".ultrasinger-gpu-build" "!BACKUP_DIR!\gpu-build" >nul 2>&1 && set "GPU_RECORD_SAVED=1"
+    if not defined GPU_RECORD_SAVED (
+        echo Error: could not save .ultrasinger-gpu-build with the backup.
+        goto :restore_and_fail
+    )
+    del /q ".ultrasinger-gpu-build" 2>nul
+    if exist ".ultrasinger-gpu-build" (
+        echo Error: could not remove .ultrasinger-gpu-build - delete it, or the next
+        echo update puts the CUDA build back.
+        goto :restore_and_fail
+    )
+)
 
 :: Clear skip-worktree flags if previously set by CUDA install script
 :: (allows git to manage these files normally again since CPU is the default)
@@ -246,6 +271,23 @@ if defined NEW_VENV if exist ".venv\" (
 )
 copy /y "!BACKUP_DIR!\pyproject.toml" pyproject.toml >nul 2>&1
 copy /y "!BACKUP_DIR!\uv.lock" uv.lock >nul 2>&1
+REM The GPU build record goes back with the installation it belongs to
+if defined GPU_RECORD_SAVED (
+    REM a record still in place is the saved one, nothing else is written
+    if not exist ".ultrasinger-gpu-build" (
+        set "SAVED_BUILD="
+        set /p SAVED_BUILD=<"!BACKUP_DIR!\gpu-build"
+        REM an empty record held no build: nothing to put back
+        if defined SAVED_BUILD copy /y "!BACKUP_DIR!\gpu-build" ".ultrasinger-gpu-build" >nul 2>&1
+        if defined SAVED_BUILD findstr /x /c:"!SAVED_BUILD!" ".ultrasinger-gpu-build" >nul 2>&1
+        if defined SAVED_BUILD if errorlevel 1 (
+            echo The CUDA build record could not be put back. The next update
+            echo writes it again; or create the file .ultrasinger-gpu-build with
+            echo this line:
+            echo !SAVED_BUILD!
+        )
+    )
+)
 if defined WAS_PROTECTED (
     git update-index --skip-worktree pyproject.toml uv.lock >nul 2>&1
 )

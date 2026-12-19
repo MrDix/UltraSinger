@@ -1,4 +1,7 @@
 #!/bin/bash
+# GPU build for Linux: the CUDA build of PyTorch for an NVIDIA GPU, or the
+# build ULTRASINGER_PYTORCH_INDEX names (install/ROCm/linux_rocm_gpu.sh sets
+# rocm7.2 for an AMD GPU; cu126 or cu128 picks the CUDA build by hand).
 set -e
 
 cd "$(dirname "$0")"
@@ -69,12 +72,14 @@ restore_previous_install() {
 }
 trap restore_previous_install EXIT
 
-# Set PyTorch index to CUDA in pyproject.toml
-# (uv.toml cannot override named indexes used by [tool.uv.sources])
-echo "Configuring PyTorch index for CUDA..."
-sed -i 's|whl/cpu|whl/cu128|' pyproject.toml
+# Set the PyTorch index of the GPU build in pyproject.toml
+# (uv.toml cannot override named indexes used by [tool.uv.sources]):
+# the CUDA build that has kernels for this GPU, unless the index is given
+PYTORCH_INDEX="${ULTRASINGER_PYTORCH_INDEX:-$(bash install/helpers/cuda_variant.sh)}"
+echo "Configuring PyTorch index for the GPU build ($PYTORCH_INDEX)..."
+sed -i -E "s#whl/(cpu|cu[0-9]+|rocm[0-9.]+)#whl/$PYTORCH_INDEX#" pyproject.toml
 
-# Regenerate lockfile with CUDA PyTorch index and the newest yt-dlp (video
+# Regenerate lockfile with the GPU PyTorch index and the newest yt-dlp (video
 # platforms change often, so the yt-dlp pinned in uv.lock soon fails to
 # download; if the upgrade is not possible, e.g. offline, keep the pin), then sync
 echo "Resolving dependencies..."
@@ -84,7 +89,7 @@ if ! uv lock --upgrade-package yt-dlp; then
 fi
 
 # Build the environment from scratch (clean state, e.g. when switching between
-# CPU and CUDA); the previous one waits in .venv.old until the new one is done.
+# CPU and GPU builds); the previous one waits in .venv.old until the new one is done.
 if [ -d .venv.old ]; then
     # Left over from an interrupted run: keep .venv only if it was completed
     # (it has the marker written below), else go back to the previous one
@@ -112,14 +117,25 @@ rm -rf .venv.old "$BACKUP_DIR"
 
 # Set up the PO-token provider (Node.js) for full-quality video downloads
 POT_RC=0
-bash install/helpers/setup_potoken_provider.sh "install/CUDA/linux_cuda_gpu.sh" || POT_RC=$?
+case "$PYTORCH_INDEX" in
+    rocm*) INSTALL_SCRIPT="install/ROCm/linux_rocm_gpu.sh" ;;
+    *) INSTALL_SCRIPT="install/CUDA/linux_cuda_gpu.sh" ;;
+esac
+bash install/helpers/setup_potoken_provider.sh "$INSTALL_SCRIPT" || POT_RC=$?
 
-# Protect local CUDA config from being reverted by git operations
+# Protect the local GPU config from being reverted by git operations
 # (branch switches, pulls, etc. would otherwise reset to CPU default)
 if command -v git &> /dev/null && git rev-parse --is-inside-work-tree &> /dev/null; then
-    echo "Protecting CUDA configuration from git resets..."
+    echo "Protecting the GPU configuration from git resets..."
     git update-index --skip-worktree pyproject.toml
     git update-index --skip-worktree uv.lock
+fi
+# install/update.sh puts this build back if an update leaves pyproject.toml
+# without its GPU index
+. install/helpers/gpu_build_record.sh
+if ! write_gpu_build_record "$PYTORCH_INDEX"; then
+    echo "Warning: could not record the GPU build in .ultrasinger-gpu-build; the next"
+    echo "update records it, once it can be written."
 fi
 
 echo ""

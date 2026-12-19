@@ -4,7 +4,8 @@ Every script that locks the dependencies must lock the newest yt-dlp (video
 platforms change often, so the pinned yt-dlp soon fails to download) and fall
 back to the pinned version when that is not possible. update.sh, the Linux
 install scripts, auto_install.sh and the shell helpers are also run for real
-against throw-away git repositories with stubs for uv, nvidia-smi, node and npm;
+against throw-away git repositories with stubs for uv, nvidia-smi, rocminfo,
+lspci, node and npm;
 on Windows, so are update.bat, the Windows install scripts and the batch helper.
 """
 
@@ -12,8 +13,10 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -254,6 +257,27 @@ def test_po_token_provider_is_pinned_to_the_plugin_version_in_the_lock():
         assert "pull --ff-only" not in text and "npm install" not in text and "--yes" not in text
 
 
+def test_pytorch_is_pinned_to_one_release_everywhere():
+    """whisperx pins older PyTorch packages: the overrides must name the versions of the project, and the
+    container image and the notebook, which install PyTorch themselves, the same ones."""
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    packages = ("torch", "torchaudio", "torchvision")
+    pins = {r.split("==")[0]: r for r in project["project"]["dependencies"] if r.split("==")[0] in packages}
+    assert sorted(pins) == sorted(packages), pins
+    overrides = project["tool"]["uv"]["override-dependencies"]
+    for pin in pins.values():
+        assert pin in overrides, pin
+    # the lock of every build: the ROCm build asks for a package that only its own index has
+    assert "triton-rocm; python_version < '0'" in overrides
+    for name in packages:
+        assert project["tool"]["uv"]["sources"][name] == [{"index": "pytorch"}]
+    command = f"{pins['torch']} {pins['torchvision']} {pins['torchaudio']} --index-url https://download.pytorch.org/whl/"
+    for file in ("Dockerfile", "colab/UltraSinger.ipynb"):
+        assert command in (REPO / file).read_text(encoding="utf-8"), file
+    # the image is built with the default CUDA build unless another one is asked for
+    assert "ARG PYTORCH_INDEX=cu128\n" in (REPO / "Dockerfile").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
 def test_container_build_context_leaves_out_local_state():
     """Only an allowlist goes into the image: never cookies, tokens, environments or songs."""
     patterns = [line.strip() for line in (REPO / ".dockerignore").read_text(encoding="utf-8").splitlines()
@@ -303,6 +327,17 @@ exit 0
 """
 UV_STUB_SWITCHES = ("UV_STUB_FAIL_UPGRADE", "UV_STUB_FAIL_LOCK", "UV_STUB_FAIL_SYNC", "UV_STUB_LOCK_PARTIAL")
 
+# nvidia-smi of a machine with the GPU $SMI_CC / $SMI_CUDA describe (SMI_CC "6.1 8.6": one line per GPU),
+# or (SMI_NONE) without an NVIDIA GPU
+STUB_NVIDIA_SMI = """#!/bin/bash
+[ -n "$SMI_NONE" ] && exit 9
+case "$*" in
+    *name,memory.total*) echo "NVIDIA Test GPU, 8192" ;;
+    *compute_cap*) printf '%s\n' ${SMI_CC:-8.6} ;;
+    "") echo "| NVIDIA-SMI 999.99    Driver Version: 999.99    CUDA Version: ${SMI_CUDA:-13.0} |" ;;
+esac
+"""
+
 # On Windows "bash" may resolve to WSL; set ULTRASINGER_TEST_BASH to a Git Bash
 # (e.g. C:\Program Files\Git\bin\bash.exe) to run these tests there.
 BASH = os.environ.get("ULTRASINGER_TEST_BASH") or (None if sys.platform == "win32" else shutil.which("bash"))
@@ -336,7 +371,13 @@ def _installation(tmp_path: Path, script: str) -> Path:
                                            newline="\r\n" if script.endswith(".bat") else "\n")
     (seed / "pyproject.toml").write_text('url = "https://download.pytorch.org/whl/cpu"\n', encoding="utf-8")
     (seed / "uv.lock").write_text("lock v1\n", encoding="utf-8")
-    _git(seed, "add", f"install/{script}", "pyproject.toml", "uv.lock")
+    added = [f"install/{script}"]
+    if script.endswith(".sh"):  # the shell scripts source the writer of the GPU build record
+        (seed / "install/helpers").mkdir()
+        (seed / "install" / GPU_RECORD_HELPER).write_text(
+            (INSTALL / GPU_RECORD_HELPER).read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+        added.append(f"install/{GPU_RECORD_HELPER}")
+    _git(seed, "add", *added, "pyproject.toml", "uv.lock")
     _git(seed, "commit", "-qm", "init")
     _git(seed, "push", "-q", "origin", "main")
     _git(tmp_path, "clone", "-q", "-c", "core.autocrlf=false", str(remote), str(app))
@@ -365,7 +406,7 @@ def install(tmp_path):
     (tmp_path / "tmp").mkdir()
     env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", HOME=str(tmp_path / "home"),
                UV_STUB_LOG=str(log), UV_LINK_MODE="copy", TMPDIR=(tmp_path / "tmp").as_posix())
-    for key in UV_STUB_SWITCHES:
+    for key in (*UV_STUB_SWITCHES, "ULTRASINGER_PYTORCH_INDEX"):
         env.pop(key, None)
 
     def run(**extra):
@@ -396,6 +437,10 @@ def test_update_cpu_install_continues_when_the_upgrade_fails(install):
     assert "Warning: could not upgrade yt-dlp" in result.stdout
     assert "Discarding" not in result.stdout  # nothing local to discard
     assert calls == ["lock --upgrade-package yt-dlp", "sync --extra gui --extra scoring --extra potoken"]
+
+
+GPU_BUILD_FILE = ".ultrasinger-gpu-build"  # the GPU build an installation uses, for the updates to put back
+GPU_RECORD_HELPER = "helpers/gpu_build_record.sh"  # writes GPU_BUILD_FILE, sourced by the shell scripts
 
 
 def _make_cuda(app: Path, variant: str = "cu128", extra: str = "") -> None:
@@ -437,7 +482,7 @@ def test_update_cuda_install_restores_its_files_when_locking_fails(install):
     _make_cuda(app)
     result, calls = run(UV_STUB_FAIL_UPGRADE="1", UV_STUB_FAIL_LOCK="1")
     assert result.returncode != 0
-    assert "restoring the previous CUDA configuration" in result.stdout
+    assert "restoring the previous GPU configuration" in result.stdout
     assert (app / "uv.lock").read_text(encoding="utf-8") == "cuda lock with a newer yt-dlp\n"
     assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
     assert _protected(app)
@@ -454,6 +499,282 @@ def test_update_cuda_install_keeps_its_cuda_variant(install):
     assert (app / "uv.lock").read_text(encoding="utf-8") == "lock v2\n"  # the pull went through
     assert _protected(app)
     assert "Note: pyproject.toml has local changes" not in result.stdout
+
+
+@needs_bash
+def test_update_rocm_install_keeps_its_index(install):
+    app, run = install
+    _make_cuda(app, "rocm7.2")
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/rocm7.2" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert (app / "uv.lock").read_text(encoding="utf-8") == "lock v2\n"  # the pull went through
+    assert _protected(app)
+    assert "Note: pyproject.toml has local changes" not in result.stdout
+
+
+def _add_cuda_variant_helper(app: Path, tmp_path: Path) -> None:
+    """The helper that picks the CUDA build, and an nvidia-smi that reports $SMI_CC as compute capability."""
+    _write_script(app / "install/helpers/cuda_variant.sh", (INSTALL / "helpers/cuda_variant.sh").read_text("utf-8"))
+    _write_script(tmp_path / "bin" / "nvidia-smi", STUB_NVIDIA_SMI)
+
+
+@needs_bash
+@pytest.mark.parametrize("cc, variant", [("6.1", "cu126"), ("7.0", "cu126"), ("7.5", "cu128"), ("8.6", "cu128")])
+def test_update_moves_a_gpu_the_default_cuda_build_no_longer_supports(install, tmp_path, cc, variant):
+    app, run = install
+    _make_cuda(app)
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("needs the cu126 build" in result.stdout) == (variant == "cu126")
+    assert _protected(app)
+
+
+@needs_bash
+@pytest.mark.parametrize("cc, variant", [("6.1 8.6", "cu128"), ("8.6 6.1", "cu128"), ("6.1 7.0", "cu126")])
+def test_update_decides_by_the_newest_of_several_gpus(install, tmp_path, cc, variant):
+    """PyTorch takes the fastest GPU as its first device, whatever order nvidia-smi lists them in."""
+    app, run = install
+    _make_cuda(app)
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_bash
+@pytest.mark.parametrize("cc, variant", [("10.0", "cu128"), ("12.0", "cu128"), ("9.0", "cu126"), ("7.0", "cu126")])
+def test_update_moves_a_cu126_install_on_a_gpu_that_build_does_not_support(install, tmp_path, cc, variant):
+    app, run = install
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("needs the cu128 build" in result.stdout) == (variant == "cu128")
+    assert _protected(app)
+
+
+@needs_bash
+@pytest.mark.parametrize("cc, variant, note", [("12.0 7.5", "cu128", False), ("12.0 6.1", "cu126", True),
+                                               ("6.1 12.0", "cu126", True), ("12.0 N/A", "cu126", False)])
+def test_update_moves_a_cu126_install_only_when_every_gpu_keeps_its_kernels(install, tmp_path, cc, variant, note):
+    """With a GPU older than compute capability 7.5 beside the new one, cu126 stays: it runs on the older GPU.
+    A GPU that does not report its compute capability makes the answer unknown: the build stays too."""
+    app, run = install
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("kept for the older GPU" in result.stdout) == note
+    assert ("ULTRASINGER_PYTORCH_INDEX=cu128" in result.stdout) == note
+
+
+@needs_bash
+def test_update_keeps_cu128_when_a_gpu_does_not_report_its_compute_capability(install, tmp_path):
+    """The unreported GPU may be the newer one the conversion uses: no move to cu126."""
+    app, run = install
+    _make_cuda(app)
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC="6.1 N/A")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert "did not report the compute capability" in result.stdout
+
+
+def _run_cuda_variant(tmp_path: Path, smi: str, *args: str, **extra) -> subprocess.CompletedProcess:
+    bin_dir = tmp_path / "bin"
+    _write_script(bin_dir / "nvidia-smi", smi)
+    env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", **extra)
+    env.pop("ULTRASINGER_PYTORCH_INDEX", None)
+    return subprocess.run([BASH, str(INSTALL / "helpers/cuda_variant.sh"), *args], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=100)
+
+
+@needs_bash
+@pytest.mark.parametrize("args, cc, printed", [(["--capability"], "6.1 12.0", "120"),
+                                               (["--lowest-capability"], "12.0 6.1", "61"),
+                                               (["--lowest-capability"], "12.0 N/A", ""),
+                                               (["--capability"], "12.0 N/A", ""),
+                                               ([], "6.1 N/A", "cu128"),
+                                               (["--capabilities"], "6.1 12.0 7.5", "120 61"),
+                                               (["--capabilities"], "12.0 N/A", ""),
+                                               ([], "6.1 7.0", "cu126")])
+def test_cuda_variant_reports_the_capabilities_of_several_gpus(tmp_path, args, cc, printed):
+    result = _run_cuda_variant(tmp_path, STUB_NVIDIA_SMI, *args, SMI_CC=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == printed
+
+
+@needs_bash
+def test_update_checks_the_gpu_before_the_gpu_configuration_is_reset(install, tmp_path):
+    """A run stopped while nvidia-smi is slow must leave an installation the next update sees as GPU."""
+    app, run = install
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_helper(app, tmp_path)
+    seen = tmp_path / "seen_pyproject.toml"
+    _write_script(tmp_path / "bin" / "nvidia-smi",
+                  STUB_NVIDIA_SMI.replace("#!/bin/bash\n", f'#!/bin/bash\ncp pyproject.toml "{seen.as_posix()}"\n', 1))
+    result, calls = run(SMI_CC="12.0")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in seen.read_text(encoding="utf-8")
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_bash
+@pytest.mark.parametrize("protected", [False, True])
+def test_update_puts_back_the_gpu_build_an_unfinished_update_lost(install, protected):
+    """A stopped update (or a failed write) left pyproject.toml with the CPU index; the recorded build returns."""
+    app, run = install
+    (app / GPU_BUILD_FILE).write_text("rocm7.2\n", encoding="utf-8")
+    if protected:
+        _git(app, "update-index", "--skip-worktree", "pyproject.toml", "uv.lock")
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/rocm7.2" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+    assert ("an earlier update did not finish" in result.stdout) == (not protected)
+
+
+@needs_bash
+@pytest.mark.parametrize("content", ["", "cpu\n", "cu128; rm -rf /\n", "junk\ncu126\n"])
+def test_update_ignores_a_missing_or_odd_gpu_build_record(install, content):
+    app, run = install
+    if content:
+        (app / GPU_BUILD_FILE).write_text(content, encoding="utf-8")
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cpu" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert not _protected(app)
+
+
+@needs_bash
+def test_update_changes_nothing_when_it_cannot_record_the_gpu_build(install):
+    """The record must hold the build before the GPU configuration is reset for the pull."""
+    app, run = install
+    _make_cuda(app, "cu126")
+    (app / GPU_BUILD_FILE).mkdir()
+    result, calls = run()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "could not record the GPU build" in result.stdout
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+    assert calls == []
+
+
+@needs_bash
+def test_update_goes_on_when_it_cannot_record_another_gpu_build_after_the_pull(install, tmp_path):
+    """The code is pulled by then: stopping would leave it beside the old packages."""
+    app, run = install
+    _make_cuda(app)
+    (app / GPU_BUILD_FILE).write_text("cu128\n", encoding="utf-8")  # the pre-pull check needs no write
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC="6.1", **{"BASH_FUNC_mktemp%%": '() { case "$1" in .ultrasinger-gpu-build.*) return 1;; esac; command mktemp "$@"; }'})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Warning: could not record the GPU build (cu126)" in result.stdout
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+    assert any(c.startswith("sync") for c in calls), calls
+
+
+@needs_bash
+def test_update_records_the_gpu_build(install, tmp_path):
+    app, run = install
+    _make_cuda(app)
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC="6.1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu126"
+
+
+@needs_bash
+def test_update_records_the_gpu_build_with_a_folder_next_to_the_record(install, tmp_path):
+    """The record is written through a temporary file of its own: no fixed staging name can block it."""
+    app, run = install
+    _make_cuda(app)
+    _add_cuda_variant_helper(app, tmp_path)
+    (app / (GPU_BUILD_FILE + ".tmp")).mkdir()
+    (app / (GPU_BUILD_FILE + ".tmp") / "keep").write_text("data", encoding="utf-8")
+    result, calls = run(SMI_CC="6.1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu126"
+    assert (app / (GPU_BUILD_FILE + ".tmp") / "keep").read_text(encoding="utf-8") == "data"
+    assert sorted(p.name for p in app.glob(GPU_BUILD_FILE + "*")) == [GPU_BUILD_FILE, GPU_BUILD_FILE + ".tmp"]
+
+
+@needs_bash
+def test_update_asks_nvidia_smi_once(install, tmp_path):
+    """Both capabilities the decision uses come from the same answer."""
+    app, run = install
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_helper(app, tmp_path)
+    log = tmp_path / "smi.log"
+    smi = tmp_path / "bin" / "nvidia-smi"
+    _write_script(smi, STUB_NVIDIA_SMI.replace("#!/bin/bash\n", f'#!/bin/bash\necho "$*" >> "{log.as_posix()}"\n', 1))
+    result, calls = run(SMI_CC="12.0 8.6")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert log.read_text(encoding="utf-8").count("compute_cap") == 1
+
+
+@needs_bash
+@pytest.mark.parametrize("args", [["--capability"], ["--lowest-capability"], ["--capabilities"]])
+def test_cuda_variant_discards_the_answer_of_a_failed_query(tmp_path, args):
+    """An nvidia-smi that reports one GPU and then fails has not reported them all."""
+    result = _run_cuda_variant(tmp_path, "#!/bin/bash\necho 12.0\nexit 1\n", *args)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == ""
+
+
+@needs_bash
+def test_cuda_variant_stops_waiting_for_an_nvidia_smi_that_does_not_answer(tmp_path):
+    """A driver whose nvidia-smi does not answer must not hold up the update: after 30 s it counts as unknown."""
+    started = time.monotonic()
+    result = _run_cuda_variant(tmp_path, "#!/bin/bash\nexec sleep 120\n", "--capability")
+    assert time.monotonic() - started < 90
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == ""
+
+
+@needs_bash
+def test_update_keeps_a_cuda_variant_chosen_by_hand(install, tmp_path):
+    """Only the default variant is checked against the GPU."""
+    app, run = install
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC="8.6")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_bash
+def test_update_uses_the_cuda_variant_chosen_for_it(install, tmp_path):
+    """ULTRASINGER_PYTORCH_INDEX chooses the build by hand, as for the install."""
+    app, run = install
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC="12.0", ULTRASINGER_PYTORCH_INDEX="cu126")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert "Using the cu126 build" in result.stdout
+    assert _protected(app)
+
+
+@needs_bash
+@pytest.mark.parametrize("cc, note", [("N/A", True), ("8.6", False)])
+def test_update_tells_when_the_gpu_reports_no_compute_capability(install, tmp_path, cc, note):
+    app, run = install
+    _make_cuda(app)
+    _add_cuda_variant_helper(app, tmp_path)
+    result, calls = run(SMI_CC=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("did not report the compute capability" in result.stdout) == note
+    assert ("ULTRASINGER_PYTORCH_INDEX=cu126" in result.stdout) == note
+
 
 def _native(path: str) -> Path:
     """A path printed by the script; Git Bash prints C:/x as /c/x."""
@@ -479,7 +800,7 @@ def test_update_cuda_install_reports_a_failed_sync(install):
     _make_cuda(app, "cu126")
     result, calls = run(UV_STUB_FAIL_SYNC="1")
     assert result.returncode != 0
-    assert "restoring the previous CUDA configuration" in result.stdout
+    assert "restoring the previous GPU configuration" in result.stdout
     assert "The update is incomplete" in result.stdout and "install/update.sh again" in result.stdout
     assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
     assert _protected(app)
@@ -501,10 +822,10 @@ def test_update_after_a_failed_update_reports_no_local_changes(install):
     _make_cuda(app)
     _change_upstream_pyproject(app, 'new = "upstream"\n')
     result, calls = run(UV_STUB_FAIL_SYNC="1")
-    assert result.returncode != 0 and "restoring the previous CUDA configuration" in result.stdout
+    assert result.returncode != 0 and "restoring the previous GPU configuration" in result.stdout
     result, calls = run()
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "local changes besides the CUDA index" not in result.stdout
+    assert "local changes besides the GPU index" not in result.stdout
     pyproject = (app / "pyproject.toml").read_text(encoding="utf-8")
     assert 'new = "upstream"' in pyproject and "whl/cu128" in pyproject
 
@@ -543,10 +864,12 @@ def _venv(app: Path) -> list[str]:
 def linux_install(tmp_path):
     """A CPU installation with a working .venv; the helpers and uv are stubs."""
     app = tmp_path / "app"
-    for rel in ("CPU/linux_cpu.sh", "CUDA/linux_cuda_gpu.sh"):
+    for rel in ("CPU/linux_cpu.sh", "CUDA/linux_cuda_gpu.sh", "ROCm/linux_rocm_gpu.sh", "helpers/cuda_variant.sh",
+                GPU_RECORD_HELPER):
         _write_script(app / "install" / rel, (INSTALL / rel).read_text(encoding="utf-8"))
     _write_script(app / "install/helpers/check_build_tools.sh", "#!/bin/bash\nexit 0\n")
-    _write_script(app / "install/helpers/setup_potoken_provider.sh", "#!/bin/bash\necho stub provider\nexit 2\n")
+    _write_script(app / "install/helpers/setup_potoken_provider.sh",
+                  "#!/bin/bash\necho \"stub provider for $1\"\nexit 2\n")
     (app / "pyproject.toml").write_text('url = "https://download.pytorch.org/whl/cpu"\n', encoding="utf-8")
     (app / "uv.lock").write_text("lock cpu\n", encoding="utf-8")
     _git(tmp_path, "init", "-q", str(app))
@@ -557,11 +880,12 @@ def linux_install(tmp_path):
 
     bin_dir = tmp_path / "bin"
     _write_script(bin_dir / "uv", STUB_UV)
+    _write_script(bin_dir / "nvidia-smi", STUB_NVIDIA_SMI)
     log = tmp_path / "uv.log"
     (tmp_path / "tmp").mkdir()
     env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", HOME=str(tmp_path / "home"),
                UV_STUB_LOG=str(log), TMPDIR=(tmp_path / "tmp").as_posix())
-    for key in UV_STUB_SWITCHES:
+    for key in (*UV_STUB_SWITCHES, "ULTRASINGER_PYTORCH_INDEX", "SMI_CC", "SMI_NONE"):
         env.pop(key, None)
 
     def run(script, **extra):
@@ -646,6 +970,79 @@ def test_linux_cuda_install_restores_the_cpu_installation_when_syncing_fails(lin
 
 
 @needs_bash
+def test_linux_cpu_install_forgets_the_gpu_build(linux_install):
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).write_text("cu128\n", encoding="utf-8")
+    result, calls = run("CPU/linux_cpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (app / GPU_BUILD_FILE).exists()
+
+
+@needs_bash
+def test_linux_cpu_install_that_fails_keeps_the_gpu_build_record(linux_install):
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).write_text("rocm7.2\n", encoding="utf-8")
+    result, calls = run("CPU/linux_cpu.sh", UV_STUB_FAIL_SYNC="1")
+    assert result.returncode != 0
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "rocm7.2"
+
+
+@needs_bash
+def test_linux_cpu_install_puts_the_gpu_build_record_back_when_marking_it_complete_fails(linux_install):
+    """The record is removed before the completion marker: a failed marker restores both."""
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).write_text("rocm7.2\n", encoding="utf-8")
+    result, calls = run("CPU/linux_cpu.sh", **{"BASH_FUNC_touch%%": "() { return 1; }"})
+    assert result.returncode != 0
+    assert "restoring the previous installation" in result.stdout
+    assert _venv(app) == ["marker-old"]
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "rocm7.2"
+    assert not (app / (GPU_BUILD_FILE + ".tmp")).exists()
+
+
+@needs_bash
+def test_linux_cpu_install_puts_the_gpu_build_record_back_without_touching_other_paths(linux_install):
+    """The record is written straight to its own name: a folder next to it is left as it is."""
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).write_text("cu126\n", encoding="utf-8")
+    (app / (GPU_BUILD_FILE + ".tmp")).mkdir()
+    (app / (GPU_BUILD_FILE + ".tmp") / "keep").write_text("data", encoding="utf-8")
+    result, calls = run("CPU/linux_cpu.sh", **{"BASH_FUNC_touch%%": "() { return 1; }"})
+    assert result.returncode != 0
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu126"
+    assert (app / (GPU_BUILD_FILE + ".tmp") / "keep").read_text(encoding="utf-8") == "data"
+    assert "could not be put back" not in result.stdout
+
+
+@needs_bash
+def test_linux_cpu_install_keeps_the_previous_one_when_the_gpu_build_record_stays(linux_install):
+    """A record that cannot be removed would turn the CPU install back to GPU: the install fails and restores."""
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).mkdir()
+    (app / GPU_BUILD_FILE / "x").write_text("", encoding="utf-8")
+    result, calls = run("CPU/linux_cpu.sh")
+    assert result.returncode != 0
+    assert ".ultrasinger-gpu-build is a folder" in result.stdout
+    assert _venv(app) == ["marker-old"]
+    assert (app / GPU_BUILD_FILE / "x").exists()
+
+
+@needs_bash
+def test_linux_cpu_install_removes_the_gpu_build_record_before_it_changes_anything(linux_install, tmp_path):
+    """An install stopped later (killed, no rollback) leaves no record beside a CPU pyproject.toml."""
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).write_text("cu128\n", encoding="utf-8")
+    seen = tmp_path / "record_seen.log"
+    uv = tmp_path / "bin" / "uv"
+    _write_script(uv, uv.read_text(encoding="utf-8").replace(
+        "#!/bin/bash\n", f'#!/bin/bash\ncase "$1" in lock|sync) [ -e {GPU_BUILD_FILE} ] && echo "$1" >> "{seen.as_posix()}";; esac\n', 1))
+    result, calls = run("CPU/linux_cpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not seen.exists()  # neither uv lock nor uv sync ran with the record in place
+    assert not (app / GPU_BUILD_FILE).exists()
+
+
+@needs_bash
 def test_linux_cuda_install_protects_its_configuration(linux_install):
     app, run = linux_install
     result, calls = run("CUDA/linux_cuda_gpu.sh")
@@ -653,6 +1050,98 @@ def test_linux_cuda_install_protects_its_configuration(linux_install):
     assert _venv(app) == ["marker-new"]
     assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
     assert _protected(app)
+
+
+@needs_bash
+@pytest.mark.parametrize("smi, index", [
+    ({"SMI_CC": "8.6"}, "cu128"), ({"SMI_CC": "7.5"}, "cu128"), ({"SMI_NONE": "1"}, "cu128"),
+    # the CUDA 12.8 build has no kernels for GPUs older than compute capability 7.5
+    ({"SMI_CC": "7.0"}, "cu126"), ({"SMI_CC": "6.1"}, "cu126"),
+    ({"SMI_CC": "8.6", "ULTRASINGER_PYTORCH_INDEX": "cu126"}, "cu126"),
+])
+def test_linux_cuda_install_picks_the_cuda_build_for_the_gpu(linux_install, smi, index):
+    app, run = linux_install
+    result, calls = run("CUDA/linux_cuda_gpu.sh", **smi)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{index}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == index
+    assert "stub provider for install/CUDA/linux_cuda_gpu.sh" in result.stdout
+
+
+@needs_bash
+def test_linux_cuda_install_warns_when_a_folder_is_in_place_of_the_gpu_build_record(linux_install):
+    """Nothing is put inside the folder, and the install says the build is not recorded."""
+    app, run = linux_install
+    (app / GPU_BUILD_FILE).mkdir()
+    result, calls = run("CUDA/linux_cuda_gpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "could not record the GPU build" in result.stdout
+    assert list((app / GPU_BUILD_FILE).iterdir()) == []
+    assert not list(app.glob(GPU_BUILD_FILE + ".*"))
+
+
+@needs_bash
+def test_linux_cuda_install_records_the_gpu_build_with_a_folder_next_to_the_record(linux_install):
+    app, run = linux_install
+    (app / (GPU_BUILD_FILE + ".tmp")).mkdir()
+    result, calls = run("CUDA/linux_cuda_gpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu128"
+    assert list((app / (GPU_BUILD_FILE + ".tmp")).iterdir()) == []
+
+
+@needs_bash
+def test_linux_cuda_install_replaces_another_gpu_index(linux_install):
+    app, run = linux_install
+    (app / "pyproject.toml").write_text('url = "https://download.pytorch.org/whl/rocm7.2"\n', encoding="utf-8")
+    result, calls = run("CUDA/linux_cuda_gpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_bash
+def test_linux_rocm_install_switches_the_index_and_protects_it(linux_install):
+    app, run = linux_install
+    result, calls = run("ROCm/linux_rocm_gpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _venv(app) == ["marker-new"]
+    assert (app / "pyproject.toml").read_text(encoding="utf-8") == 'url = "https://download.pytorch.org/whl/rocm7.2"\n'
+    assert _protected(app)
+    assert calls == ["--version", "lock --upgrade-package yt-dlp", "sync --extra gui --extra scoring --extra potoken"]
+    # a later run of the provider setup is pointed at the script that keeps the ROCm build
+    assert "stub provider for install/ROCm/linux_rocm_gpu.sh" in result.stdout
+
+
+@needs_bash
+def test_linux_rocm_install_replaces_a_cuda_index(linux_install):
+    app, run = linux_install
+    _make_cuda_install(app)
+    result, calls = run("ROCm/linux_rocm_gpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/rocm7.2" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+
+
+@needs_bash
+def test_linux_rocm_install_restores_the_cpu_installation_when_syncing_fails(linux_install):
+    app, run = linux_install
+    result, calls = run("ROCm/linux_rocm_gpu.sh", UV_STUB_FAIL_SYNC="1")
+    assert result.returncode != 0
+    assert _venv(app) == ["marker-old"]
+    assert "whl/cpu" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert not _protected(app)
+
+
+@needs_bash
+def test_linux_cpu_install_replaces_a_rocm_index(linux_install):
+    app, run = linux_install
+    (app / "pyproject.toml").write_text('url = "https://download.pytorch.org/whl/rocm7.2"\n', encoding="utf-8")
+    (app / "uv.lock").write_text("lock rocm\n", encoding="utf-8")
+    _git(app, "update-index", "--skip-worktree", "pyproject.toml", "uv.lock")
+    result, calls = run("CPU/linux_cpu.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (app / "pyproject.toml").read_text(encoding="utf-8") == 'url = "https://download.pytorch.org/whl/cpu"\n'
+    assert not _protected(app)
 
 
 @needs_bash
@@ -776,30 +1265,34 @@ def test_build_tools_check_trusts_a_python_uv_still_downloads(build_tools):
 # auto_install.sh: which build a GPU gets
 # --------------------------------------------------------------------------
 
-STUB_NVIDIA_SMI = """#!/bin/bash
-case "$*" in
-    *name,memory.total*) echo "NVIDIA Test GPU, 8192" ;;
-    *compute_cap*) echo "$SMI_CC" ;;
-    "") echo "| NVIDIA-SMI 999.99    Driver Version: 999.99    CUDA Version: $SMI_CUDA |" ;;
-esac
-"""
-
-
 @pytest.fixture
 def auto_install(tmp_path):
     app = tmp_path / "app"
     _write_script(app / "install/auto_install.sh", (INSTALL / "auto_install.sh").read_text(encoding="utf-8"))
     _write_script(app / "install/helpers/ensure_ffmpeg.sh", "#!/bin/bash\nexit 0\n")
-    for rel, build in (("CPU/linux_cpu.sh", "cpu"), ("CPU/macos_cpu.sh", "cpu"), ("CUDA/linux_cuda_gpu.sh", "cuda")):
+    for rel, build in (("CPU/linux_cpu.sh", "cpu"), ("CPU/macos_cpu.sh", "cpu on macOS"),
+                       ("CUDA/linux_cuda_gpu.sh", "cuda"), ("ROCm/linux_rocm_gpu.sh", "rocm")):
         _write_script(app / "install" / rel, f"#!/bin/bash\necho 'RAN {build}'\n")
     bin_dir = tmp_path / "bin"
     _write_script(bin_dir / "nvidia-smi", STUB_NVIDIA_SMI)
     _write_script(bin_dir / "uv", "#!/bin/bash\nexit 0\n")
+    # the machine the script finds: a Linux one, with the AMD devices the test describes
+    _write_script(bin_dir / "rocminfo", '#!/bin/bash\n[ -n "$ROCMINFO_STUB" ] || exit 127\nprintf "%s\\n" "$ROCMINFO_STUB"\n')
+    _write_script(bin_dir / "lspci", '#!/bin/bash\nprintf "%s\\n" "$LSPCI_STUB"\n')
+    (tmp_path / "drm").mkdir()
 
-    def run(*args, cc="8.6", cuda="13.0"):
+    def run(*args, cc="8.6", cuda="13.0", amd_memory=(), **extra):
         env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", SMI_CC=cc, SMI_CUDA=cuda,
-                   UV_LINK_MODE="copy")
-        env.pop("ULTRASINGER_BUILD", None)
+                   UV_LINK_MODE="copy", ULTRASINGER_SYSFS_DRM=(tmp_path / "drm").as_posix(),
+                   **{"ULTRASINGER_TEST_OS": "Linux", **extra})
+        for key in ("ULTRASINGER_BUILD", "SMI_NONE", "ROCMINFO_STUB", "LSPCI_STUB"):
+            if key not in extra:
+                env.pop(key, None)
+        for number, memory in enumerate(amd_memory):  # as the amdgpu kernel driver describes its devices
+            device = tmp_path / "drm" / f"card{number}" / "device"
+            device.mkdir(parents=True)
+            (device / "vendor").write_bytes(b"0x1002\n")
+            (device / "mem_info_vram_total").write_bytes(f"{memory}\n".encode())
         return subprocess.run([BASH, str(app / "install/auto_install.sh"), *args], cwd=tmp_path, env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
 
@@ -807,7 +1300,7 @@ def auto_install(tmp_path):
 
 
 @needs_bash
-@pytest.mark.parametrize("cc, cuda", [("8.6", "13.0"), ("7.0", "12.0")])
+@pytest.mark.parametrize("cc, cuda", [("8.6", "13.0"), ("7.0", "12.0"), ("6.1", "12.0"), ("5.0", "12.0")])
 def test_auto_install_uses_cuda_for_a_suitable_gpu(auto_install, cc, cuda):
     result = auto_install(cc=cc, cuda=cuda)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -816,9 +1309,8 @@ def test_auto_install_uses_cuda_for_a_suitable_gpu(auto_install, cc, cuda):
 
 @needs_bash
 @pytest.mark.parametrize("cc, cuda, reason", [
-    ("5.2", "13.0", "compute capability is below 7.0"),
-    # the Linux CUDA 12.8 build of PyTorch has no kernels for compute capability 6.x
-    ("6.1", "13.0", "compute capability is below 7.0"),
+    # no CUDA build of PyTorch has kernels for compute capability 3.x
+    ("3.7", "13.0", "compute capability is below 5.0"),
     ("8.6", "11.4", "does not support CUDA 12"),
 ])
 def test_auto_install_uses_the_cpu_build_for_an_unsuitable_gpu(auto_install, cc, cuda, reason):
@@ -826,6 +1318,15 @@ def test_auto_install_uses_the_cpu_build_for_an_unsuitable_gpu(auto_install, cc,
     assert result.returncode == 0, result.stdout + result.stderr
     assert "RAN cpu" in result.stdout
     assert "cannot run the CUDA build" in result.stdout and reason in result.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("cc", ["3.7 8.6", "8.6 3.7"])
+def test_auto_install_judges_the_newest_of_several_gpus(auto_install, cc):
+    """PyTorch takes the fastest GPU as its first device, whatever order nvidia-smi lists them in."""
+    result = auto_install(cc=cc)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "RAN cuda" in result.stdout
 
 
 @needs_bash
@@ -837,9 +1338,133 @@ def test_auto_install_does_not_hold_unknown_values_against_the_gpu(auto_install)
 
 @needs_bash
 def test_auto_install_warns_when_cuda_is_forced_on_an_unsuitable_gpu(auto_install):
-    result = auto_install("--cuda", cc="5.2")
+    result = auto_install("--cuda", cc="3.7")
     assert "RAN cuda" in result.stdout
     assert "the CUDA build is forced, but this GPU cannot run it" in result.stdout
+
+
+ROCMINFO = """ROCk module version 6.16.6 is loaded
+=====================
+HSA Agents
+=====================
+*******
+Agent 1
+*******
+  Name:                    Example 8-Core Processor
+  Marketing Name:          Example 8-Core Processor
+  Device Type:             CPU
+*******
+Agent 2
+*******
+  Name:                    gfx1201
+  Uuid:                    GPU-0123456789abcdef
+  Marketing Name:          Example Graphics Card
+  Device Type:             GPU
+*******
+Agent 3
+*******
+  Name:                    gfx1036
+  Marketing Name:          Example Processor Graphics
+  Device Type:             GPU
+*** Done ***"""
+ROCMINFO_NO_GPU = ROCMINFO.split("*******\nAgent 2")[0] + "*** Done ***"
+LSPCI_AMD_CARD = ("00:02.0 Host bridge: Advanced Micro Devices, Inc. [AMD] Root Complex\n"
+                  "03:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Example Card (rev c0)")
+LSPCI_OLD_ATI_CARD = "01:00.0 VGA compatible controller: ATI Technologies Inc Example Old Card"
+LSPCI_OTHER_GPU = ("00:02.0 VGA compatible controller: Example Corporation Example Graphics\n"
+                   "00:1f.3 Audio device: Advanced Micro Devices, Inc. [AMD] Audio Controller")
+GIB = 1024 ** 3
+
+
+@needs_bash
+def test_auto_install_uses_rocm_for_an_amd_gpu_rocminfo_lists(auto_install):
+    result = auto_install(SMI_NONE="1", ROCMINFO_STUB=ROCMINFO, amd_memory=(16 * GIB, 2 * GIB))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Detected AMD GPU: Example Graphics Card\n" in result.stdout
+    assert "RAN rocm" in result.stdout
+    assert "Found GPU: <name> (ROCm)" in result.stdout and "HIP_VISIBLE_DEVICES" in result.stdout
+
+
+@needs_bash
+def test_auto_install_uses_rocm_for_an_amd_gpu_lspci_lists(auto_install):
+    """Without a ROCm installation there is no rocminfo: the card the amdgpu kernel driver runs counts."""
+    result = auto_install(SMI_NONE="1", LSPCI_STUB=LSPCI_AMD_CARD, amd_memory=(2 * GIB, 16 * GIB))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Detected AMD GPU: Advanced Micro Devices, Inc. [AMD/ATI] Example Card (rev c0)\n" in result.stdout
+    assert "RAN rocm" in result.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("lspci", [LSPCI_AMD_CARD, LSPCI_OLD_ATI_CARD])
+def test_auto_install_needs_the_amdgpu_driver_for_a_card_lspci_lists(auto_install, lspci):
+    """A card the amdgpu kernel driver does not run (it would tell its memory) is none ROCm can use."""
+    result = auto_install(SMI_NONE="1", LSPCI_STUB=lspci)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "RAN cpu" in result.stdout and "RAN rocm" not in result.stdout
+    assert "force the ROCm build with --rocm" in result.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("machine", [
+    {"LSPCI_STUB": LSPCI_OTHER_GPU},  # "VGA compatible controller" of another maker, AMD devices that are no GPU
+    {"ROCMINFO_STUB": ROCMINFO_NO_GPU},
+    {},
+], ids=["other-gpu", "rocm-without-gpu", "nothing"])
+def test_auto_install_uses_the_cpu_build_without_an_amd_gpu(auto_install, machine):
+    result = auto_install(SMI_NONE="1", **machine)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "No NVIDIA or AMD GPU detected." in result.stdout
+    assert "RAN cpu" in result.stdout and "RAN rocm" not in result.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("machine", [{"ROCMINFO_STUB": ROCMINFO}, {"LSPCI_STUB": LSPCI_AMD_CARD}],
+                         ids=["rocminfo", "lspci"])
+def test_auto_install_uses_the_cpu_build_for_the_graphics_unit_of_a_processor(auto_install, machine):
+    """Its few GB of memory do not hold the models."""
+    result = auto_install(SMI_NONE="1", amd_memory=(2 * GIB,), **machine)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "RAN cpu" in result.stdout and "RAN rocm" not in result.stdout
+
+
+@needs_bash
+def test_auto_install_prefers_the_nvidia_gpu(auto_install):
+    result = auto_install(ROCMINFO_STUB=ROCMINFO, LSPCI_STUB=LSPCI_AMD_CARD, amd_memory=(16 * GIB,))
+    assert "RAN cuda" in result.stdout and "Detected AMD GPU" not in result.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("forced", [{"args": ["--rocm"]}, {"ULTRASINGER_BUILD": "rocm"}], ids=["flag", "variable"])
+def test_auto_install_rocm_can_be_forced(auto_install, forced):
+    result = auto_install(*forced.get("args", []), SMI_NONE="1",
+                          **{key: value for key, value in forced.items() if key != "args"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "RAN rocm" in result.stdout
+
+
+@needs_bash
+def test_auto_install_cpu_can_be_forced_with_an_amd_gpu(auto_install):
+    result = auto_install("--cpu", SMI_NONE="1", ROCMINFO_STUB=ROCMINFO)
+    assert "RAN cpu" in result.stdout and "RAN rocm" not in result.stdout
+
+
+@needs_bash
+def test_auto_install_has_no_rocm_build_on_macos(auto_install):
+    result = auto_install("--rocm", SMI_NONE="1", ULTRASINGER_TEST_OS="Darwin")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "only available on Linux" in result.stdout
+    assert "RAN cpu on macOS" in result.stdout
+    result = auto_install(SMI_NONE="1", ULTRASINGER_TEST_OS="Darwin", LSPCI_STUB=LSPCI_AMD_CARD,
+                          amd_memory=(16 * GIB,))
+    assert "RAN cpu on macOS" in result.stdout and "Detected AMD GPU" not in result.stdout
+    assert "--rocm" not in result.stdout.split("Selected build")[0]  # no ROCm hint where there is no ROCm
+
+
+def test_rocm_install_script_only_names_the_index():
+    """It runs the steps of the CUDA install script, so the two cannot drift apart."""
+    lines = [line for line in _lines("ROCm/linux_rocm_gpu.sh") if line and not line.startswith("#")]
+    assert lines == ["set -e",
+                     'ULTRASINGER_PYTORCH_INDEX=rocm7.2 exec bash "$(cd "$(dirname "$0")" && pwd)/../CUDA/linux_cuda_gpu.sh"']
 
 
 # --------------------------------------------------------------------------
@@ -1304,7 +1929,7 @@ def _bat_runner(tmp_path: Path, bin_dir: Path, cwd: Path):
         (tmp_path / name).mkdir(exist_ok=True)
     env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", USERPROFILE=str(tmp_path / "home"),
                TEMP=str(tmp_path / "tmp"), TMP=str(tmp_path / "tmp"), UV_STUB_LOG=str(log), UV_LINK_MODE="copy")
-    for key in UV_STUB_SWITCHES:
+    for key in (*UV_STUB_SWITCHES, "ULTRASINGER_PYTORCH_INDEX"):
         env.pop(key, None)
 
     def run(script: Path, **extra):
@@ -1339,6 +1964,244 @@ def test_bat_update_cuda_install_keeps_its_cuda_variant(bat_update):
     assert _protected(app)
     assert "local changes besides the CUDA index" not in result.stdout
     assert calls == ["lock --upgrade-package yt-dlp", "sync --extra gui --extra scoring --extra potoken"]
+
+
+def _old_gpu_path(tmp_path: Path, compute_cap: str) -> str:
+    """A PATH on which nvidia-smi reports the given compute capability ("6.1 8.6": one line per GPU)."""
+    smi = tmp_path / "smi"
+    smi.mkdir()
+    lines = "".join(f"echo {cc}\r\n" for cc in compute_cap.split())
+    (smi / "nvidia-smi.bat").write_bytes(f"@echo off\r\n{lines}".encode())
+    return f"{smi}{os.pathsep}{os.environ['PATH']}"
+
+
+def _add_cuda_variant_bat(app: Path) -> None:
+    helper = app / "install" / "helpers" / "cuda_variant.bat"
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.write_bytes((INSTALL / "helpers/cuda_variant.bat").read_bytes().replace(b"\r\n", b"\n")
+                       .replace(b"\n", b"\r\n"))
+
+
+@needs_cmd
+@pytest.mark.parametrize("cc, variant", [("6.1", "cu126"), ("7.5", "cu128"), ("8.6", "cu128")])
+def test_bat_update_moves_a_gpu_the_default_cuda_build_no_longer_supports(bat_update, tmp_path, stub_uv_exe, cc,
+                                                                         variant):
+    app, run = bat_update
+    _make_cuda(app)
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, cc)}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("needs the cu126 build" in result.stdout) == (variant == "cu126")
+    assert _protected(app)
+
+
+@needs_cmd
+@pytest.mark.parametrize("cc, variant", [("6.1 8.6", "cu128"), ("8.6 6.1", "cu128"), ("6.1 7.0", "cu126")])
+def test_bat_update_decides_by_the_newest_of_several_gpus(bat_update, tmp_path, stub_uv_exe, cc, variant):
+    app, run = bat_update
+    _make_cuda(app)
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, cc)}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_cmd
+@pytest.mark.parametrize("cc, variant", [("12.0", "cu128"), ("9.0", "cu126"), ("6.1", "cu126")])
+def test_bat_update_moves_a_cu126_install_on_a_gpu_that_build_does_not_support(bat_update, tmp_path, stub_uv_exe,
+                                                                               cc, variant):
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, cc)}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("needs the cu128 build" in result.stdout) == (variant == "cu128")
+    assert _protected(app)
+
+
+@needs_cmd
+@pytest.mark.parametrize("cc, variant, note", [("12.0 7.5", "cu128", False), ("12.0 6.1", "cu126", True),
+                                               ("6.1 12.0", "cu126", True), ("12.0 N/A", "cu126", False)])
+def test_bat_update_moves_a_cu126_install_only_when_every_gpu_keeps_its_kernels(bat_update, tmp_path, stub_uv_exe,
+                                                                               cc, variant, note):
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, cc)}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("kept for the older GPU" in result.stdout) == note
+    assert ("set ULTRASINGER_PYTORCH_INDEX=cu128" in result.stdout) == note
+
+
+@needs_cmd
+@pytest.mark.parametrize("smi", [b"echo 6.1\r\necho N/A\r\n", b"echo 6.1\r\nexit /b 1\r\n"])
+def test_bat_update_keeps_cu128_unless_every_gpu_reports_its_compute_capability(bat_update, tmp_path, stub_uv_exe,
+                                                                                smi):
+    """A GPU that does not report, or a failed query, may hide the newer GPU the conversion uses."""
+    app, run = bat_update
+    _make_cuda(app)
+    _add_cuda_variant_bat(app)
+    bin_dir = tmp_path / "smi"
+    bin_dir.mkdir()
+    (bin_dir / "nvidia-smi.bat").write_bytes(b"@echo off\r\n" + smi)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert "did not report the compute capability" in result.stdout
+
+
+@needs_cmd
+def test_bat_cuda_variant_stops_waiting_for_an_nvidia_smi_that_does_not_answer(tmp_path):
+    """A driver whose nvidia-smi does not answer must not hold up the update: after 30 s it counts as unknown."""
+    smi = tmp_path / "smi"
+    smi.mkdir()
+    (smi / "nvidia-smi.bat").write_bytes(b"@echo off\r\nping -n 120 127.0.0.1 >nul\r\necho 6.1\r\n")
+    helper = tmp_path / "cuda_variant.bat"
+    helper.write_bytes((INSTALL / "helpers/cuda_variant.bat").read_bytes().replace(b"\r\n", b"\n")
+                       .replace(b"\n", b"\r\n"))
+    probe = tmp_path / "probe.bat"
+    probe.write_bytes(f'@echo off\r\ncall "{helper}"\r\necho VARIANT=%CUDA_VARIANT% CAP=%CUDA_CAPABILITY%\r\n'.encode())
+    env = dict(os.environ, PATH=f"{smi}{os.pathsep}{os.environ['PATH']}")
+    env.pop("ULTRASINGER_PYTORCH_INDEX", None)
+    started = time.monotonic()
+    result = subprocess.run(["cmd", "/c", str(probe)], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, timeout=100)
+    assert time.monotonic() - started < 90
+    assert "VARIANT=cu128 CAP=0" in result.stdout, result.stdout + result.stderr
+
+
+@needs_cmd
+def test_bat_update_checks_the_gpu_with_the_cuda_index_already_back(bat_update, tmp_path, stub_uv_exe):
+    """A run stopped while nvidia-smi is slow must leave an installation the next update sees as CUDA."""
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_bat(app)
+    seen = tmp_path / "seen_pyproject.toml"
+    smi = tmp_path / "smi"
+    smi.mkdir()
+    (smi / "nvidia-smi.bat").write_bytes(f'@echo off\r\ntype pyproject.toml > "{seen}"\r\necho 12.0\r\n'.encode())
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{smi}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in seen.read_text(encoding="utf-8")
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert "whl/cu126" not in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+
+
+@needs_cmd
+@pytest.mark.parametrize("record, variant", [(b"cu126\r\n", "cu126"), (b"cu12 & echo x\r\n", "cpu"), (None, "cpu"),
+                                             (b"junk\r\ncu126\r\n", "cpu"), (b"cu126 x\r\n", "cpu"),
+                                             (b"cu\r\n", "cpu"), (b"cu12!x\r\n", "cpu"),
+                                             (b"cu128;x\r\n", "cpu"), (b"cu;x\r\n", "cpu"), (b"cu126", "cu126")])
+def test_bat_update_puts_back_the_cuda_build_an_unfinished_update_lost(bat_update, record, variant):
+    """A stopped update left pyproject.toml with the CPU index; the recorded build returns (odd records do not)."""
+    app, run = bat_update
+    if record:
+        (app / GPU_BUILD_FILE).write_bytes(record)
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"whl/{variant}" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app) == (variant != "cpu")
+    if variant != "cpu":
+        assert "an earlier update did not finish" in result.stdout
+        assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == variant
+
+
+@needs_cmd
+def test_bat_update_that_fails_while_putting_the_cuda_build_back_can_be_run_again(bat_update):
+    """The part before the pull saw a CPU installation and saved nothing: a failure goes back to the pulled files."""
+    app, run = bat_update
+    (app / GPU_BUILD_FILE).write_bytes(b"cu126\r\n")
+    result, calls = run(UV_STUB_FAIL_SYNC="1")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "restoring the previous CUDA configuration" in result.stdout
+    assert "whl/cpu" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert not _protected(app)  # protected CPU files would make the next pull refuse upstream changes
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu126"
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+
+
+@needs_cmd
+def test_bat_update_goes_on_when_it_cannot_record_the_cuda_build(bat_update):
+    """The record is written after the pull: stopping then would leave new code beside the old packages."""
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    (app / GPU_BUILD_FILE).mkdir()
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("could not record the CUDA build") == 1
+    assert "Update completed." in result.stdout
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert _protected(app)
+    assert list((app / GPU_BUILD_FILE).iterdir()) == []
+
+
+@needs_cmd
+def test_bat_update_records_the_cuda_build_with_a_folder_next_to_the_record(bat_update):
+    """The record is written through a temporary file of its own: no fixed staging name can block it."""
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    (app / GPU_BUILD_FILE).write_bytes(b"cu128\r\n")  # an older record: the update writes the build again
+    (app / (GPU_BUILD_FILE + ".tmp")).mkdir()
+    result, calls = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu126"
+    assert sorted(p.name for p in app.glob(GPU_BUILD_FILE + "*")) == [GPU_BUILD_FILE, GPU_BUILD_FILE + ".tmp"]
+
+
+@needs_cmd
+def test_bat_cuda_install_warns_when_a_folder_is_in_place_of_the_cuda_build_record(bat_install, tmp_path,
+                                                                                    stub_uv_exe):
+    app, run = bat_install
+    (app / GPU_BUILD_FILE).mkdir()
+    result, calls = run("CUDA/windows_cuda_gpu.bat", PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, '8.6')}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "could not record the CUDA build" in result.stdout
+    assert list((app / GPU_BUILD_FILE).iterdir()) == []
+    assert not list(app.glob(GPU_BUILD_FILE + ".*"))
+
+
+@needs_cmd
+def test_bat_update_keeps_a_cuda_variant_chosen_by_hand(bat_update, tmp_path, stub_uv_exe):
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, '8.6')}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_cmd
+def test_bat_update_uses_the_cuda_variant_chosen_for_it(bat_update, tmp_path, stub_uv_exe):
+    app, run = bat_update
+    _make_cuda(app, "cu126")
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, '12.0')}",
+                        ULTRASINGER_PYTORCH_INDEX="cu126")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu126" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert "Using the cu126 build" in result.stdout
+    assert _protected(app)
+
+
+@needs_cmd
+@pytest.mark.parametrize("cc, note", [("N/A", True), ("8.6", False)])
+def test_bat_update_tells_when_the_gpu_reports_no_compute_capability(bat_update, tmp_path, stub_uv_exe, cc, note):
+    app, run = bat_update
+    _make_cuda(app)
+    _add_cuda_variant_bat(app)
+    result, calls = run(PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, cc)}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "whl/cu128" in (app / "pyproject.toml").read_text(encoding="utf-8")
+    assert ("did not report the compute capability" in result.stdout) == note
+    assert ("set ULTRASINGER_PYTORCH_INDEX=cu126" in result.stdout) == note
 
 
 @needs_cmd
@@ -1417,12 +2280,11 @@ def test_bat_update_carries_on_right_after_the_pull_in_the_pulled_file(bat_updat
 def bat_install(tmp_path, stub_uv_exe):
     """A CPU installation with a working .venv for the Windows install scripts; uv and the provider are stubs."""
     app = tmp_path / "app"
-    for rel in WINDOWS_INSTALL_SCRIPTS:
+    for rel in (*WINDOWS_INSTALL_SCRIPTS, "helpers/cuda_variant.bat"):
         script = app / "install" / rel
         script.parent.mkdir(parents=True, exist_ok=True)
         script.write_bytes((INSTALL / rel).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
     helper = app / "install" / "helpers" / "setup_potoken_provider.bat"
-    helper.parent.mkdir(parents=True)
     helper.write_bytes(b"@echo off\r\necho stub provider\r\nexit /b 2\r\n")
     (app / "pyproject.toml").write_text('url = "https://download.pytorch.org/whl/cpu"\n', encoding="utf-8")
     (app / "uv.lock").write_text("lock cpu\n", encoding="utf-8")
@@ -1446,6 +2308,69 @@ def test_bat_install_removes_its_incomplete_environment_when_there_was_none(bat_
     assert "restoring the previous installation" in result.stdout
     assert not (app / ".venv").exists() and not (app / ".venv.old").exists()
     assert "whl/cpu" in (app / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@needs_cmd
+@pytest.mark.parametrize("cc, forced, variant", [("8.6", None, "cu128"), ("6.1", None, "cu126"),
+                                                 ("8.6", "cu126", "cu126")])
+def test_bat_cuda_install_picks_the_cuda_build_for_the_gpu(bat_install, tmp_path, stub_uv_exe, cc, forced, variant):
+    app, run = bat_install
+    extra = {"ULTRASINGER_PYTORCH_INDEX": forced} if forced else {}
+    result, calls = run("CUDA/windows_cuda_gpu.bat", PATH=f"{stub_uv_exe}{os.pathsep}{_old_gpu_path(tmp_path, cc)}",
+                        **extra)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (app / "pyproject.toml").read_text(encoding="utf-8") == f'url = "https://download.pytorch.org/whl/{variant}"\n'
+    assert _protected(app)
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == variant
+
+
+@needs_cmd
+def test_bat_cpu_install_that_fails_keeps_the_cuda_build_record(bat_install):
+    app, run = bat_install
+    (app / GPU_BUILD_FILE).write_text("cu128\n", encoding="utf-8")
+    result, calls = run("CPU/windows_cpu.bat", UV_STUB_FAIL_SYNC="1")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (app / GPU_BUILD_FILE).read_text(encoding="utf-8").strip() == "cu128"
+
+
+@needs_cmd
+def test_bat_cpu_install_keeps_the_previous_one_when_the_cuda_build_record_stays(bat_install):
+    """A record that cannot be removed would turn the CPU install back to CUDA: the install fails and restores."""
+    app, run = bat_install
+    record = app / GPU_BUILD_FILE
+    record.write_text("cu128\n", encoding="utf-8")
+    os.chmod(record, stat.S_IREAD)
+    try:
+        result, calls = run("CPU/windows_cpu.bat")
+    finally:
+        os.chmod(record, stat.S_IREAD | stat.S_IWRITE)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "could not remove .ultrasinger-gpu-build" in result.stdout
+    assert _venv(app) == ["marker-old"]
+    assert record.read_text(encoding="utf-8").strip() == "cu128"
+    assert not (app / (GPU_BUILD_FILE + ".tmp")).exists()
+
+
+@needs_cmd
+def test_bat_cpu_install_leaves_a_folder_in_place_of_the_cuda_build_record_as_it_is(bat_install):
+    """del would empty a folder of that name: the install refuses it before deleting and restores."""
+    app, run = bat_install
+    (app / GPU_BUILD_FILE).mkdir()
+    (app / GPU_BUILD_FILE / "keep").write_text("data", encoding="utf-8")
+    result, calls = run("CPU/windows_cpu.bat")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert ".ultrasinger-gpu-build is a folder" in result.stdout
+    assert (app / GPU_BUILD_FILE / "keep").read_text(encoding="utf-8") == "data"
+    assert _venv(app) == ["marker-old"]
+
+
+@needs_cmd
+def test_bat_cpu_install_forgets_the_cuda_build(bat_install):
+    app, run = bat_install
+    (app / GPU_BUILD_FILE).write_text("cu128\n", encoding="utf-8")
+    result, calls = run("CPU/windows_cpu.bat")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (app / GPU_BUILD_FILE).exists()
 
 
 @needs_cmd
