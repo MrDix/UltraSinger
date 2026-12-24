@@ -213,7 +213,7 @@ groups onto the pinned icon.
   - Per-song settings are kept, API keys and tokens never. An imported file may come from someone else, so it does not set per-song settings that name a program, folder, web address or model, and takes the other settings only with values the per-song settings dialog offers; your own settings apply there.
   - The queue is stored in `~/.ultrasinger/queue.json`. A queue file is read up to its 1000th song. If the GUI cannot read the file, or has to leave songs or settings in it out, it first keeps a copy as `queue.json.<date>-<time>.bak`; a file it cannot read starts an empty queue. If even the copy fails, the GUI tells you and saves the queue only once the copy works: it tries again with every change and when it closes.
 - **Preferences** — Default output folder, LLM/Groq API configuration, the video platform sign-in switch and cookie management.
-- **Model training** — **Train...** next to the Segmentation Model setting trains a [segmentation model](#model-based-note-segmentation---segmentation_model) on your own song library: pick the library, a work folder and the model file and follow the progress; the finished model is set for your conversions automatically. **Train...** next to the Pitch Context Model setting opens a window of its own that trains a [pitch context model](#note-pitches-from-their-musical-context---pitch_context) from the data the segmentation training extracted to the work folder and sets it as Pitch Context Model. One training runs at a time. **Train...** next to the Chart Confidence Model only explains how that model is trained (the app cannot make its training data; see [docs/chart-confidence.md](docs/chart-confidence.md)). Both models learn only from hand-made charts: charts that UltraSinger made are skipped, and a library with too few usable songs is refused (see [Which songs to train on](#which-songs-to-train-on)).
+- **Model training** — **Train...** next to the Segmentation Model setting trains a [segmentation model](#model-based-note-segmentation---segmentation_model) on your own song library: pick the library, a work folder and the model file and follow the progress; the finished model is set for your conversions automatically. **Train...** next to the Pitch Context Model setting opens a window of its own that trains a [pitch context model](#note-pitches-from-their-musical-context---pitch_context) from the data the segmentation training extracted to the work folder and sets it as Pitch Context Model. **Train...** next to the Singing Aligner Models setting trains a [word alignment model for singing](#word-alignment-for-singing---singing_aligner_model) in one language from the same work folder. One training runs at a time. **Train...** next to the Chart Confidence Model only explains how that model is trained (the app cannot make its training data; see [docs/chart-confidence.md](docs/chart-confidence.md)). All of them learn only from hand-made charts: charts that UltraSinger made are skipped, and a library with too few usable songs is refused (see [Which songs to train on](#which-songs-to-train-on)).
 
 > **Note:** The GUI is a native desktop application (Qt). It requires a display and cannot run inside a Docker container. Use the [CLI](#run-cli) for containerized workflows.
 
@@ -304,6 +304,14 @@ _Not all options working now!_
                             Choosing a Whisper model chooses Whisper, unless --transcriber is given too.
     --whisper_align_model   Custom wav2vec2 forced-alignment model from HuggingFace
                             (e.g. --whisper_align_model gigant/romanian-wav2vec2)
+    --singing_aligner_model  Folder with word alignment models fine-tuned on singing, or one such file
+                            (singing_aligner_<language>.npz), made with tools/train_singing_aligner.py (see
+                            docs/singing-aligner.md). They place the words more exactly than the default model,
+                            which knows only speech. No model is shipped. For a language without a file there,
+                            the file of the model repository is used when one is set
+                            (--segmentation_model_repo), else the default model. Not used with
+                            --whisper_align_model.
+    --disable_singing_aligner  Always align the words with the default model.
     --language              Language of the singing (e.g. en, de) for the transcription, the alignment
                             and the hyphenation. Without it the language is detected: by the
                             transcription when it runs (this replaces any earlier guess), else quickly
@@ -704,6 +712,18 @@ Example for romanian:
 ```commandline
 -i XYZ --whisper_align_model "gigant/romanian-wav2vec2"
 ```
+
+##### Word alignment for singing (`--singing_aligner_model`)
+
+The word times come from an alignment model that was trained on speech. Sung words are held and slurred, and it misplaces some of them. A model that was trained further on singing places them better: on 100 benchmark songs (72 in English, 14 in German) that it was not trained on, 88 % instead of 85 % of the words start within 0.1 s of the hand-made chart, and half as many are more than a second off. 69 songs got better by more than half a point, 8 got worse.
+
+No model is shipped. Train one per language on your own song library (English, German, French, Spanish or Italian; only English and German are measured) with `tools/train_singing_aligner.py` or in the GUI, see [docs/singing-aligner.md](docs/singing-aligner.md). Name the folder that holds the files, or put them into the root of the [model repository](#model-based-note-segmentation---segmentation_model):
+
+```commandline
+-i XYZ --singing_aligner_model D:\Models
+```
+
+It is used by default when there is a model for the language of the song; otherwise the default model aligns the words as before. Switch it off with `--disable_singing_aligner`. GUI: Settings → Transcription → "Singing Aligner".
 
 Without `--language`, Whisper finds the language of the song before it transcribes, in the first 30 s of the vocal track. An instrumental intro is near silence there, and for that Whisper may name a rare language (Norwegian Nynorsk for three songs in English, on a benchmark of 100 vocal tracks). So when the language found is not one of the languages listed above, it is detected again in the first 30 s of singing, and the song is transcribed in the language found there; on the benchmark, this gave English for the three songs and changed no other song.
 
@@ -1227,12 +1247,13 @@ To share one model between computers, keep it in a (private) GitHub repository a
 -i XYZ --segmentation_model_repo owner/models-repo
 ```
 
-**One repository for the models and the plugins:** the same repository also serves the [pitch context model](#note-pitches-from-their-musical-context---pitch_context), the [chart confidence model](#chart-confidence---chart_confidence_model) and, when you switch that on, plugins. Its layout:
+**One repository for the models and the plugins:** the same repository also serves the [pitch context model](#note-pitches-from-their-musical-context---pitch_context), the [chart confidence model](#chart-confidence---chart_confidence_model), the [word alignment models for singing](#word-alignment-for-singing---singing_aligner_model) and, when you switch that on, plugins. Its layout:
 
 ```
 segmentation.pt                  the segmentation model
 pitch_context.npz                the pitch context model
 chart_confidence.npz             the chart confidence model
+singing_aligner_en.npz           the word alignment model for singing in English (one file per language)
 plugins/my_source.lyrics.py      a plugin: a lyrics source
 plugins/my_source/words.json     a file a plugin ships for itself
 ```

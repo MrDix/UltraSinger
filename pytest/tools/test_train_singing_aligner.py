@@ -1,0 +1,218 @@
+"""Tests for tools/train_singing_aligner.py (without the real model or a separation)."""
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import soundfile as sf
+import torch
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools"))
+import train_singing_aligner as tool  # noqa: E402
+
+LABELS = ("-", "|", "a", "b", "l", "o", "v", "e", "t", "h", "n", "d", "i", "y", "u", "m", "'")
+DICTIONARY = {c: i for i, c in enumerate(LABELS)}
+CHART = """#TITLE:Song
+#ARTIST:Artist
+#BPM:300
+#GAP:1000
+{creator}: 0 20 0 I
+: 25 20 0  love
+: 50 20 0  the
+- 75
+: 80 10 0  ba
+: 92 10 0 by
+: 105 10 0  and
+E
+"""
+
+
+class TinyModel(torch.nn.Module):
+    """Letters from the sound with the frame rate of the real models."""
+
+    def __init__(self):
+        super().__init__()
+        self.feature_extractor = torch.nn.Conv1d(1, 8, tool.FIELD, tool.HOP)
+        self.aux = torch.nn.Linear(8, len(LABELS))
+
+    def forward(self, x, lengths=None):
+        out = self.aux(self.feature_extractor(x[:, None]).transpose(1, 2))
+        return out, None if lengths is None else (lengths - tool.FIELD) // tool.HOP + 1
+
+
+class Bundle:
+    @staticmethod
+    def get_labels():
+        return LABELS
+
+    @staticmethod
+    def get_model():
+        torch.manual_seed(0)
+        model = TinyModel()
+        with torch.no_grad():
+            model.aux.bias[0] = 8.0  # mostly "no letter", as a trained model answers
+        return model
+
+
+def work_folder(folder, songs=8, fit=0.9, generated=()):
+    root = Path(folder)
+    (root / "data").mkdir()
+    (root / "vocals").mkdir()
+    listed = []
+    for i in range(songs):
+        sid = f"tr_{i:05d}"
+        txt = root / f"{sid}.txt"
+        creator = "#CREATOR:UltraSinger 1.0\n" if i in generated else ""
+        txt.write_text(CHART.format(creator=creator), encoding="utf-8")
+        np.savez(root / "data" / f"{sid}.npz", ref_fit=fit, offset_ms=100.0)
+        noise = np.random.default_rng(i).normal(0, 0.1, 16000 * 8)
+        sf.write(str(root / "vocals" / f"{sid}.flac"), noise, 16000)
+        listed.append({"id": sid, "folder": str(root), "txt": str(txt), "media": "song.mp3"})
+    (root / "songs.json").write_text(json.dumps(listed), encoding="utf-8")
+    return root
+
+
+def line(start, end):
+    return [("a", start, end)]
+
+
+class TestExamples(unittest.TestCase):
+    def test_words_with_their_times(self):
+        with tempfile.TemporaryDirectory() as folder:
+            txt = Path(folder) / "song.txt"
+            txt.write_text(CHART.format(creator=""), encoding="utf-8")
+            lines, text = tool.chart_lines(txt, 100.0, DICTIONARY)
+        self.assertEqual([[w[0] for w in words] for words in lines], [["i", "love", "the"], ["baby", "and"]])
+        beat = 60 / 300 / 4
+        self.assertAlmostEqual(lines[0][1][1], 1.1 + 25 * beat)
+        self.assertAlmostEqual(lines[1][0][2], 1.1 + 102 * beat)  # a word ends with its last syllable
+        self.assertIn("love", text)
+
+    def test_letters(self):
+        self.assertEqual(tool.letters_of("Don’t!-|", DICTIONARY), "don't")
+
+    def test_windows_of_whole_lines(self):
+        lines = [line(1, 4), line(5, 9), line(10, 14), line(30, 33), line(40, 60), line(98, 101)]
+        self.assertEqual(tool.windows(lines, 100.0), [line(1, 4) + line(5, 9), line(10, 14), line(30, 33)])
+
+    def test_letters_are_allowed_around_their_word(self):
+        mask = tool.allowed_letters([("a", 1.0, 1.2)], 0.5, 100, DICTIONARY)
+        times = 0.5 + np.arange(100) * tool.FRAME_S
+        allowed = times[mask[:, DICTIONARY["a"]]]
+        self.assertAlmostEqual(allowed[0], 0.86, places=2)
+        self.assertAlmostEqual(allowed[-1], 1.34, places=2)
+        self.assertTrue(mask[:, [DICTIONARY["-"], DICTIONARY["|"]]].all())
+        self.assertFalse(mask[:, DICTIONARY["b"]].any())
+
+    def test_starts_of_an_alignment(self):
+        words = [("all", 0.0, 0.0), ("a", 0.0, 0.0)]
+        log_probs = np.full((20, len(LABELS)), -9.0, dtype=np.float32)
+        log_probs[:, 0] = -1.0
+        for frame, letter in ((3, "a"), (5, "l"), (8, "l"), (11, "|"), (14, "a")):
+            log_probs[frame, DICTIONARY[letter]] = 0.0
+        self.assertEqual(tool.word_starts(log_probs, words, 2.0, DICTIONARY),
+                         [2.0 + 3 * tool.FRAME_S, 2.0 + 14 * tool.FRAME_S])
+
+
+class TestTraining(unittest.TestCase):
+    def _run(self, folder, *more, hits=None):
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(out):
+            stack.enter_context(patch("torchaudio.pipelines.WAV2VEC2_ASR_BASE_960H", Bundle))
+            stack.enter_context(patch.object(tool, "detect_text_language", return_value="en"))
+            stack.enter_context(patch.object(tool, "MIN_WORDS", 1))
+            separate = stack.enter_context(patch("audio_separator.separator.Separator"))
+            if hits:
+                stack.enter_context(patch.object(tool, "share_of_hits", side_effect=hits))
+            arguments = [str(folder), "--language", "en", "--out", str(Path(folder) / "models"), "--cpu",
+                         "--steps", "3", "--batch-size", "2", "--min-songs", "4", *more]
+            try:
+                code = tool.main(arguments)
+            except SystemExit as e:
+                code = str(e)
+        self.assertFalse(separate.called)  # all vocals are there
+        return code, out.getvalue()
+
+    def test_a_model_the_conversion_loads(self):
+        from modules.Speech_Recognition import singing_aligner as sa
+        with tempfile.TemporaryDirectory() as folder:
+            root = work_folder(folder)
+            code, out = self._run(root, hits=[50.0, 60.0])
+            self.assertEqual(code, 0, out)
+            model = root / "models" / "singing_aligner_en.npz"
+            changes = sa.load_changes(model, "en")
+            self.assertEqual({p.name for p in model.parent.iterdir()}, {model.name})
+        # (the layers that hear the sound are not trained)
+        self.assertEqual(set(changes), {"aux.weight", "aux.bias"})
+        self.assertIn("50.0 % before, 60.0 % after", out)
+        # what the GUI's training window reads
+        self.assertRegex(out, r"(?m)^step 3/3 loss ")
+
+    def test_the_measuring_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            _code, out = self._run(work_folder(folder))
+        self.assertRegex(out, r"word starts within 0.1 s of the chart: \d+\.\d % before, \d+\.\d % after")
+
+    def test_a_model_that_is_no_better_is_not_written(self):
+        with tempfile.TemporaryDirectory() as folder:
+            code, _ = self._run(work_folder(folder), hits=[50.0, 50.0])
+            self.assertIn("no better", code)
+            self.assertFalse((Path(folder) / "models").exists())
+
+    def test_songs_that_are_left_out(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = work_folder(folder, generated=(0,))
+            names = Path(folder) / "names.json"
+            names.write_text('["tr_00001"]', encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()), patch.object(tool, "MIN_WORDS", 1), \
+                    patch.object(tool, "detect_text_language", side_effect=["de"] + ["en"] * 5):
+                songs = tool.training_songs(root, "en", DICTIONARY, tool.excluded_ids([str(names)]))
+            self.assertEqual([s["id"] for s in songs], [f"tr_{i:05d}" for i in range(3, 8)])
+            code, _ = self._run(root, "--min-songs", "8")
+            self.assertIn("only 7 usable songs", code)
+
+    def test_charts_that_do_not_fit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            code, out = self._run(work_folder(folder, fit=0.6))
+        self.assertIn("only 0 usable songs", code)
+        self.assertIn("skipped 8 songs whose chart does not fit", out)
+
+    def test_refused_inputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIn("no songs.json", self._run(folder)[0])
+            with self.assertRaisesRegex(SystemExit, "outside the repository"):
+                tool.main([folder, "--language", "en", "--out", str(REPO / "models")])
+
+    def test_missing_vocals_are_separated_once(self):
+        class Separator:
+            def __init__(self, output_dir, **_kwargs):
+                self.folder = Path(output_dir)
+
+            def load_model(self, **_kwargs):
+                pass
+
+            def separate(self, audio, custom_output_names):
+                if audio == "b.mp3":
+                    raise RuntimeError("broken file")
+                sf.write(str(self.folder / "vocals.wav"), np.zeros(44100), 44100)
+
+        songs = [{"id": "a", "audio": "a.mp3"}, {"id": "b", "audio": "b.mp3"}]
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder:
+            vocals = Path(folder) / "vocals"
+            with patch("audio_separator.separator.Separator", Separator), contextlib.redirect_stdout(out):
+                tool.separate_vocals(songs, vocals)
+            self.assertEqual([p.name for p in vocals.iterdir()], ["a.flac"])
+            self.assertEqual(sf.info(str(vocals / "a.flac")).samplerate, 16000)
+        self.assertIn("[2/2] b: ERROR", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

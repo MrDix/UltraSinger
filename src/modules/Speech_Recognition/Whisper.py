@@ -15,6 +15,7 @@ from enum import Enum
 from torch.cuda import OutOfMemoryError
 
 from modules.DeviceDetection.device_detection import ctranslate2_device, gpu_index, release_gpu_memory
+from modules.Speech_Recognition import singing_aligner
 from modules.Speech_Recognition.TranscriptionResult import TranscriptionResult
 from modules.Confidence import pipeline_numbers
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted, red_highlighted
@@ -460,6 +461,7 @@ def align_segments(segments: list[dict], audio, language: str, device: str,
                 model_a, metadata = whisperx.load_align_model(
                     language_code=language, device=device, model_name=alignment_model
                 )
+            singing_aligner.adapt(model_a, language, alignment_model)
         except ValueError as ve:
             # No built-in wav2vec2 model exists for this language and no
             # custom model was given -- degrade gracefully to the English

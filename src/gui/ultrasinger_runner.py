@@ -402,7 +402,8 @@ class UltraSingerRunner(QObject):
         """Whether the conversion takes something from the model repository:
         the segmentation model (no local file is set), the pitch context
         model or the chart confidence model (the step is on and no local
-        file is set) or the plugins."""
+        file is set), the alignment models for singing (switched on; a local
+        folder need not have every language) or the plugins."""
         if not config.get("segmentation_model_repo"):
             return False
         local_pitch_model = config.get("pitch_context_model")
@@ -411,7 +412,8 @@ class UltraSingerRunner(QObject):
         confidence_model = (not config.get("disable_chart_confidence")
                             and not cls._chart_confidence_model(config))
         return bool(not config.get("segmentation_model") or pitch_model or confidence_model
-                    or config.get("repository_plugins"))
+                    or config.get("repository_plugins")
+                    or not (config.get("disable_singing_aligner") or config.get("whisper_align_model")))
 
     @staticmethod
     def _chart_confidence_model(config: dict) -> str:
@@ -498,6 +500,12 @@ class UltraSingerRunner(QObject):
             args.extend(["--whisper_compute_type", config["whisper_compute_type"]])
         if config.get("whisper_align_model"):
             args.extend(["--whisper_align_model", config["whisper_align_model"]])
+        # Alignment models for singing (on by default; nothing happens without one)
+        aligner_model = config.get("singing_aligner_model")
+        if config.get("disable_singing_aligner"):
+            args.append("--disable_singing_aligner")
+        elif isinstance(aligner_model, str) and aligner_model.strip():
+            args.extend(["--singing_aligner_model", aligner_model.strip()])
 
         # VAD / ASR thresholds
         vad_onset = config.get("vad_onset", 0.35)

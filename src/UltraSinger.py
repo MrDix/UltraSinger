@@ -96,6 +96,7 @@ from modules.Pitcher.pitch_context import (
     STRENGTH_CHOICES as PITCH_CONTEXT_STRENGTHS,
     STRENGTH_OFF as PITCH_CONTEXT_OFF,
 )
+from modules.Speech_Recognition import singing_aligner
 from modules.Speech_Recognition.TranscriptionResult import TranscriptionResult
 from modules.Speech_Recognition.hyphenation import (
     hyphenate_each_word,
@@ -284,9 +285,15 @@ def run() -> tuple[str, Score, Score]:
 
     if settings.chart_confidence and settings.chart_confidence_model:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Chart confidence: {os.path.basename(settings.chart_confidence_model)}')}")
+    if not settings.singing_aligner:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Words are aligned with the default model (no singing aligner)')}")
+    elif settings.singing_aligner_model:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Singing aligner: {os.path.basename(os.path.normpath(settings.singing_aligner_model))}')}")
 
     # (the numbers the steps note about their work are those of this conversion)
     pipeline_numbers.reset()
+    singing_aligner.configure(settings.singing_aligner, settings.singing_aligner_model, _model_repository(),
+                              settings.segmentation_model_token)
 
     # (before anything is downloaded or made)
     lyrics_of_option = _check_lyrics_options()
@@ -1351,6 +1358,34 @@ def _stem_pitch_track(process_data: ProcessData, stem_path: str) -> PitchedData 
     return pitched_data
 
 
+def _singing_aligner_info() -> str:
+    """What the settings info file says about the alignment model for singing."""
+    if not settings.singing_aligner:
+        return "off"
+    if settings.whisper_align_model:
+        return "not used (--whisper_align_model is set)"
+    return ", ".join(singing_aligner.used_models()) or "not used (default model)"
+
+
+def _reusable_transcription(path: str) -> TranscriptionResult | None:
+    """The cached transcription at ``path``, unless its words were aligned with
+    another model than this conversion has for its language."""
+    with open(path, encoding=FILE_ENCODING) as file:
+        cached = TranscriptionResult.from_json(file.read())
+    if cached.aligner != singing_aligner.model_tag(cached.detected_language, settings.whisper_align_model):
+        print(f"{ULTRASINGER_HEAD} The words of the cached transcription were aligned with another model: "
+              f"transcribing again")
+        return None
+    print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached transcribed data")
+    return cached
+
+
+def _write_transcription(path: str, result: TranscriptionResult) -> None:
+    result.aligner = singing_aligner.model_tag(result.detected_language, settings.whisper_align_model)
+    with open(path, "w", encoding=FILE_ENCODING) as file:
+        file.write(result.to_json())
+
+
 def _model_repository() -> str | None:
     """The model repository (``owner/repo``): the one of
     ``--segmentation_model_repo``. The plugins only ever come from it, never
@@ -1785,6 +1820,7 @@ def _write_settings_info_file(
             f.write(f"  Whisper batch size:       {settings.whisper_batch_size}\n")
             f.write(f"  Whisper compute type:     {settings.whisper_compute_type or 'auto'}\n")
             f.write(f"  Whisper align model:      {settings.whisper_align_model or '(default)'}\n")
+            f.write(f"  Singing aligner:          {_singing_aligner_info()}\n")
             f.write(f"  Separator backend:        {settings.separator_backend.value}\n")
             if settings.separator_backend == SeparatorBackend.AUDIO_SEPARATOR:
                 model_name = settings.audio_separator_model.value if hasattr(settings.audio_separator_model, 'value') else settings.audio_separator_model
@@ -3248,10 +3284,10 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
                                                      f"{settings.language}_p{QWEN3_PIECE_SECONDS}_tl_rg_"
                                                      f"kn{int(settings.keep_numbers)}_aligned_{audio_key}.json")
         if not settings.skip_cache_transcription and check_file_exists(qwen3_path):
-            settings.transcriber_used = f"qwen3 ({QWEN3_MODEL})"
-            print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached transcribed data")
-            with open(qwen3_path, encoding=FILE_ENCODING) as file:
-                return TranscriptionResult.from_json(file.read())
+            cached = _reusable_transcription(qwen3_path)
+            if cached is not None:
+                settings.transcriber_used = f"qwen3 ({QWEN3_MODEL})"
+                return cached
         if settings.force_whisper_cpu:
             choice = TranscriberChoice("whisper", reason="--force_whisper_cpu keeps the transcription on the CPU")
         else:
@@ -3269,8 +3305,7 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
                 choice = TranscriberChoice("whisper", reason=str(e))
             if transcription_result is not None:
                 settings.transcriber_used = f"qwen3 ({QWEN3_MODEL})"
-                with open(qwen3_path, "w", encoding=FILE_ENCODING) as file:
-                    file.write(transcription_result.to_json())
+                _write_transcription(qwen3_path, transcription_result)
                 return transcription_result
             # What the attempt left on the GPU; the error, and with it its frames, is gone by now
             release_gpu_memory()
@@ -3284,8 +3319,9 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
     # was found as sung_language finds it (transcriptions in a rare language found in a silent intro are not reused)
     transcription_config = f"whisper_{settings.whisper_model.value}_{whisper_device}_{whisper_align_model_string}_{settings.whisper_batch_size}_{settings.whisper_compute_type}_{settings.language or 'sung'}_vad{settings.vad_onset}_{settings.vad_offset}_nst{settings.no_speech_threshold}_unmuted_kn{int(settings.keep_numbers)}_aligned_{audio_key}"
     transcription_path = os.path.join(cache_folder_path, f"{transcription_config}.json")
-    cached_transcription_available = check_file_exists(transcription_path)
-    if settings.skip_cache_transcription or not cached_transcription_available:
+    if not settings.skip_cache_transcription and check_file_exists(transcription_path):
+        transcription_result = _reusable_transcription(transcription_path)
+    if transcription_result is None:
         transcription_result = transcribe_with_whisper(
             audio_path,
             settings.whisper_model,
@@ -3299,13 +3335,7 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
             vad_offset=settings.vad_offset,
             no_speech_threshold=settings.no_speech_threshold,
         )
-        with open(transcription_path, "w", encoding=FILE_ENCODING) as file:
-            file.write(transcription_result.to_json())
-    else:
-        print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached transcribed data")
-        with open(transcription_path) as file:
-            json = file.read()
-            transcription_result = TranscriptionResult.from_json(json)
+        _write_transcription(transcription_path, transcription_result)
     return transcription_result
 
 
@@ -3647,6 +3677,12 @@ def init_settings(argv: list[str]) -> Settings:
                 sys.exit(1)
         elif opt in ("--whisper_align_model"):
             settings.whisper_align_model = arg
+        elif opt == "--disable_singing_aligner":
+            settings.singing_aligner = False
+        elif opt == "--singing_aligner_model":
+            # A missing path is not fatal: the words are aligned with the default model
+            # and a warning tells (e.g. a stale path in a saved GUI config).
+            settings.singing_aligner_model = arg or None
         elif opt in ("--whisper_batch_size"):
             if arg.strip().lower() == "auto":
                 settings.whisper_batch_size = None
@@ -4054,6 +4090,8 @@ def arg_options():
         "whisper=",
         "transcriber=",
         "whisper_align_model=",
+        "disable_singing_aligner",
+        "singing_aligner_model=",
         "whisper_batch_size=",
         "whisper_compute_type=",
         "vad_onset=",

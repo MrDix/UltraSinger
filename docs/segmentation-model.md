@@ -115,6 +115,7 @@ The same repository serves the pitch context model
 segmentation.pt                  the segmentation model
 pitch_context.npz                the pitch context model
 chart_confidence.npz             the chart confidence model
+singing_aligner_en.npz           the word alignment model for singing in English (one per language)
 plugins/my_source.lyrics.py      a plugin: a lyrics source
 plugins/my_source/words.json     a file a plugin ships for itself
 ```
@@ -130,6 +131,10 @@ plugins/my_source/words.json     a file a plugin ships for itself
   cached and checked the same way and only kept when it loads as a chart
   confidence model. A repository without the file is no error: the conversion
   says in one line that there is no model.
+* `singing_aligner_<language>.npz` in the repository root is used to align the
+  words of songs in that language when the local `--singing_aligner_model` has
+  no file for it (see [singing-aligner.md](singing-aligner.md)). A repository
+  without the file is no error.
 * The folder `plugins` holds the plugins of all kinds side by side. The kind of
   a plugin is the ending of its file name:
 

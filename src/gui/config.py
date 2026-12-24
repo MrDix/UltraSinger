@@ -35,6 +35,10 @@ _DEFAULTS = {
     "whisper_batch_size": 0,  # 0 = Auto: UltraSinger scales it to GPU VRAM
     "whisper_compute_type": "",
     "whisper_align_model": "",
+    # Word alignment models fine-tuned on singing (on when there is one for the
+    # language: in this folder, or in the model repository)
+    "disable_singing_aligner": False,
+    "singing_aligner_model": "",
     # VAD / ASR (tuned for singing)
     "vad_onset": 0.35,
     "vad_offset": 0.20,
@@ -85,6 +89,8 @@ _DEFAULTS = {
     "training_model": "",
     "training_epochs": 30,
     "training_pitch_context_model": "",
+    "training_aligner_language": "en",
+    "training_aligner_folder": "",
     "keep_numbers": False,
     # Lyrics Lookup
     "disable_lyrics_lookup": False,

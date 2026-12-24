@@ -9,8 +9,11 @@ Each model has its own window, opened with "Train..." next to its setting:
   ``tools/train_pitch_context.py`` on the examples a segmentation training has
   extracted to its work folder and sets the finished model as Pitch Context
   Model.
+- Singing Aligner Models: "Train Singing Aligner" runs
+  ``tools/train_singing_aligner.py`` on the songs of such a work folder for one
+  language and sets the folder of the finished model in the settings.
 
-Both show progress and the log; one training runs at a time
+All show progress and the log; one training runs at a time
 (``TrainingWindows``). "Train..." next to the Chart Confidence Model only
 explains how that model is trained (``ChartConfidenceTrainingInfo``): the app
 cannot make its training data.
@@ -30,6 +33,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -51,6 +55,7 @@ logger = logging.getLogger(__name__)
 _IS_WINDOWS = sys.platform == "win32"
 _EXTRACT_RE = re.compile(r"^\[(\d+)/(\d+)\]")
 _EPOCH_RE = re.compile(r"\bepoch (\d+)/(\d+)\b")
+_STEP_RE = re.compile(r"^step (\d+)/(\d+)\b")
 _OUTPUT_RE = re.compile(r"\boutput (\d+)/(\d+) trained\b")
 # The two passes of the pitch context training: on most songs to measure the model, then on all
 _MEASURE_RE = re.compile(r"^measuring: training on \d+ songs")
@@ -59,6 +64,10 @@ _FINAL_RE = re.compile(r"^training on all \d+ songs")
 # What a run trains
 SEGMENTATION = "segmentation"
 PITCH_CONTEXT = "pitch_context"
+SINGING_ALIGNER = "singing_aligner"
+
+# The languages of a singing aligner model (those of tools/train_singing_aligner.py)
+ALIGNER_LANGUAGES = (("English", "en"), ("German", "de"), ("French", "fr"), ("Spanish", "es"), ("Italian", "it"))
 
 
 def build_training_commands(project_root: Path, library: str, workdir: str, model_out: str,
@@ -80,6 +89,18 @@ def build_pitch_context_commands(project_root: Path, workdir: str, model_out: st
     tool = str(Path(project_root) / "tools" / "train_pitch_context.py")
     base = _build_command(Path(project_root))[:-1]  # interpreter part, without UltraSinger.py
     command = base + [tool, "--data", workdir, "--out", model_out]
+    if exclude_ids:
+        command += ["--exclude", *exclude_ids]
+    return [command]
+
+
+def build_singing_aligner_commands(project_root: Path, workdir: str, language: str, folder: str,
+                                   exclude_ids: list[str] | None = None) -> list[list[str]]:
+    """The tool invocation that trains the singing aligner model of ``language`` on the
+    songs of ``workdir`` and writes it to ``folder``."""
+    tool = str(Path(project_root) / "tools" / "train_singing_aligner.py")
+    command = _build_command(Path(project_root))[:-1] + [
+        tool, workdir, "--language", language, "--out", folder]
     if exclude_ids:
         command += ["--exclude", *exclude_ids]
     return [command]
@@ -125,7 +146,8 @@ def parse_progress(line: str) -> tuple[str, int, int] | None:
     """``(stage, current, total)`` for a progress line of the tools, else ``None``:
     "extract" (songs) and "train" (epochs) of the segmentation model; "read"
     (examples) and "fit" (model parts) of the pitch context model, whose passes
-    begin with "measure" and "final" (``0, 0``)."""
+    begin with "measure" and "final" (``0, 0``); "extract" (vocals) and "steps"
+    of the singing aligner."""
     stripped = line.strip()
     if _MEASURE_RE.match(stripped):
         return "measure", 0, 0
@@ -138,6 +160,9 @@ def parse_progress(line: str) -> tuple[str, int, int] | None:
     m = _EPOCH_RE.search(line)
     if m:
         return "train", int(m.group(1)), int(m.group(2))
+    m = _STEP_RE.match(stripped)
+    if m:
+        return "steps", int(m.group(1)), int(m.group(2))
     m = _OUTPUT_RE.search(line)
     if m:
         return "fit", int(m.group(1)), int(m.group(2))
@@ -195,6 +220,25 @@ def validate_pitch_context_inputs(workdir: str, model_out: str, project_root: Pa
     except ValueError:
         return None
     return "The model file must be outside the UltraSinger folder (it holds data derived from your library)."
+
+
+def validate_singing_aligner_inputs(workdir: str, folder: str, project_root: Path) -> str | None:
+    """Error message for invalid inputs of the singing aligner training, or ``None``."""
+    if not workdir or not os.path.isdir(workdir):
+        return "Choose the work folder of a segmentation model training."
+    if not (Path(workdir) / "songs.json").is_file() or not has_training_data(workdir):
+        return ("The work folder holds no extracted songs yet. Run Start Training once in the window "
+                "of Train... next to the Segmentation Model (the extraction can be stopped once the "
+                "songs are extracted).")
+    if not folder:
+        return "Choose the folder to save the model in."
+    if os.path.isfile(folder):
+        return "The model folder is a file: choose a folder."
+    root = Path(project_root).resolve()
+    for label, path in (("work folder", workdir), ("model folder", folder)):
+        if Path(path).resolve().is_relative_to(root):
+            return f"The {label} must be outside the UltraSinger folder (it holds data derived from your library)."
+    return None
 
 
 class TrainingWorker(QObject):
@@ -263,14 +307,15 @@ class TrainingWorker(QObject):
 
 class TrainingDialog(QDialog):
     """Window with inputs, progress and log for training one kind of model:
-    ``SEGMENTATION`` (extraction and training of a segmentation model) or
+    ``SEGMENTATION`` (extraction and training of a segmentation model),
     ``PITCH_CONTEXT`` (a pitch context model from the extracted examples of a
-    segmentation training). It shows only the inputs and buttons of its kind.
+    segmentation training) or ``SINGING_ALIGNER`` (a word alignment model for one
+    language from the songs of a segmentation training). It shows only the inputs and buttons of its kind.
 
     Not modal: a training runs for a long time and the main window stays usable.
     Closing the window only hides it; a running training continues, and the
-    finished model is handed to the settings through ``model_ready`` or
-    ``pitch_context_model_ready``. One training runs at a time: while the window
+    finished model is handed to the settings through ``model_ready``,
+    ``pitch_context_model_ready`` or ``singing_aligner_model_ready``. One training runs at a time: while the window
     of the other kind trains, ``set_blocked`` keeps this one from starting.
 
     The inputs are written to the settings (``config``) as they are typed, so the
@@ -280,16 +325,17 @@ class TrainingDialog(QDialog):
 
     model_ready = Signal(str)  # path of a segmentation model that has just been trained
     pitch_context_model_ready = Signal(str)  # path of a pitch context model that has just been trained
+    singing_aligner_model_ready = Signal(str)  # folder of a singing aligner model that has just been trained
     running_changed = Signal(bool)
     ended = Signal(str)  # status message when a training run has ended
     value_edited = Signal(str)  # config key of an input the user has just changed
 
     def __init__(self, config: dict, parent=None, kind: str = SEGMENTATION):
         super().__init__(parent)
-        if kind not in (SEGMENTATION, PITCH_CONTEXT):
+        if kind not in _WINDOW_TITLES:
             raise ValueError(f"unknown kind of training: {kind}")
         self._kind = kind  # what this window trains
-        self.setWindowTitle("Train Segmentation Model" if kind == SEGMENTATION else "Train Pitch Context Model")
+        self.setWindowTitle(_WINDOW_TITLES[kind])
         self.setModal(False)
         if kind == SEGMENTATION:
             self.setMinimumSize(760, 600)
@@ -315,12 +361,16 @@ class TrainingDialog(QDialog):
         self._start: QPushButton | None = None
         self._pitch_model_out: QLineEdit | None = None
         self._start_pitch: QPushButton | None = None
+        self._language: QComboBox | None = None
+        self._start_aligner: QPushButton | None = None
 
         layout = QVBoxLayout(self)
         if kind == SEGMENTATION:
             self._build_segmentation_card(layout)
-        else:
+        elif kind == PITCH_CONTEXT:
             self._build_pitch_context_card(layout)
+        else:
+            self._build_singing_aligner_card(layout)
 
         buttons = QHBoxLayout()
         if kind == SEGMENTATION:
@@ -329,6 +379,13 @@ class TrainingDialog(QDialog):
                                    "extraction continues), then train the model and save it as Model File.")
             self._start.clicked.connect(self._on_start)
             buttons.addWidget(self._start)
+        elif kind == SINGING_ALIGNER:
+            self._start_aligner = QPushButton("Train Singing Aligner")
+            self._start_aligner.setToolTip("Separate the vocals of the songs in the chosen language (those "
+                                           "of an earlier run are used again), train the model and save it "
+                                           "in the Model Folder.")
+            self._start_aligner.clicked.connect(self._on_start_singing_aligner)
+            buttons.addWidget(self._start_aligner)
         else:
             self._start_pitch = QPushButton("Train Pitch Context Model")
             self._start_pitch.setToolTip("Train a pitch context model on the extracted training data "
@@ -339,6 +396,9 @@ class TrainingDialog(QDialog):
         if kind == SEGMENTATION:
             self._stop.setToolTip("Stop the extraction or training. Starting again continues the "
                                   "extraction where it stopped; the training itself starts over.")
+        elif kind == SINGING_ALIGNER:
+            self._stop.setToolTip("Stop the training. Starting again uses the vocals that are already "
+                                  "separated; the training itself starts over.")
         else:
             self._stop.setToolTip("Stop the training of the pitch context model. Starting again "
                                   "trains it from the start.")
@@ -422,8 +482,8 @@ class TrainingDialog(QDialog):
             "the songs; the extraction can be stopped once they are extracted). This training "
             "needs no GPU, only a few minutes, and at least 50 usable songs (charts that "
             "UltraSinger made are left out, when the work folder has its songs.json). The "
-            "finished model is set as Pitch Context Model in the settings; the step itself "
-            "stays off until you choose a strength there."
+            "finished model is set as Pitch Context Model in the settings and used from "
+            "the next conversion on, unless Pitch Context is Off there."
         )
         self._path_row(
             card, "Work Folder", "training_workdir", folder=True,
@@ -439,6 +499,45 @@ class TrainingDialog(QDialog):
                     "folder. When the training has finished, this file is set as Pitch Context "
                     "Model in the settings.",
             browse_tooltip="Choose where to save the trained pitch context model.")
+        layout.addWidget(card)
+
+    def _build_singing_aligner_card(self, layout):
+        card = SettingsCard("Train a Singing Aligner (experimental)")
+        card.add_info(
+            "Teaches the model that gives the words their times how words are sung, from the "
+            "word times of your hand-made charts. One model serves one language. It learns from "
+            "the songs a segmentation model training has extracted: choose the Work Folder of "
+            "such a training. The vocals of the songs in the language are separated once and "
+            "kept there (GPU recommended, about 20-40 s and 4 MB per song); the training then "
+            "takes about 15 minutes on a GPU. At least 100 usable songs in the language are "
+            "needed. A model that places the words of held-out songs no better than the "
+            "built-in one is not saved. The finished model is used from the next conversion on."
+        )
+        self._path_row(
+            card, "Work Folder", "training_workdir", folder=True,
+            tooltip="The work folder of a segmentation model training, with the songs its Start "
+                    "Training extracted (the same Work Folder as in the window of Train... next "
+                    "to the Segmentation Model).",
+            browse_tooltip="Pick the work folder of a segmentation model training.")
+        self._exclude_row(card, pitch_context=True)
+        self._language = QComboBox()
+        for text, value in ALIGNER_LANGUAGES:
+            self._language.addItem(text, value)
+        self._language.setCurrentIndex(
+            max(self._language.findData(self._config.get("training_aligner_language", "en")), 0))
+        self._language.currentIndexChanged.connect(
+            lambda _index: self._config.update(training_aligner_language=self._language.currentData()))
+        card.add_row("Language", self._language,
+                     "The language of the model. Songs in other languages are left out. So far only "
+                     "English and German have been measured.")
+        self._input_rows.append(self._language)
+        self._path_row(
+            card, "Model Folder", "training_aligner_folder", folder=True,
+            tooltip="Where the model is saved, outside the UltraSinger folder. The models of all "
+                    "languages belong in one folder: each has its own file name, and a model of the "
+                    "same language is replaced. When the training has finished, this folder is set "
+                    "as Singing Aligner Models in the settings.",
+            browse_tooltip="Choose the folder to save the model in.")
         layout.addWidget(card)
 
     def _exclude_row(self, card, pitch_context: bool = False):
@@ -527,7 +626,7 @@ class TrainingDialog(QDialog):
 
     @property
     def kind(self) -> str:
-        """What this window trains: ``SEGMENTATION`` or ``PITCH_CONTEXT``."""
+        """What this window trains: ``SEGMENTATION``, ``PITCH_CONTEXT`` or ``SINGING_ALIGNER``."""
         return self._kind
 
     def values(self) -> dict:
@@ -535,6 +634,8 @@ class TrainingDialog(QDialog):
         result = {key: edit.text().strip() for key, edit in self._fields.items()}
         if self._epochs is not None:
             result["training_epochs"] = self._epochs.value()
+        if self._language is not None:
+            result["training_aligner_language"] = self._language.currentData()
         return result
 
     @property
@@ -594,8 +695,28 @@ class TrainingDialog(QDialog):
         commands = build_pitch_context_commands(self._project_root, workdir, model, exclude_ids)
         self._run(commands, model)
 
+    def _on_start_singing_aligner(self):
+        if self._kind != SINGING_ALIGNER or self._refused():
+            return
+        v = self.values()
+        # (absolute: the tool runs in the project folder, the dialog checks from where the GUI runs)
+        workdir = os.path.abspath(v["training_workdir"]) if v["training_workdir"] else ""
+        folder = os.path.abspath(v["training_aligner_folder"]) if v["training_aligner_folder"] else ""
+        error = validate_singing_aligner_inputs(workdir, folder, self._project_root)
+        if not error:
+            try:
+                exclude_ids = excluded_example_ids(workdir, v["training_exclude"], self._project_root)
+            except ValueError as e:
+                error = f"Cannot leave out the songs of Exclude Songs: {e}."
+        if error:
+            self._status.setText(error)
+            return
+        language = v["training_aligner_language"]
+        commands = build_singing_aligner_commands(self._project_root, workdir, language, folder, exclude_ids)
+        self._run(commands, os.path.join(folder, f"singing_aligner_{language}.npz"))
+
     def _set_start_buttons_enabled(self, enabled: bool):
-        for button in (self._start, self._start_pitch):
+        for button in (self._start, self._start_pitch, self._start_aligner):
             if button is not None:
                 button.setEnabled(enabled)
 
@@ -656,7 +777,8 @@ class TrainingDialog(QDialog):
         if stage == "fit":
             self._status.setText(f"{self._phase or 'Training'}: model part {current} / {total}")
             return
-        name = {"extract": "Extracting songs", "train": "Training epoch",
+        name = {"extract": "Separating vocals" if self._kind == SINGING_ALIGNER else "Extracting songs",
+                "steps": "Training step", "train": "Training epoch",
                 "read": "Reading examples"}.get(stage, "Step")
         self._status.setText(f"{name} {current} / {total}")
 
@@ -675,10 +797,15 @@ class TrainingDialog(QDialog):
         self._progress.setVisible(False)
         model = self._model_in_training
         pitch_context = self._kind == PITCH_CONTEXT
+        aligner = self._kind == SINGING_ALIGNER
         trained = code == 0 and os.path.isfile(model)
         if trained and pitch_context:
             self._status.setText("Pitch context model trained and set as Pitch Context Model in the "
-                                 "settings. Choose a strength under Pitch Context to use it.")
+                                 "settings. It is used unless Pitch Context is Off there.")
+        elif trained and aligner:
+            self._status.setText("Singing aligner trained; its folder is set as Singing Aligner Models in "
+                                 "the settings. The training log tells how well it places the words of "
+                                 "songs it has not seen.")
         elif trained:
             self._status.setText("Model trained and set as Segmentation Model in the settings. "
                                  "Measure it with the chart benchmark before relying on it.")
@@ -686,6 +813,8 @@ class TrainingDialog(QDialog):
             self._status.setText("The training ended without writing the model file - see the training log.")
         elif code == -2 and pitch_context:
             self._status.setText("Stopped. Starting again trains the pitch context model from the start.")
+        elif code == -2 and aligner:
+            self._status.setText("Stopped. Starting again uses the vocals that are already separated.")
         elif code == -2:
             self._status.setText("Stopped. Starting again continues the extraction where it stopped.")
         else:
@@ -699,17 +828,27 @@ class TrainingDialog(QDialog):
             self._thread = None
         self._worker = None
         self.running_changed.emit(False)
-        if trained:
+        if trained and aligner:
+            self.singing_aligner_model_ready.emit(os.path.dirname(model))
+        elif trained:
             (self.pitch_context_model_ready if pitch_context else self.model_ready).emit(model)
         self.ended.emit(self._status.text())
 
 
-# Why a window cannot start while the other kind of model trains
+_WINDOW_TITLES = {
+    SEGMENTATION: "Train Segmentation Model",
+    PITCH_CONTEXT: "Train Pitch Context Model",
+    SINGING_ALIGNER: "Train Singing Aligner",
+}
+
+# Why a window cannot start while another kind of model trains
 _BLOCKED_BY = {
     SEGMENTATION: ("A segmentation model is being trained (Train... next to the Segmentation Model). "
                    "One training runs at a time: start this one when it has finished or was stopped."),
     PITCH_CONTEXT: ("A pitch context model is being trained (Train... next to the Pitch Context Model). "
                     "One training runs at a time: start this one when it has finished or was stopped."),
+    SINGING_ALIGNER: ("A singing aligner is being trained (Train... next to the Singing Aligner Models). "
+                      "One training runs at a time: start this one when it has finished or was stopped."),
 }
 
 
@@ -724,6 +863,7 @@ class TrainingWindows(QObject):
 
     model_ready = Signal(str)
     pitch_context_model_ready = Signal(str)
+    singing_aligner_model_ready = Signal(str)
     running_changed = Signal(str, bool)  # kind, whether a training of that kind runs
     ended = Signal(str)  # status message when a training run has ended
 
@@ -739,6 +879,7 @@ class TrainingWindows(QObject):
             dialog = TrainingDialog(self._config, self._parent_widget, kind=kind)
             dialog.model_ready.connect(self.model_ready.emit)
             dialog.pitch_context_model_ready.connect(self.pitch_context_model_ready.emit)
+            dialog.singing_aligner_model_ready.connect(self.singing_aligner_model_ready.emit)
             dialog.ended.connect(self.ended.emit)
             dialog.running_changed.connect(lambda running, k=kind: self._on_running_changed(k, running))
             dialog.value_edited.connect(lambda key, k=kind: self._on_value_edited(k, key))

@@ -60,6 +60,7 @@ _GLOBAL_ONLY = frozenset({
     "potoken_base_url", "llm_providers", "llm_api_base_url", "llm_model",
     "llm_legacy_provider_id", "training_library", "training_workdir",
     "training_exclude", "training_model", "training_epochs", "training_pitch_context_model",
+    "training_aligner_language", "training_aligner_folder",
     "check_for_updates", "update_skipped_commit", "queue_files_folder",
 })
 
@@ -77,7 +78,7 @@ PER_SONG_SETTINGS = frozenset(
 _NOT_IMPORTED = frozenset({
     "ffmpeg_path", "musescore_path", "cache_folder", "segmentation_model",
     "segmentation_model_repo", "repository_plugins", "pitch_context_model", "chart_confidence_model",
-    "whisper_model", "whisper_align_model",
+    "whisper_model", "whisper_align_model", "singing_aligner_model",
     "audio_separator_model", "demucs_model", "remote_stt_api_base_url",
     "remote_stt_model", "remote_stt_provider", "remote_stt_gemini_model",
 })

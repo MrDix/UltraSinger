@@ -625,6 +625,12 @@ class PreferencesTab(QWidget):
         self._save()
         self.log_message.emit(f"[GUI] Pitch context model set to {path}")
 
+    def set_singing_aligner_model(self, path: str):
+        """Use the folder of a (freshly trained) singing aligner model and save."""
+        self._conversion_form.set_singing_aligner_model(path)
+        self._save()
+        self.log_message.emit(f"[GUI] Singing aligner models set to {path}")
+
     def set_training_running(self, kind: str, running: bool):
         """Show on the Train button of ``kind`` whether a training of that kind is running."""
         self._conversion_form.set_training_running(kind, running)

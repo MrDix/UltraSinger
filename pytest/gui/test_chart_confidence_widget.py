@@ -154,7 +154,8 @@ class TestChartConfidenceModelOfTheRepository(unittest.TestCase):
         runner = UltraSingerRunner()
         for more in ({"chart_confidence_model": "D:/Models/cc.npz"}, {"disable_chart_confidence": True}):
             config = {"segmentation_model": "m.pt", "segmentation_model_repo": "owner/repo",
-                      "segmentation_model_token": "tok", **more}
+                      "segmentation_model_token": "tok", "disable_singing_aligner": True,
+                      "pitch_context": "off", **more}
             with self.subTest(more=more):
                 self.assertNotIn("--segmentation_model_repo", runner.build_args(config, "test.mp3"))
                 self.assertEqual(runner.build_env(config), {})

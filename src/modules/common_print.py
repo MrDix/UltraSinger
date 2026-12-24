@@ -65,6 +65,14 @@ def print_help() -> None:
     --whisper_align_model   Custom wav2vec2 forced-alignment model from HuggingFace.
                             Useful for languages where the default model performs poorly.
                             Example: --whisper_align_model gigant/romanian-wav2vec2
+    --singing_aligner_model  Folder with word alignment models fine-tuned on singing, or one such file
+                            (singing_aligner_<language>.npz), made with tools/train_singing_aligner.py (see
+                            docs/singing-aligner.md). They place the words more exactly than the default model,
+                            which knows only speech. No model is shipped. For a language without a file there,
+                            the file of the model repository is used when one is set
+                            (--segmentation_model_repo), else the default model. Not used with
+                            --whisper_align_model.
+    --disable_singing_aligner  Always align the words with the default model.
     --language              Language of the singing (e.g. en, de) for the transcription, the alignment
                             and the hyphenation. Without it the language is detected: by the
                             transcription when it runs (this replaces any earlier guess), else quickly
