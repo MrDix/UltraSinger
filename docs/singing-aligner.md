@@ -65,8 +65,8 @@ uv run python src/UltraSinger.py -i "song.mp3" --singing_aligner_model D:/Models
 * `--disable_singing_aligner` always uses the default model.
 * It runs on the CPU as well and takes no more time or memory than the default
   model, which is still downloaded: the file holds only the changes to it.
-* A cached transcription whose words were aligned with another model is made
-  again.
+* A cached transcription whose words were aligned with another model file is
+  made again.
 
 GUI: Settings, Transcription, "Singing Aligner" (on or off) and "Singing Aligner
 Models" (the folder). The settings info file (`--write_settings_info`) names the
@@ -97,6 +97,14 @@ In the GUI: Settings, "Train..." next to "Singing Aligner Models".
 4. 5 % of the songs are not trained on. The share of their words that start
    within 0.1 s of the chart is printed before and after the training. A model
    that is no better is not written.
+5. If there is already a model for the language at `--out`, it is measured on
+   the same held-out songs, and only replaced by a model that is better than it
+   as well. The existing model may have been trained on some of these songs (with
+   another library, seed or list of excluded songs), which favours it: when in
+   doubt, write the new model to another folder and compare both with the chart
+   benchmark. An existing file that is damaged is replaced; one that cannot be
+   read, or that is the model of another language, stops the tool before the
+   training.
 
 | Option | Meaning |
 |---|---|

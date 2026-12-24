@@ -25,7 +25,8 @@ Workflow::
     python tools/chart_benchmark.py convert D:/ChartBench --label aligner --args "--singing_aligner_model D:/Models"
 
 The model is only written when it places the words of the held-out songs
-better than the model it started from. Charts that UltraSinger made are
+better than the model it started from, and better than the model that is
+already in its place, if there is one. Charts that UltraSinger made are
 skipped. Leave the songs of a chart benchmark out, with ``--exclude`` of the
 extraction or of this tool. See docs/singing-aligner.md.
 """
@@ -49,7 +50,8 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import chart_benchmark as cb  # noqa: E402
-from modules.Speech_Recognition.singing_aligner import BASE_MODELS, file_name, save_changes  # noqa: E402
+from modules.Speech_Recognition.singing_aligner import (  # noqa: E402
+    BASE_MODELS, apply_changes, file_name, load_changes, model_language, save_changes)
 from modules.Speech_Recognition.text_language import detect_text_language  # noqa: E402
 from train_pitch_context import excluded_ids  # noqa: E402
 from train_segmentation import require_outside_repo  # noqa: E402
@@ -341,11 +343,50 @@ def model_path(out: Path, language: str) -> Path:
     return out if out.suffix.lower() == ".npz" else out / file_name(language)
 
 
+def check_existing(path: Path, language: str) -> None:
+    """Refuse, before any work is done, to replace the file at ``path`` when it
+    is the model of another language or cannot be read (it may be a good one)."""
+    if not path.is_file():
+        return
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+    except OSError as e:
+        raise SystemExit(f"the existing file {path} cannot be read ({e}): not replaced") from e
+    try:
+        found = model_language(path)
+    except ValueError:
+        return  # damaged: see hits_of_existing
+    if found != language:
+        raise SystemExit(f"{path} is the model of another language ({found}): choose another --out")
+
+
+def hits_of_existing(path: Path, language: str, bundle, measuring, dictionary, device) -> float | None:
+    """``share_of_hits`` of the model that is already at ``path``. None when
+    there is none, or a file that is no usable model (it is replaced)."""
+    if not path.is_file():
+        return None
+    try:
+        model = bundle.get_model()
+        apply_changes(model, load_changes(path, language))
+    except ValueError as e:
+        if isinstance(e.__cause__, (OSError, MemoryError)):  # it may be a good one
+            raise SystemExit(f"{e}: not replaced") from e
+        print(f"the existing file cannot be used and will be replaced by a better model than the default one: {e}",
+              flush=True)
+        return None
+    hits = share_of_hits(model.to(device), measuring, dictionary, device)
+    print(f"held-out songs, word starts within {HIT_S:g} s of the chart: {hits:.1f} % with the existing model "
+          f"{path.name}. It may have been trained on some of these songs, which favours it.", flush=True)
+    return hits
+
+
 def train(args) -> int:
     workdir = require_outside_repo(Path(args.workdir), "work folder")
     out = require_outside_repo(model_path(Path(args.out), args.language), "model file")
     if args.min_songs < 4:
         raise SystemExit("--min-songs must be at least 4")
+    check_existing(out, args.language)
 
     import torch
     import torchaudio
@@ -379,6 +420,7 @@ def train(args) -> int:
     print(f"{len(songs) - len(held_out)} training / {len(held_out)} held-out songs, {hours:.1f} hours of "
           f"singing, {steps} steps on {device}", flush=True)
 
+    hits_existing = hits_of_existing(out, args.language, bundle, measuring, dictionary, device)
     model = bundle.get_model().to(device)
     before = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     hits_before = share_of_hits(model, measuring, dictionary, device)
@@ -390,6 +432,10 @@ def train(args) -> int:
     if hits_after <= hits_before:
         raise SystemExit(f"the trained model places the words of the held-out songs no better "
                          f"({hits_before:.1f} % before, {hits_after:.1f} % after): not written")
+    if hits_existing is not None and hits_after <= hits_existing:
+        raise SystemExit(f"the trained model places the words of the held-out songs no better than the existing "
+                         f"{out.name} ({hits_existing:.1f} % existing, {hits_after:.1f} % new): the existing "
+                         f"one is kept (another --out folder keeps both)")
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_name(out.name + ".part")
     try:

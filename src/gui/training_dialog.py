@@ -511,7 +511,8 @@ class TrainingDialog(QDialog):
             "kept there (GPU recommended, about 20-40 s and 4 MB per song); the training then "
             "takes about 15 minutes on a GPU. At least 100 usable songs in the language are "
             "needed. A model that places the words of held-out songs no better than the "
-            "built-in one is not saved. The finished model is used from the next conversion on."
+            "built-in one is not saved, and a model that is already in the folder is only "
+            "replaced by a better one. The finished model is used from the next conversion on."
         )
         self._path_row(
             card, "Work Folder", "training_workdir", folder=True,

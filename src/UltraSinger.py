@@ -285,7 +285,9 @@ def run() -> tuple[str, Score, Score]:
 
     if settings.chart_confidence and settings.chart_confidence_model:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Chart confidence: {os.path.basename(settings.chart_confidence_model)}')}")
-    if not settings.singing_aligner:
+    if settings.whisper_align_model:
+        pass  # a model of the user's own aligns the words, a singing aligner is not used
+    elif not settings.singing_aligner:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Words are aligned with the default model (no singing aligner)')}")
     elif settings.singing_aligner_model:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Singing aligner: {os.path.basename(os.path.normpath(settings.singing_aligner_model))}')}")

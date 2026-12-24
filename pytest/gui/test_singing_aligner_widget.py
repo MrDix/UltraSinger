@@ -106,6 +106,22 @@ class TestSetting(unittest.TestCase):
             self.assertNotIn(key, queue_file.PER_SONG_SETTINGS)
         self.assertIsNone(queue_file._checked_setting("singing_aligner_model", "C:/x", imported=True)[0])
 
+    def test_the_option_line_of_the_log(self):
+        for more, told in (([], "Singing aligner: Models"),
+                           (["--disable_singing_aligner"], "no singing aligner"),
+                           (["--whisper_align_model", "owner/model"], None),
+                           (["--whisper_align_model", "owner/model", "--disable_singing_aligner"], None)):
+            out = io.StringIO()
+            with self.subTest(more=more), contextlib.redirect_stdout(out):
+                init_settings(["-i", "test.mp3", "--singing_aligner_model", "D:/Models", *more])
+                with patch.object(us, "_check_lyrics_options", side_effect=RuntimeError("far enough")), \
+                        self.assertRaisesRegex(RuntimeError, "far enough"):
+                    us.run()
+                if told:
+                    self.assertIn(told, out.getvalue())
+                else:
+                    self.assertNotIn("singing aligner", out.getvalue().lower())
+
     def test_the_settings_info(self):
         for values, used, line in (
                 ({}, [], "not used (default model)"),

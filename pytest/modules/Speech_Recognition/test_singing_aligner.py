@@ -152,7 +152,7 @@ class TestAdapt(Base):
                 self.assertWeights(got, state(Net()))
                 self.assertIn("Warning:", out)
                 self.assertEqual(self.adapt()[1], "")
-                self.assertEqual((sa.used_models(), sa.model_tag("en")), ([], ""))
+                self.assertEqual(sa.used_models(), [])
 
     def test_the_repository_serves_what_the_folder_lacks(self):
         path, after = write_model(self.folder)
@@ -189,6 +189,87 @@ class TestAdapt(Base):
         self.assertEqual((sa.model_tag("de"), sa.model_tag(None)), ("", ""))
 
 
+    def test_the_tag_of_a_file_that_is_no_model(self):
+        path = Path(self.folder) / sa.file_name("en")
+        other_net, _ = write_model(self.folder)
+        misfit = Path(self.folder) / "misfit.npz"
+        sa.save_changes(misfit, "en", {"gone": torch.zeros(2)}, {"gone": torch.ones(2)})
+        for content in (b"no model", other_net.read_bytes()[:-200], misfit.read_bytes()):
+            path.write_bytes(content)
+            sa.configure(True, self.folder)
+            before = sa.model_tag("en")
+            got, out = self.adapt()
+            self.assertIn("Warning:", out)
+            self.assertWeights(got, state(Net()))
+            self.assertTrue(before)
+            self.assertEqual(sa.model_tag("en"), before)
+        sa.configure(True, os.path.join(self.folder, "gone"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sa.model_tag("en"), "")
+
+    def test_a_reason_outside_of_the_file(self):
+        """The default model, unchanged, and no tag of a model that was not used."""
+        write_model(self.folder)
+        for where, error in (("_read_file", PermissionError("locked")), ("_parse_changes", MemoryError()),
+                             ("apply_changes", RuntimeError("out of memory"))):
+            with self.subTest(where):
+                sa.configure(True, self.folder)
+                self.assertTrue(sa.model_tag("en"))
+                with patch.object(sa, where, side_effect=error):
+                    got, out = self.adapt()
+                self.assertIn("Warning:", out)
+                self.assertWeights(got, state(Net()))
+                self.assertEqual((sa.model_tag("en"), sa.used_models()), ("", []))
+
+    def test_a_failure_half_way_leaves_the_default_model(self):
+        write_model(self.folder)
+        sa.configure(True, self.folder)
+        copy, calls = torch.Tensor.copy_, []
+
+        def failing(tensor, *args, **kwargs):
+            calls.append(tensor)
+            if len(calls) == 2:
+                raise RuntimeError("the device is gone")
+            return copy(tensor, *args, **kwargs)
+
+        with patch.object(torch.Tensor, "copy_", failing):
+            got, out = self.adapt()
+        self.assertIn("the device is gone", out)
+        self.assertEqual(len(calls), 4)  # one written, one failed, both put back
+        self.assertWeights(got, state(Net()))
+
+    def test_a_file_replaced_during_the_conversion(self):
+        write_model(self.folder)
+        sa.configure(True, self.folder)
+        self.adapt()
+        used = sa.model_tag("en")
+        write_model(self.folder, amount=0.02)
+        self.assertEqual(sa.model_tag("en"), used)
+        sa.configure(True, self.folder)
+        self.assertNotEqual(sa.model_tag("en"), used)
+
+    def test_a_damaged_file_never_raises_anything_else(self):
+        path, _ = write_model(self.folder)
+        good, rng = path.read_bytes(), np.random.default_rng(0)
+        for _ in range(300):
+            content = bytearray(good)
+            for position in rng.integers(0, len(good), 3):
+                content[position] = rng.integers(0, 256)
+            try:
+                sa._parse_changes(bytes(content), path, "en")
+            except ValueError:
+                pass
+
+    def test_a_scale_that_overflows(self):
+        for scale in (np.inf, np.nan, 1e38):
+            path = Path(self.folder) / "big.npz"
+            np.savez(path, kind=np.array(sa.MODEL_KIND), format=np.array(1), language=np.array("en"),
+                     base=np.array(sa.BASE_MODELS["en"]), names=np.array(["last.bias"]),
+                     change_0=np.ones((1, 5), np.int8), scale_0=np.array([scale], "f4"))
+            with self.assertRaisesRegex(ValueError, "damaged"):
+                sa.load_changes(path, "en")
+
+
 class TestWhereItIsUsed(Base):
     def test_the_words_of_the_transcription(self):
         from modules.Speech_Recognition import Whisper
@@ -222,19 +303,25 @@ class TestWhereItIsUsed(Base):
 class TestCachedTranscription(Base):
     """A transcription whose words another model aligned is not taken from the cache."""
 
-    def _transcribe(self, transcriber):
+    def _transcribe(self, transcriber, align=None):
         audio = os.path.join(self.folder, "a.wav")
         Path(audio).write_bytes(b"audio")
         choice = us.TranscriberChoice("qwen3", reason="")
+
+        def heard(*_args, **_kwargs):
+            if align:
+                align()
+            return TranscriptionResult([], "en")
+
         with patch.object(us.settings, "transcriber", transcriber), \
                 patch.object(us.settings, "skip_cache_transcription", False), \
                 patch.object(us.settings, "force_whisper_cpu", False), \
                 patch.object(us.settings, "whisper_align_model", None), \
                 patch.object(us, "choose_transcriber", return_value=choice), \
                 patch.object(us, "transcribe_with_qwen3",
-                             side_effect=lambda *a, **k: TranscriptionResult([], "en")) as qwen, \
+                             side_effect=heard) as qwen, \
                 patch.object(us, "transcribe_with_whisper",
-                             side_effect=lambda *a, **k: TranscriptionResult([], "en")) as whisper, \
+                             side_effect=heard) as whisper, \
                 contextlib.redirect_stdout(io.StringIO()):
             us.transcribe_audio(self.folder, audio)
         return qwen.call_count + whisper.call_count
@@ -248,6 +335,21 @@ class TestCachedTranscription(Base):
                 for model, runs in ((None, 1), (None, 0), (models, 1), (models, 0), (None, 1)):
                     us.singing_aligner.configure(True, model)
                     self.assertEqual(self._transcribe(transcriber), runs)
+
+    def test_a_file_that_cannot_be_used(self):
+        """Transcribed once with the default model, and again when the file is repaired."""
+        models = os.path.join(self.folder, "models")
+        os.mkdir(models)
+        for transcriber in ("whisper", "qwen3"):
+            with self.subTest(transcriber=transcriber):
+                (Path(models) / sa.file_name("en")).write_bytes(b"no model")
+                for runs in (1, 0, 0):
+                    us.singing_aligner.configure(True, models)
+                    self.assertEqual(self._transcribe(transcriber, lambda: sa.adapt(Net(), "en")), runs)
+                write_model(models)
+                for runs in (1, 0):
+                    us.singing_aligner.configure(True, models)
+                    self.assertEqual(self._transcribe(transcriber, lambda: sa.adapt(Net(), "en")), runs)
 
     def test_a_cached_file_of_an_earlier_version(self):
         old = TranscriptionResult.from_json('{"transcribed_data": [], "detected_language": "en"}')

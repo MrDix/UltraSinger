@@ -166,6 +166,80 @@ class TestTraining(unittest.TestCase):
             self.assertIn("no better", code)
             self.assertFalse((Path(folder) / "models").exists())
 
+    def test_an_existing_model_is_only_replaced_by_a_better_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = work_folder(folder)
+            model = root / "models" / "singing_aligner_en.npz"
+            self.assertEqual(self._run(root, hits=[50.0, 60.0])[0], 0)
+            first = model.read_bytes()
+            # the existing one is measured first, then the default one and the new one
+            for new in (55.0, 60.0):
+                code, out = self._run(root, "--seed", "2", hits=[60.0, 50.0, new])
+                self.assertIn("the existing one is kept", code)
+                self.assertIn("60.0 % with the existing model", out)
+                self.assertIn("may have been trained on some of these songs", out)
+                self.assertEqual(model.read_bytes(), first)
+            # better than the existing one, but not than the default one
+            self.assertIn("no better", self._run(root, "--seed", "2", hits=[40.0, 50.0, 45.0])[0])
+            self.assertEqual(model.read_bytes(), first)
+            self.assertEqual(self._run(root, "--seed", "2", hits=[60.0, 50.0, 61.0])[0], 0)
+            self.assertNotEqual(model.read_bytes(), first)
+            self.assertEqual({p.name for p in model.parent.iterdir()}, {model.name})
+
+    def test_the_existing_model_itself_is_measured(self):
+        measured = []
+
+        def share(model, *_args):
+            measured.append({k: v.clone() for k, v in model.state_dict().items()})
+            return float(50 + len(measured))
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = work_folder(folder)
+            self._run(root, hits=[50.0, 60.0])
+            with patch.object(tool, "share_of_hits", share):
+                self.assertEqual(self._run(root)[0], 0)
+        existing, default, _new = measured
+        self.assertFalse(torch.equal(existing["aux.weight"], default["aux.weight"]))
+        self.assertTrue(torch.equal(default["aux.weight"], Bundle.get_model().state_dict()["aux.weight"]))
+
+    def test_an_existing_file_that_is_damaged_is_replaced(self):
+        from modules.Speech_Recognition import singing_aligner as sa
+        with tempfile.TemporaryDirectory() as folder:
+            root = work_folder(folder)
+            model = root / "models" / "singing_aligner_en.npz"
+            model.parent.mkdir()
+            model.write_bytes(b"damaged")
+            self.assertIn("no better", self._run(root, hits=[50.0, 50.0])[0])
+            self.assertEqual(model.read_bytes(), b"damaged")
+            code, out = self._run(root, hits=[50.0, 60.0])
+            self.assertEqual(code, 0, out)
+            self.assertIn("cannot be used and will be replaced", out)
+            self.assertTrue(sa.load_changes(model, "en"))
+
+    def test_an_existing_file_that_cannot_be_read_is_not_replaced(self):
+        from modules.Speech_Recognition import singing_aligner as sa
+        with tempfile.TemporaryDirectory() as folder:
+            root = work_folder(folder)
+            self._run(root, hits=[50.0, 60.0])
+            model = root / "models" / "singing_aligner_en.npz"
+            content = model.read_bytes()
+            with patch.object(sa, "_read_file", side_effect=PermissionError("locked")):
+                self.assertIn("not replaced", self._run(root, hits=[50.0, 60.0])[0])
+            with patch("builtins.open", side_effect=PermissionError("locked")), \
+                    self.assertRaisesRegex(SystemExit, "not replaced"):
+                tool.check_existing(model, "en")
+            self.assertEqual(model.read_bytes(), content)
+
+    def test_the_model_of_another_language_is_not_replaced(self):
+        from modules.Speech_Recognition import singing_aligner as sa
+        with tempfile.TemporaryDirectory() as folder:
+            root = work_folder(folder)
+            other = root / "mine.npz"
+            sa.save_changes(other, "de", {"a": torch.zeros(2)}, {"a": torch.ones(2)})
+            content = other.read_bytes()
+            self.assertIn("another language (de)", self._run(root, "--out", str(other))[0])
+            self.assertEqual(other.read_bytes(), content)
+
     def test_songs_that_are_left_out(self):
         with tempfile.TemporaryDirectory() as folder:
             root = work_folder(folder, generated=(0,))

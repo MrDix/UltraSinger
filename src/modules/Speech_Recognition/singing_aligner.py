@@ -20,6 +20,7 @@ words are aligned with the default model, as before.
 from __future__ import annotations
 
 import hashlib
+import io
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -108,7 +109,26 @@ def load_changes(path: str | Path, language: str) -> dict[str, tuple[np.ndarray,
     and the scale of each row. Raises ValueError for a file that is none, or
     one of another language."""
     try:
-        with zipfile.ZipFile(str(path)) as archive:
+        return _parse_changes(_read_file(path), path, language)
+    except (OSError, MemoryError) as e:
+        raise ValueError(f"{path} could not be read ({e})") from e
+
+
+def _read_file(path: str | Path) -> bytes:
+    """The content of a model file. Raises OSError when it cannot be read and
+    ValueError when it is larger than any model."""
+    with open(path, "rb") as f:
+        content = f.read(_MAX_FILE_BYTES + 1)
+    if len(content) > _MAX_FILE_BYTES:
+        raise ValueError(f"{path} is not a singing aligner model file (too large)")
+    return content
+
+
+def _parse_changes(content: bytes, path: str | Path, language: str) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """``load_changes`` for the content of the file ``path``. A ValueError is
+    about the content: the same bytes fail again."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
             found, names = _open_model(archive)
             if found != language:
                 raise ValueError(f"it is for the language '{found}'")
@@ -116,28 +136,39 @@ def load_changes(path: str | Path, language: str) -> dict[str, tuple[np.ndarray,
             for k, name in enumerate(names):
                 rows = _read_array(archive, f"change_{k}", "i", 2, _MAX_FILE_BYTES)
                 scale = _read_array(archive, f"scale_{k}", "f", 1, _MAX_FILE_BYTES)
-                if rows.dtype != np.int8 or len(scale) != len(rows) or not np.isfinite(scale).all():
+                # (the largest change of a row must be a number as well, not only its scale)
+                if (rows.dtype != np.int8 or len(scale) != len(rows)
+                        or not (np.abs(scale) < np.finfo(np.float32).max / 128).all()):
                     raise ValueError(f"the change of '{name}' is damaged")
                 changes[name] = (rows, scale)
             return changes
+    except MemoryError:
+        raise
     except Exception as e:  # noqa: BLE001 - whatever a file makes the readers raise, it is no model
         raise ValueError(f"{path} is not a singing aligner model file ({e})") from e
 
 
 def apply_changes(model, changes: Mapping[str, tuple[np.ndarray, np.ndarray]]) -> None:
     """Add the changes to the weights of the default alignment model. All of
-    them must fit, else ValueError and the model stays as it is."""
+    them must fit, else ValueError. The model stays as it is whenever this
+    raises, also when a weight cannot be written half way through."""
     import torch
 
     weights = model.state_dict()
     for name, (rows, _scale) in changes.items():
         if name not in weights or weights[name].numel() != rows.size:
             raise ValueError(f"it does not fit the alignment model ('{name}')")
+    before = {name: weights[name].detach().to("cpu", copy=True) for name in changes}
     with torch.no_grad():
-        for name, (rows, scale) in changes.items():
-            weight = weights[name]
-            change = torch.from_numpy(rows.astype(np.float32) * scale.astype(np.float32)[:, None])
-            weight.add_(change.reshape(weight.shape).to(weight.device, weight.dtype))
+        try:
+            for name, (rows, scale) in changes.items():
+                change = torch.from_numpy(rows.astype(np.float32) * scale.astype(np.float32)[:, None])
+                start = before[name]
+                weights[name].copy_(start + change.reshape(start.shape).to(start.dtype))
+        except Exception:
+            for name, start in before.items():
+                weights[name].copy_(start)
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +184,7 @@ class _Source:
     files: dict = field(default_factory=dict)  # language -> (file, what names it) or None, once looked up
     used: dict = field(default_factory=dict)  # language -> name of the model that words were aligned with
     rejected: set = field(default_factory=set)  # languages whose file could not be used
+    tags: dict = field(default_factory=dict)  # language -> see ``model_tag``
 
 
 _source: _Source | None = None  # None: switched off
@@ -190,7 +222,7 @@ def _file_of(language: str) -> tuple[Path, str] | None:
     """The model file of a language and what names it in the messages, looked
     up once per conversion. None: the default model aligns the words."""
     source = _source
-    if source is None or language not in BASE_MODELS or language in source.rejected:
+    if source is None or language not in BASE_MODELS:
         return None
     if language not in source.files:
         found = None
@@ -213,17 +245,30 @@ def _file_of(language: str) -> tuple[Path, str] | None:
 def model_tag(language: str | None, align_model_name: str | None = None) -> str:
     """What tells the alignment of this conversion for a language from another:
     a key of the content of the model file, "" for the default model (or a
-    custom one, ``align_model_name``, which is never changed)."""
+    custom one, ``align_model_name``, which is never changed).
+
+    A file whose content is no usable model has its key as well, although the
+    default model aligns the words then: the next conversion with that file
+    gets the same words, and one with a repaired file gets others. When the
+    file could not be used for a reason outside of it (it could not be read,
+    no memory was left), the tag is "": the next conversion may succeed.
+    """
     found = None if align_model_name or not language else _file_of(language)
     if found is None:
         return ""
-    digest = hashlib.sha256()
-    try:
-        with open(found[0], "rb") as f:
-            while chunk := f.read(1 << 20):
-                digest.update(chunk)
-    except OSError:
-        return ""
+    if language not in _source.tags:
+        digest = hashlib.sha256()
+        try:
+            with open(found[0], "rb") as f:
+                while chunk := f.read(1 << 20):
+                    digest.update(chunk)
+            _source.tags[language] = _tag_of(digest)
+        except OSError:
+            _source.tags[language] = ""
+    return _source.tags[language]
+
+
+def _tag_of(digest) -> str:
     return digest.hexdigest()[:16]
 
 
@@ -232,13 +277,19 @@ def adapt(align_model, language: str, align_model_name: str | None = None) -> No
     fine-tuned on singing, when there is one. A file that cannot be used is a
     warning, and the model stays the default one."""
     found = None if align_model_name else _file_of(language)
-    if found is None:
+    if found is None or language in _source.rejected:
         return
     file, name = found
     try:
-        apply_changes(align_model, load_changes(file, language))
-    except ValueError as e:
+        content = _read_file(file)
+        # (the tag is that of the bytes in use, also when the file is replaced meanwhile)
+        _source.tags[language] = _tag_of(hashlib.sha256(content))
+        apply_changes(align_model, _parse_changes(content, file, language))
+    except Exception as e:  # noqa: BLE001 - no reason to end the conversion: the default model is there
         _source.rejected.add(language)
+        if not isinstance(e, ValueError):  # not the content of the file: see model_tag
+            _source.tags[language] = ""
+            e = f"the singing aligner model {name} could not be used ({e or type(e).__name__})"
         _warn(f"{e} - words are aligned with the default model")
         return
     if language not in _source.used:
