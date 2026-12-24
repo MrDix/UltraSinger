@@ -22,7 +22,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QPushButton
 
 import src.UltraSinger as us
-from modules.Pitcher.pitch_context import STRENGTH_CHOICES, PitchContextResult
+from modules.Pitcher.pitch_context import DEFAULT_STRENGTH, STRENGTH_CHOICES, PitchContextResult
 from src.gui import queue_file
 from src.gui.config import _DEFAULTS
 from src.gui.settings_tab import ConversionSettingsForm
@@ -50,12 +50,20 @@ class TestPitchContextSetting(unittest.TestCase):
         settings = init_settings(_cli(args))
         return config, args, (settings.pitch_context, settings.pitch_context_model)
 
-    def test_off_by_default_without_arguments(self):
-        self.assertEqual((_DEFAULTS["pitch_context"], _DEFAULTS["pitch_context_model"]), ("off", ""))
-        self.assertEqual((Settings().pitch_context, Settings().pitch_context_model), ("off", None))
+    def test_balanced_by_default_without_arguments(self):
+        self.assertEqual((_DEFAULTS["pitch_context"], _DEFAULTS["pitch_context_model"]), (DEFAULT_STRENGTH, ""))
+        self.assertEqual((Settings().pitch_context, Settings().pitch_context_model), (DEFAULT_STRENGTH, None))
         config, args, settings = self._round_trip({})
-        self.assertEqual((config["pitch_context"], config["pitch_context_model"]), ("off", ""))
+        self.assertEqual((config["pitch_context"], config["pitch_context_model"]), ("balanced", ""))
+        # not passed on: the option would make a missing model a warning of every conversion
         self.assertNotIn("--pitch_context", args)
+        self.assertNotIn("--pitch_context_model", args)
+        self.assertEqual(settings, ("balanced", None))
+
+    def test_a_saved_off_stays_off(self):
+        config, args, settings = self._round_trip({"pitch_context": "off", "pitch_context_model": "m.npz"})
+        self.assertEqual(config["pitch_context"], "off")
+        self.assertEqual(args[args.index("--pitch_context") + 1], "off")
         self.assertNotIn("--pitch_context_model", args)
         self.assertEqual(settings, ("off", None))
 
@@ -70,7 +78,7 @@ class TestPitchContextSetting(unittest.TestCase):
                     self.assertEqual(form._pitch_context_model.text(), path)
                     config, args, settings = self._round_trip({"pitch_context": strength,
                                                                "pitch_context_model": path})
-                    self.assertEqual(args[args.index("--pitch_context") + 1], strength)
+                    self.assertEqual("--pitch_context" in args, strength != "balanced")  # (the default)
                     self.assertEqual(args[args.index("--pitch_context_model") + 1], path)
                     self.assertEqual(settings, (strength, path))
 
@@ -87,12 +95,11 @@ class TestPitchContextSetting(unittest.TestCase):
         self.assertNotIn("--pitch_context_model", args)
         self.assertEqual(settings, ("strong", None))
 
-    def test_a_model_file_alone_changes_nothing(self):
+    def test_a_model_file_alone_is_used(self):
         config, args, settings = self._round_trip({"pitch_context_model": "D:/Models/pitch_context.npz"})
         self.assertEqual(config["pitch_context_model"], "D:/Models/pitch_context.npz")
         self.assertNotIn("--pitch_context", args)
-        self.assertNotIn("--pitch_context_model", args)
-        self.assertEqual(settings, ("off", None))
+        self.assertEqual(settings, ("balanced", "D:/Models/pitch_context.npz"))
 
     def test_whitespace_is_trimmed(self):
         form = ConversionSettingsForm({"pitch_context": "balanced", "pitch_context_model": "  model.npz  "})
@@ -104,21 +111,30 @@ class TestPitchContextSetting(unittest.TestCase):
 
     def test_a_value_the_setting_does_not_offer_is_off(self):
         # e.g. from a hand-edited settings or queue file: the CLI would stop instead of converting
-        for value in ("loud", "", None, 3, True):
+        for value in ("loud", 3, True):
             with self.subTest(value=value):
                 self.assertEqual(ConversionSettingsForm({"pitch_context": value}).collect_config()["pitch_context"],
                                  "off")
-                with self.assertLogs("src.gui.ultrasinger_runner", level="WARNING") if value not in ("", None) \
-                        else contextlib.nullcontext():
+                with self.assertLogs("src.gui.ultrasinger_runner", level="WARNING"):
                     args = UltraSingerRunner().build_args({"pitch_context": value, "pitch_context_model": "m.npz"},
                                                           "test.mp3")
-                self.assertNotIn("--pitch_context", args)
+                self.assertEqual(args[args.index("--pitch_context") + 1], "off")
                 self.assertNotIn("--pitch_context_model", args)
+
+    def test_no_value_is_the_default(self):
+        for value in ("", None):
+            with self.subTest(value=value):
+                self.assertEqual(ConversionSettingsForm({"pitch_context": value}).collect_config()["pitch_context"],
+                                 "balanced")
+                args = UltraSingerRunner().build_args({"pitch_context": value, "pitch_context_model": "m.npz"},
+                                                      "test.mp3")
+                self.assertNotIn("--pitch_context", args)
+                self.assertEqual(args[args.index("--pitch_context_model") + 1], "m.npz")
 
     def test_reset_buttons(self):
         form = ConversionSettingsForm({"pitch_context": "strong", "pitch_context_model": "m.npz"})
         form._set_pitch_context(_DEFAULTS["pitch_context"])
-        self.assertEqual(form.collect_config()["pitch_context"], "off")
+        self.assertEqual(form.collect_config()["pitch_context"], "balanced")
 
     def test_in_the_settings_of_one_song_too(self):
         form = ConversionSettingsForm({"pitch_context": "balanced", "pitch_context_model": "m.npz"}, per_song=True)
@@ -155,7 +171,7 @@ class TestPitchContextCommandLine(unittest.TestCase):
         self.assertEqual((settings.pitch_context, settings.pitch_context_model), ("off", None))
         # no option of an earlier run carries over
         settings = init_settings(["-i", "test.mp3"])
-        self.assertEqual((settings.pitch_context, settings.pitch_context_model), ("off", None))
+        self.assertEqual((settings.pitch_context, settings.pitch_context_model), ("balanced", None))
 
     def test_an_unknown_strength_is_an_error(self):
         out = io.StringIO()
@@ -170,12 +186,12 @@ class TestPitchContextCommandLine(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             us.print_help()
         text = out.getvalue()
-        self.assertIn("--pitch_context         off|balanced|strong, default off.", text)
+        self.assertIn("--pitch_context         off|balanced|strong, default balanced.", text)
         self.assertIn("--pitch_context_model   Path to a trained pitch context model (.npz).", text)
 
     def test_readme_and_docs(self):
         readme = (REPO / "README.md").read_text(encoding="utf-8")
-        self.assertIn("--pitch_context         off|balanced|strong, default off.", readme)
+        self.assertIn("--pitch_context         off|balanced|strong, default balanced.", readme)
         self.assertIn("--pitch_context_model   Path to a trained pitch context model (.npz).", readme)
         self.assertIn("#### Note Pitches from Their Musical Context (`--pitch_context`)", readme)
         self.assertIn("(#note-pitches-from-their-musical-context---pitch_context)", readme)

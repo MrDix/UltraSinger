@@ -366,15 +366,16 @@ _Not all options working now!_
                             melismatic songs with runs and slides. Notes are segmented by pitch stability, then
                             split at word boundaries so each word gets its own note. When lyrics lookup is active,
                             reference lyrics fill remaining placeholder notes. Disabled by default.
-    --pitch_context         off|balanced|strong, default off. With a segmentation model and a pitch context model
+    --pitch_context         off|balanced|strong, default balanced. With a segmentation model and a pitch context model
                             (--pitch_context_model): move single notes by up to two semitones, from the pitch that
                             was sung to the pitch a hand-made chart would write, judged from the note's pitch
                             frames, its neighbour notes and the song's key. balanced moves about one note in eighteen:
                             more notes exactly on the charted pitch, as many within one semitone of it. strong
                             moves about one note in nine: the most exact pitches, a few less within one semitone.
                             The octave of a note stays; freestyle notes and the notes the pitch refinement moved
-                            are never touched. Without a usable model file the conversion says so and goes on
-                            without it.
+                            are never touched. Without a segmentation model or a pitch context model the default
+                            does nothing; when the option is given, the conversion says what is missing and goes
+                            on without the step.
     --pitch_context_model   Path to a trained pitch context model (.npz). Train your own on the hand-made charts of
                             your UltraStar library with tools/train_pitch_context.py (see docs/pitch-context-model.md).
                             No model is shipped. Only used together with --pitch_context balanced or strong. Without
@@ -1255,7 +1256,7 @@ plugins/my_source/words.json     a file a plugin ships for itself
 
 A note of the [segmentation model](#model-based-note-segmentation---segmentation_model) has the pitch that was **sung**: the upper middle of the pitch frames inside it. A hand-made chart writes the pitch the melody **means**, and that is often the semitone next to it: a note sung flat, scooped into or left early still is the note of the scale it belongs to. Of the generated notes that sit one to one on a note of a hand-made chart, 71 % have exactly its pitch and 16 % are one semitone off.
 
-With `--pitch_context`, a second small model moves single notes by up to two semitones. It judges each note from how its pitch frames lie around its pitch, from the two notes before and after it, and from the song as a whole (how often each pitch class is sung, the best-fitting scale, the tuning). Off by default; there are two strengths:
+With `--pitch_context`, a second small model moves single notes by up to two semitones. It judges each note from how its pitch frames lie around its pitch, from the two notes before and after it, and from the song as a whole (how often each pitch class is sung, the best-fitting scale, the tuning). `balanced` is the default; it does nothing (and says nothing) for conversions without a segmentation model or without a pitch context model. `--pitch_context off` switches the step off. There are two strengths:
 
 - `balanced` moves about one note in eighteen. More notes are exactly on the pitch of a hand-made chart, and as many as before within one semitone of it (the tolerance of the games on Medium).
 - `strong` moves about one note in nine. It gains the most exact pitches and gives a little of the agreement within one semitone for them.
@@ -1273,23 +1274,23 @@ Measured on 100 songs with hand-made reference charts, with a model trained on 1
 | Notes moved | 5.6 % | 11.1 % |
 | Songs with more / fewer exact pitches | 92 / 7 | 96 / 4 |
 
-So the step is a trade, not a pure gain: the chart reads more like a hand-made one, while a moved note leaves the pitch that was actually sung, and the original singing scores a little less on it. The game score is the one UltraSinger prints (the games' own pitch detection on the separated vocal). On 25 other songs it drops by 0.1 (Easy), 0.2 (Medium) and 0.1 (Hard) points with `balanced` and by 0.1, 0.4 and 0.2 with `strong`. Convert a song with and without the step and compare.
+So the step is a trade, not a pure gain: the chart reads more like a hand-made one, while a moved note leaves the pitch that was actually sung, and the original singing scores a little less on it. The game score is the one UltraSinger prints (the games' own pitch detection on the separated vocal). On 25 other songs it drops by 0.1 (Easy), 0.2 (Medium) and 0.1 (Hard) points with `balanced` and by 0.1, 0.4 and 0.2 with `strong`. Convert a song with `--pitch_context off` and without it and compare.
 
 No model is shipped. Train your own with **Train...** next to the Pitch Context Model setting (it needs the work folder of a segmentation training, whose **Start Training** extracts the examples) or with `tools/train_pitch_context.py` from the same extracted examples as the segmentation model; it needs no audio and no GPU and takes a few minutes. In the training window, choose where to save the model file under **Model File** (for example `pitch_context.npz` in the work folder). It learns from hand-made charts only, as the segmentation model does (see [Which songs to train on](#which-songs-to-train-on)). Keep the model private.
 
 * 📄 **[Pitch context model documentation](docs/pitch-context-model.md)**
 
 ```commandline
--i XYZ --segmentation_model D:\Models\segmentation.pt --pitch_context balanced --pitch_context_model D:\Models\pitch_context.npz
+-i XYZ --segmentation_model D:\Models\segmentation.pt --pitch_context_model D:\Models\pitch_context.npz
 ```
 
-With a [model repository](#model-based-note-segmentation---segmentation_model) (`--segmentation_model_repo`, GUI: "Model Repository") the pitch context model can come from it as well: without a local model file, the file `pitch_context.npz` in the root of the repository is downloaded with the same access token, cached, and only kept when it arrived complete and loads as a pitch context model. `--pitch_context_model_repo owner/repo[/path/model.npz]` names another file or repository. Without a usable model the conversion says why and goes on without the step.
+With a [model repository](#model-based-note-segmentation---segmentation_model) (`--segmentation_model_repo`, GUI: "Model Repository") the pitch context model can come from it as well: without a local model file, the file `pitch_context.npz` in the root of the repository is downloaded with the same access token, cached, and only kept when it arrived complete and loads as a pitch context model. `--pitch_context_model_repo owner/repo[/path/model.npz]` names another file or repository. A repository without the file is no error: the step is left out. Only when you ask for it (`--pitch_context balanced` or `strong`, or a file or repository of its own) does the conversion say why it cannot use a model.
 
 ```commandline
--i XYZ --segmentation_model_repo owner/models-repo --pitch_context balanced
+-i XYZ --segmentation_model_repo owner/models-repo
 ```
 
-GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and is the last one that changes pitches; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. Without a usable model file, or when anything goes wrong, the conversion says so and keeps the note pitches as they are.
+GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and is the last one that changes pitches; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. When a model file that is set cannot be used, or anything else goes wrong, the conversion says so and keeps the note pitches as they are.
 
 #### Chart Confidence (`--chart_confidence_model`)
 

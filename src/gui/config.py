@@ -71,7 +71,7 @@ _DEFAULTS = {
     "lead_vocal_pitch": True,
     # Note pitches from their musical context: "off", "balanced" or "strong";
     # needs a trained pitch context model (tools/train_pitch_context.py)
-    "pitch_context": "off",
+    "pitch_context": "balanced",
     "pitch_context_model": "",
     # Chart confidence: rate the finished chart of a segmentation model (on when a
     # chart confidence model is there: a local file, or chart_confidence.npz of the

@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, Signal
 
 from .config import (
-    LIMIT_SETTINGS, clean_title_note, limit_setting, octave_consistency_choice, remote_stt_provider_choice,
+    _DEFAULTS, LIMIT_SETTINGS, clean_title_note, limit_setting, octave_consistency_choice, remote_stt_provider_choice,
 )
 from .cookie_file import copy_cookie_file, remove_cookie_file
 from .own_lyrics import own_lyrics_path, write_own_lyrics
@@ -18,6 +18,8 @@ from .uv_locator import find_uv
 from .venv_python import venv_python, with_venv
 
 logger = logging.getLogger(__name__)
+
+PITCH_CONTEXT_DEFAULT = _DEFAULTS["pitch_context"]
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -393,7 +395,7 @@ class UltraSingerRunner(QObject):
 
     @staticmethod
     def _pitch_context_strength(config: dict) -> str:
-        return config.get("pitch_context") or "off"
+        return config.get("pitch_context") or PITCH_CONTEXT_DEFAULT
 
     @classmethod
     def _repository_used(cls, config: dict) -> bool:
@@ -655,19 +657,22 @@ class UltraSingerRunner(QObject):
                 args.append("--repository_plugins")
         if not config.get("lead_vocal_pitch", True):
             args.append("--disable_lead_vocal_pitch")
-        # Note pitches from their musical context (off by default). A strength
-        # without a model file is passed on: the conversion then takes the model
-        # of the repository, or says that the model is missing and goes on
-        # without the step.
+        # Note pitches from their musical context (balanced by default). The default
+        # is not passed on: without a model file the conversion takes the model of the
+        # repository, or goes on without the step and without a message. For another
+        # strength it says when the model is missing.
         pitch_context = self._pitch_context_strength(config)
         if pitch_context in ("balanced", "strong"):
-            args.extend(["--pitch_context", pitch_context])
+            if pitch_context != PITCH_CONTEXT_DEFAULT:
+                args.extend(["--pitch_context", pitch_context])
             model_file = config.get("pitch_context_model")
             if isinstance(model_file, str) and model_file.strip():
                 args.extend(["--pitch_context_model", model_file.strip()])
-        elif pitch_context != "off":
-            # e.g. from a hand-edited queue file: the CLI would stop instead of converting
-            logger.warning("Pitch context %r is not off, balanced or strong; using off", pitch_context)
+        else:
+            if pitch_context != "off":
+                # e.g. from a hand-edited queue file: the CLI would stop instead of converting
+                logger.warning("Pitch context %r is not off, balanced or strong; using off", pitch_context)
+            args.extend(["--pitch_context", "off"])
         # Chart confidence (on by default): without a model file the conversion takes
         # the model of the repository, or says in one line that there is none
         if config.get("disable_chart_confidence"):

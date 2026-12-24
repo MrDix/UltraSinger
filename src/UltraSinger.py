@@ -92,6 +92,7 @@ from modules.Pitcher.Pitcher import (
 from modules.Pitcher.pitched_data import PitchedData
 from modules.Pitcher.pitch_change_splitter import split_notes_and_words_at_pitch_changes
 from modules.Pitcher.pitch_context import (
+    DEFAULT_STRENGTH as PITCH_CONTEXT_DEFAULT,
     STRENGTH_CHOICES as PITCH_CONTEXT_STRENGTHS,
     STRENGTH_OFF as PITCH_CONTEXT_OFF,
 )
@@ -265,7 +266,7 @@ def run() -> tuple[str, Score, Score]:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Model-based note segmentation: {os.path.basename(settings.segmentation_model)}')}")
     elif settings.segmentation_model_repo:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Model-based note segmentation: model from repository {settings.segmentation_model_repo}')}")
-    if settings.pitch_context != PITCH_CONTEXT_OFF:
+    if settings.pitch_context != PITCH_CONTEXT_OFF and not _pitch_context_cannot_apply():
         pitch_context_model = _pitch_context_model_name() or "no model file set"
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Note pitches from their musical context ({settings.pitch_context}): {pitch_context_model}')}")
     if settings.repository_plugins:
@@ -1183,7 +1184,7 @@ def run() -> tuple[str, Score, Score]:
     # that was sung to the pitch a hand-made chart would write. The last step
     # that changes pitches: after the octave steps, the refinement and the
     # split at vocal runs, before the golden notes, the chart and the game
-    # score. Off by default.
+    # score. "balanced" by default; without its model nothing happens.
     pitch_context_result = None
     if settings.pitch_context != PITCH_CONTEXT_OFF:
         pitch_context_result = _note_pitches_from_context(
@@ -1382,6 +1383,23 @@ def _pitch_context_model_name() -> str | None:
     return f"repository {describe(spec)}" if spec else None
 
 
+def _pitch_context_by_default() -> bool:
+    """Whether the pitch context step is on only because that is the default
+    (``--pitch_context`` was not given)."""
+    return settings.pitch_context == PITCH_CONTEXT_DEFAULT and not settings.pitch_context_asked
+
+
+def _pitch_context_cannot_apply() -> str | None:
+    """Why the pitch context step, on by default, has nothing to work with:
+    no segmentation model or no model of its own is set. None when it has, or
+    when the step was asked for (then it tells what is missing)."""
+    if not _pitch_context_by_default():
+        return None
+    if not (settings.segmentation_model or settings.segmentation_model_repo):
+        return "no segmentation model is set"
+    return None if _pitch_context_model_name() else "no pitch context model is set"
+
+
 def _repository_plugins_dir():
     """The local copy of the plugins folder of the repository (see
     ``modules.repository_plugins``). None unless the user asked for the
@@ -1400,7 +1418,8 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
 
     Only for the notes of the segmentation model: the step is trained and
     measured on their pitches, the upper middle of the pitch frames inside a
-    note. Not for notes the ptAKF refit made (``notes_refit``; the score chart
+    note. When the step is on by default only, not being able to run is no
+    message: most users have no model for it. Not for notes the ptAKF refit made (``notes_refit``; the score chart
     style switches the refit on unless ``--disable_ptakf_refit`` is given):
     their pitches are meant to be the ones the games' pitch detection hears.
     A refit that was asked for but kept the notes as they were (it fails
@@ -1409,13 +1428,17 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
     """
     from modules.Pitcher.pitch_context import PitchContextResult, correct_note_pitches
 
-    reason = None
+    by_default = _pitch_context_by_default()
+    reason = _pitch_context_cannot_apply()
+    if reason:
+        return PitchContextResult(False, reason=reason)
     if not model_segmentation_used:
         reason = "the notes are not from a segmentation model"
     elif notes_refit:
         reason = "the notes are refit to the games' pitch detection (ptAKF refit)"
     if reason:
-        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} pitch context not applied: {reason}")
+        if not by_default:
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} pitch context not applied: {reason}")
         return PitchContextResult(False, reason=reason)
     # A local model file wins; otherwise fetch (or reuse the cached copy of)
     # the model from the repository, if one is set.
@@ -1424,16 +1447,19 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
     if repo_spec:
         from modules.Pitcher.pitch_context_source import fetch_pitch_context_model
 
+        # (the repository of the segmentation model need not have the model of a default)
+        optional = by_default and not settings.pitch_context_model_repo
         try:
-            model_path = fetch_pitch_context_model(repo_spec, settings.segmentation_model_token)
+            model_path = fetch_pitch_context_model(repo_spec, settings.segmentation_model_token, optional=optional)
         except Exception as e:  # noqa: BLE001 - the step is an improvement, never a requirement
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the pitch context model could not be "
                   f"fetched ({e!r})")
             model_path = None
         if not model_path:
             reason = f"no model could be had from the {_pitch_context_model_name()}"
-            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} pitch context not applied: {reason} "
-                  f"- the note pitches stay as they are")
+            if not optional:
+                print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} pitch context not applied: {reason} "
+                      f"- the note pitches stay as they are")
             return PitchContextResult(False, reason=reason)
     # The stem is only pitched for a model file that is there (without one the step says so)
     track = None
@@ -3793,6 +3819,7 @@ def init_settings(argv: list[str]) -> Settings:
                       f"Use: {blue_highlighted(', '.join(PITCH_CONTEXT_STRENGTHS))}")
                 sys.exit(1)
             settings.pitch_context = arg.strip().lower()
+            settings.pitch_context_asked = True
         elif opt == "--pitch_context_model":
             # A missing file is not fatal: the step warns and leaves the note pitches
             # as they are (e.g. a stale path in a saved GUI config).

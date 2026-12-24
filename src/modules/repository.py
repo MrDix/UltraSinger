@@ -830,6 +830,92 @@ def _fetch(owner: str, repo: str, path: str, token: str | None, target: Path, wh
         return None
 
 
+# The note next to a cache location that the repository has no such file, and how long (s) it counts
+MISSING_SUFFIX = ".missing"
+MISSING_TTL_S = 3600
+
+
+def _token_tag(token: str | None) -> str:
+    """Which token a 404 was seen with, without keeping the token (a private
+    repository answers 404 to a request without a valid one)."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16] if token else "none"
+
+
+def _missing_remembered(marker: Path, token: str | None) -> bool:
+    try:
+        age = time.time() - marker.stat().st_mtime
+        # a few seconds ahead is the file system's clock or its time stamp resolution, not a marker from the future
+        return -60 <= age < MISSING_TTL_S and marker.read_text(encoding="utf-8").strip() == _token_tag(token)
+    except (OSError, ValueError):
+        return False
+
+
+def _note_missing(marker: Path | None, token: str | None) -> None:
+    """Remember that the repository has no such file (best effort)."""
+    if marker is None:
+        return
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(_token_tag(token), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _forget_missing(marker: Path) -> None:
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def fetch_optional_file(spec: str, default_file: str, what: str, check: Callable[[Path], None] | None = None,
+                        token: str | None = None, cache: Path | None = None, kind: str = "",
+                        reasons: list[str] | None = None) -> str | None:
+    """``fetch_file`` for a model that is used by default when the repository
+    has it: many repositories of a segmentation model have no such file.
+
+    While no copy is cached, that is asked first and is no warning (the caller
+    tells in one line, or not at all). The answer "no such file" is remembered
+    for an hour together with the token it was given to (a marker next to the
+    cache location), so that conversions do not ask the repository each time;
+    another token asks again. Without a network and without a cached copy there
+    is nothing to fall back to either: ``None`` without a warning of its own.
+    For a ``None`` of this function itself, the reason is appended to
+    ``reasons``. Everything else is left to ``fetch_file``, which warns and
+    uses the cached copy if there is one.
+    """
+    token = token or os.environ.get(TOKEN_ENV) or None
+    missing = None
+    told = reasons if reasons is not None else []
+    try:
+        owner, name, path = parse_repo_spec(spec, default_file)
+        cached = cache_path(cache or cache_root() / "models", owner, name, path, kind)
+        marker = cached.with_name(cached.name + MISSING_SUFFIX)
+        if cached.is_file():
+            _forget_missing(marker)
+        else:
+            missing = marker
+            if _missing_remembered(marker, token):
+                told.append(f"it had no {path} when asked less than an hour ago")
+                return None
+            remote_file(owner, name, path, token)
+            _forget_missing(marker)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            _note_missing(missing, token)
+            told.append(f"it has no {path} "
+                        + ("(or may not be read with this access token)" if token
+                           else "(a private repository needs an access token)"))
+            return None
+    except (urllib.error.URLError, OSError) as e:
+        if missing is not None:  # no network and no cached copy: nothing fetch_file could fall back to
+            told.append(f"it could not be reached ({describe_error(e)})")
+            return None
+    except Exception:  # noqa: BLE001 - a reference that is none and the like: fetch_file tells
+        pass
+    return fetch_file(spec, default_file, what, check=check, token=token, cache=cache, kind=kind)
+
+
 # The folder of a run without the lock of the cache: its own download of a file (run.<run>,
 # next to the cached copy). It is removed when the run ends. While the run lives, it holds a
 # lock of the operating system on a file next to the folder (run.<run>.lock, see lock_of)

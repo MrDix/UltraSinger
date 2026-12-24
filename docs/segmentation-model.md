@@ -281,5 +281,5 @@ on the validation songs.
   e.g. a fourth or fifth off on a harmonic.
 * The notes carry the pitch that was sung. An optional second model, trained
   from the same extracted examples, moves single notes to the pitch a
-  hand-made chart would write (`--pitch_context`, off by default): see
+  hand-made chart would write (`--pitch_context`, `balanced` by default): see
   [pitch-context-model.md](pitch-context-model.md).

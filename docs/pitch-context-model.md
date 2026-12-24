@@ -10,8 +10,9 @@ chart, 71 % have exactly its pitch and 16 % are one semitone off.
 
 With `--pitch_context`, a second small model looks at every pitched note and
 decides whether the charted pitch is one or two semitones beside the sung one.
-The step is **off by default** and meant for comparing charts with and
-without it.
+The step is on by default with the strength `balanced`; without a segmentation
+model or a pitch context model it does nothing. `--pitch_context off` switches it
+off, to compare charts with and without it.
 
 > **No model is shipped.** You train your own on your UltraStar song library.
 > The model is derived from your library — keep it private and outside this
@@ -35,7 +36,7 @@ uv run python tools/train_pitch_context.py --data "D:\SegTrain" --out "D:\SegTra
 
 # 4) Use both: the pitch context step only runs for the notes of a segmentation model
 uv run python src/UltraSinger.py -i "song.mp3" --segmentation_model "D:\SegTrain\model.pt" ^
-    --pitch_context balanced --pitch_context_model "D:\SegTrain\pitch_context.npz"
+    --pitch_context_model "D:\SegTrain\pitch_context.npz"
 ```
 
 Step 2 is only for those without a segmentation model. Any segmentation model
@@ -52,7 +53,7 @@ the same access token, cached, and only kept when it arrived complete and
 loads as a pitch context model:
 
 ```commandline
-uv run python src/UltraSinger.py -i "song.mp3" --segmentation_model_repo owner/models-repo --pitch_context balanced
+uv run python src/UltraSinger.py -i "song.mp3" --segmentation_model_repo owner/models-repo
 ```
 
 In the GUI, leave **Pitch Context Model** empty and set **Model Repository**:
@@ -321,6 +322,6 @@ to train a new one.
 
 | CLI | GUI | Default | Meaning |
 |---|---|---|---|
-| `--pitch_context off\|balanced\|strong` | Pitch Context | off | Strength of the step |
+| `--pitch_context off\|balanced\|strong` | Pitch Context | balanced | Strength of the step. The default is silent when a model is missing; a strength that is given says so |
 | `--pitch_context_model <file>` | Pitch Context Model | | The trained model file (`.npz`) |
 | `--pitch_context_model_repo owner/repo[/path]` | (command line only) | `pitch_context.npz` of the repository of `--segmentation_model_repo` | Another model file in a repository, used when no local file is set. The GUI has no field for it: its Model Repository supplies the default file `pitch_context.npz` |

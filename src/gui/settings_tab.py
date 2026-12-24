@@ -1049,8 +1049,8 @@ class ConversionSettingsForm(QWidget):
             "tools/train_pitch_context.py, from the examples a segmentation model "
             "training has extracted to its work folder (see "
             "docs/pitch-context-model.md). Leave empty to use the file "
-            "pitch_context.npz of the Model Repository, if one is set. Only used when "
-            "Pitch Context is set to Balanced or Strong."
+            "pitch_context.npz of the Model Repository, if one is set. Not used when "
+            "Pitch Context is Off."
         )
         self._pitch_context_model = QLineEdit()
         self._pitch_context_model.setPlaceholderText(
@@ -1082,7 +1082,7 @@ class ConversionSettingsForm(QWidget):
                      "a hand-made chart would write. A note sung flat, scooped into or left "
                      "early still is the note of the scale it belongs to; the model judges "
                      "that from the note's pitch frames, the notes around it and the song's "
-                     "key. 'Off' (default): the notes keep the sung pitch. 'Balanced': moves "
+                     "key. 'Off': the notes keep the sung pitch. 'Balanced' (default): moves "
                      "about one note in eighteen; more notes are exactly on the pitch of a "
                      "hand-made chart, as many as before within one semitone of it. 'Strong': "
                      "moves about one note in nine; the most notes exactly on the charted "
@@ -1090,8 +1090,9 @@ class ConversionSettingsForm(QWidget):
                      "Medium). The singer's own game score drops a little with both, more "
                      "with 'Strong'. A note keeps its octave; freestyle notes are never "
                      "touched, nor the notes the pitch refinement moved to the tone the "
-                     "games' pitch detection hears. Without a usable model file the "
-                     "conversion says so and goes on without it.",
+                     "games' pitch detection hears. Without a Segmentation Model or a "
+                     "Pitch Context Model, 'Balanced' does nothing; 'Strong' says "
+                     "that the model is missing.",
                      reset_callback=lambda: self._set_pitch_context(_DEFAULTS["pitch_context"]))
 
         self._chart_confidence = ToggleSwitch(
@@ -2179,8 +2180,9 @@ class ConversionSettingsForm(QWidget):
             self._remote_stt_provider.findData(remote_stt_provider_choice(value)))
 
     def _set_pitch_context(self, value) -> None:
-        # A value the setting does not offer (e.g. from a hand-edited config) shows as Off
-        index = self._pitch_context.findData(value)
+        # A value the setting does not offer (e.g. from a hand-edited config) shows as Off,
+        # none as the default, as the conversion takes them (UltraSingerRunner)
+        index = self._pitch_context.findData(value or _DEFAULTS["pitch_context"])
         self._pitch_context.setCurrentIndex(index if index >= 0 else 0)
 
     def _load_lyrics_file(self):
