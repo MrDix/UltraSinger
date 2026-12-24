@@ -25,6 +25,7 @@ from src.gui import queue_file
 from src.gui.config import _DEFAULTS
 from src.gui.settings_tab import ConversionSettingsForm
 from src.gui.training_dialog import (
+    ALIGNER_KEPT,
     ALIGNER_LANGUAGES,
     PITCH_CONTEXT,
     SINGING_ALIGNER,
@@ -157,7 +158,7 @@ class TestTrainingWindow(unittest.TestCase):
             dialog._on_start_singing_aligner()
         commands, model = run.call_args.args
         self.assertEqual(model, os.path.join(out, file_name("de")))
-        self.assertEqual(commands[0][-5:], [commands[0][-5], "--language", "de", "--out", out])
+        self.assertEqual(commands[0][-5:], [commands[0][-5], "--language", "de", "--out", model])
 
     def test_the_command_is_one_the_tool_takes(self):
         sys.path.insert(0, str(REPO / "tools"))
@@ -167,7 +168,7 @@ class TestTrainingWindow(unittest.TestCase):
         self.assertTrue(Path(command[script]).is_file())
         args = tool.build_parser().parse_args(command[script + 1:])
         self.assertEqual((args.workdir, args.language, args.out, args.exclude),
-                         ("D:/work", "en", "D:/Models", ["tr_00001", "tr_00002"]))
+                         ("D:/work", "en", os.path.join("D:/Models", file_name("en")), ["tr_00001", "tr_00002"]))
 
     def test_progress(self):
         self.assertEqual(parse_progress("step 250/4000 loss 1.504 (43 s)"), ("steps", 250, 4000))
@@ -200,6 +201,34 @@ class TestTrainingWindow(unittest.TestCase):
         form = ConversionSettingsForm({}, allow_training=True)
         form.set_singing_aligner_model("D:/Models")
         self.assertEqual(form.collect_config()["singing_aligner_model"], "D:/Models")
+
+    def test_the_existing_model_was_better(self):
+        sys.path.insert(0, str(REPO / "tools"))
+        import train_singing_aligner as tool
+        self.assertEqual(ALIGNER_KEPT, tool.KEPT_EXISTING)
+        with tempfile.TemporaryDirectory() as folder:
+            windows, ready, kept = TrainingWindows({}), [], []
+            windows.singing_aligner_model_ready.connect(ready.append)
+            windows.singing_aligner_model_kept.connect(kept.append)
+            dialog = windows.dialog(SINGING_ALIGNER)
+            dialog._model_in_training = os.path.join(folder, file_name("en"))
+            Path(dialog._model_in_training).touch()
+            dialog._on_finished(ALIGNER_KEPT)
+            self.assertEqual((ready, kept), ([], [folder]))
+            self.assertIn("was kept", dialog._status.text())
+            self.assertNotIn("failed", dialog._status.text())
+            dialog._on_finished(1)
+            self.assertIn("Training failed", dialog._status.text())
+            self.assertEqual(kept, [folder])
+
+    def test_the_folder_of_a_kept_model_fills_an_empty_field(self):
+        from src.gui.preferences_tab import PreferencesTab
+        for before, after in (("", "D:/New"), ("D:/Mine", "D:/Mine")):
+            form = ConversionSettingsForm({"singing_aligner_model": before})
+            tab = Mock(_conversion_form=form)
+            tab.set_singing_aligner_model.side_effect = form.set_singing_aligner_model
+            PreferencesTab.offer_singing_aligner_model(tab, "D:/New")
+            self.assertEqual(form.collect_config()["singing_aligner_model"], after)
 
     def test_the_language_is_remembered(self):
         config = {}

@@ -241,6 +241,7 @@ class MainWindow(QMainWindow):
         self._training.model_ready.connect(self._settings_tab.set_segmentation_model)
         self._training.pitch_context_model_ready.connect(self._settings_tab.set_pitch_context_model)
         self._training.singing_aligner_model_ready.connect(self._settings_tab.set_singing_aligner_model)
+        self._training.singing_aligner_model_kept.connect(self._settings_tab.offer_singing_aligner_model)
         self._training.running_changed.connect(self._settings_tab.set_training_running)
         self._training.ended.connect(lambda message: self._queue_tab.append_log(f"[Training] {message}"))
         self._settings_tab.training_requested.connect(self._open_training)

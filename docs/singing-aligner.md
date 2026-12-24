@@ -60,6 +60,8 @@ uv run python src/UltraSinger.py -i "song.mp3" --singing_aligner_model D:/Models
 * Without a file for the language of the song the default model is used, as
   before, and nothing is said. A file or folder that was set but cannot be used
   is a warning, and the conversion goes on with the default model.
+* The file is read once per conversion: all words are aligned with the same model,
+  also when the file is replaced meanwhile.
 * `--whisper_align_model` names an alignment model of your own; the singing
   aligner is not used then.
 * `--disable_singing_aligner` always uses the default model.
@@ -70,7 +72,7 @@ uv run python src/UltraSinger.py -i "song.mp3" --singing_aligner_model D:/Models
 
 GUI: Settings, Transcription, "Singing Aligner" (on or off) and "Singing Aligner
 Models" (the folder). The settings info file (`--write_settings_info`) names the
-model that was used.
+model that was used, also when the words come from a cached transcription.
 
 ## Train your own
 
@@ -95,8 +97,9 @@ In the GUI: Settings, "Train..." next to "Singing Aligner Models".
    15 minutes on a GPU with 12 GB (`--steps`; use a smaller `--batch-size` when
    the memory is not enough).
 4. 5 % of the songs are not trained on. The share of their words that start
-   within 0.1 s of the chart is printed before and after the training. A model
-   that is no better is not written.
+   within 0.1 s of the chart is printed before and after the training, measured
+   with the file as a conversion loads it. A model that is no better is not
+   written.
 5. If there is already a model for the language at `--out`, it is measured on
    the same held-out songs, and only replaced by a model that is better than it
    as well. The existing model may have been trained on some of these songs (with
@@ -104,7 +107,11 @@ In the GUI: Settings, "Train..." next to "Singing Aligner Models".
    doubt, write the new model to another folder and compare both with the chart
    benchmark. An existing file that is damaged is replaced; one that cannot be
    read, or that is the model of another language, stops the tool before the
-   training.
+   training. The exit code is 3 when the existing model was kept.
+
+One run at a time trains the same model: a second one with the same `--out` and
+language stops at once. A small file `.singing_aligner_<language>.npz.lock` stays in
+the folder for that.
 
 | Option | Meaning |
 |---|---|

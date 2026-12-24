@@ -267,9 +267,9 @@ def run() -> tuple[str, Score, Score]:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Model-based note segmentation: {os.path.basename(settings.segmentation_model)}')}")
     elif settings.segmentation_model_repo:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Model-based note segmentation: model from repository {settings.segmentation_model_repo}')}")
-    if settings.pitch_context != PITCH_CONTEXT_OFF and not _pitch_context_cannot_apply():
-        pitch_context_model = _pitch_context_model_name() or "no model file set"
-        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Note pitches from their musical context ({settings.pitch_context}): {pitch_context_model}')}")
+    if (settings.pitch_context != PITCH_CONTEXT_OFF and not _pitch_context_cannot_apply()
+            and not _pitch_context_model_optional()):  # (told once the repository had the model)
+        _print_pitch_context_option()
     if settings.repository_plugins:
         if _model_repository():
             print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Plugins from repository {_model_repository()}')}")
@@ -1366,7 +1366,9 @@ def _singing_aligner_info() -> str:
         return "off"
     if settings.whisper_align_model:
         return "not used (--whisper_align_model is set)"
-    return ", ".join(singing_aligner.used_models()) or "not used (default model)"
+    models = singing_aligner.used_models()
+    models += [f"{name} (words of the cached transcription)" for name in singing_aligner.cached_models()]
+    return ", ".join(models) or "not used (default model)"
 
 
 def _reusable_transcription(path: str) -> TranscriptionResult | None:
@@ -1379,10 +1381,15 @@ def _reusable_transcription(path: str) -> TranscriptionResult | None:
               f"transcribing again")
         return None
     print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached transcribed data")
+    singing_aligner.note_cached(cached.detected_language, settings.whisper_align_model)
     return cached
 
 
 def _write_transcription(path: str, result: TranscriptionResult) -> None:
+    """Keep the transcription for the next conversion, unless its words may be
+    of two alignment models."""
+    if singing_aligner.failed(result.detected_language):
+        return
     result.aligner = singing_aligner.model_tag(result.detected_language, settings.whisper_align_model)
     with open(path, "w", encoding=FILE_ENCODING) as file:
         file.write(result.to_json())
@@ -1424,6 +1431,19 @@ def _pitch_context_by_default() -> bool:
     """Whether the pitch context step is on only because that is the default
     (``--pitch_context`` was not given)."""
     return settings.pitch_context == PITCH_CONTEXT_DEFAULT and not settings.pitch_context_asked
+
+
+def _pitch_context_model_optional() -> bool:
+    """Whether the repository of the segmentation model may have a pitch context
+    model or not, and nobody asked for the step: no message without the model."""
+    return (_pitch_context_by_default() and not settings.pitch_context_model
+            and not settings.pitch_context_model_repo)
+
+
+def _print_pitch_context_option() -> None:
+    model = _pitch_context_model_name() or "no model file set"
+    print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} "
+          f"{cyan_highlighted(f'Note pitches from their musical context ({settings.pitch_context}): {model}')}")
 
 
 def _pitch_context_cannot_apply() -> str | None:
@@ -1485,7 +1505,7 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
         from modules.Pitcher.pitch_context_source import fetch_pitch_context_model
 
         # (the repository of the segmentation model need not have the model of a default)
-        optional = by_default and not settings.pitch_context_model_repo
+        optional = _pitch_context_model_optional()
         try:
             model_path = fetch_pitch_context_model(repo_spec, settings.segmentation_model_token, optional=optional)
         except Exception as e:  # noqa: BLE001 - the step is an improvement, never a requirement
@@ -1498,6 +1518,8 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
                 print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} pitch context not applied: {reason} "
                       f"- the note pitches stay as they are")
             return PitchContextResult(False, reason=reason)
+        if optional:
+            _print_pitch_context_option()
     # The stem is only pitched for a model file that is there (without one the step says so)
     track = None
     if model_path and os.path.isfile(model_path):

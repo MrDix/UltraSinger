@@ -668,7 +668,9 @@ class UltraSingerRunner(QObject):
         # Note pitches from their musical context (balanced by default). The default
         # is not passed on: without a model file the conversion takes the model of the
         # repository, or goes on without the step and without a message. For another
-        # strength it says when the model is missing.
+        # strength it says when the model is missing. (A saved configuration holds
+        # "balanced" for everyone, so it cannot tell who chose it; the settings info file
+        # names the reason when the step did not run.)
         pitch_context = self._pitch_context_strength(config)
         if pitch_context in ("balanced", "strong"):
             if pitch_context != PITCH_CONTEXT_DEFAULT:

@@ -26,8 +26,9 @@ Workflow::
 
 The model is only written when it places the words of the held-out songs
 better than the model it started from, and better than the model that is
-already in its place, if there is one. Charts that UltraSinger made are
-skipped. Leave the songs of a chart benchmark out, with ``--exclude`` of the
+already in its place, if there is one (exit code 3 when that one is kept).
+Measured is the written file as a conversion loads it. Charts that UltraSinger
+made are skipped. Leave the songs of a chart benchmark out, with ``--exclude`` of the
 extraction or of this tool. See docs/singing-aligner.md.
 """
 
@@ -41,6 +42,8 @@ import shutil
 import sys
 import tempfile
 import time
+import uuid
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +53,7 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import chart_benchmark as cb  # noqa: E402
+from modules.file_lock import LockTimeout, locked_file  # noqa: E402
 from modules.Speech_Recognition.singing_aligner import (  # noqa: E402
     BASE_MODELS, apply_changes, file_name, load_changes, model_language, save_changes)
 from modules.Speech_Recognition.text_language import detect_text_language  # noqa: E402
@@ -69,6 +73,7 @@ TOLERANCE_S, PENALTY = 0.15, 6.0
 LEARNING_RATE = 3e-5
 WARMUP_STEPS = 200
 HIT_S = 0.1  # a word start counts as right within this
+KEPT_EXISTING = 3  # exit code: the model already in place is better (read by the GUI's training window)
 
 Word = tuple[str, float, float]  # letters, start and end in seconds
 
@@ -340,7 +345,37 @@ def fit(model, examples, dictionary, steps: int, batch_size: int, seed: int, dev
 
 def model_path(out: Path, language: str) -> Path:
     """``out`` itself when it names a model file, else the file of the language in the folder ``out``."""
-    return out if out.suffix.lower() == ".npz" else out / file_name(language)
+    return out if out.suffix.lower() == ".npz" and not out.is_dir() else out / file_name(language)
+
+
+@contextmanager
+def only_run_for(path: Path):
+    """Keep other runs from training the model ``path`` until this one is done:
+    each compares its model with the one in place, which must not change in
+    between. The lock is one of the operating system on a small file next to the
+    model; it is gone when this process ends, however it ends."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise SystemExit(f"the folder {path.parent} cannot be made ({e})") from e
+    lock = locked_file(path.with_name(f".{path.name}.lock"), 0)
+    try:
+        lock.__enter__()
+    except LockTimeout as e:
+        raise SystemExit(f"another run is training {path}: wait for it, or choose another --out") from e
+    except OSError as e:
+        print(f"Note: no lock could be taken in {path.parent} ({e}): do not train the same model twice at once",
+              flush=True)
+        yield
+        return
+    try:
+        for left in path.parent.iterdir():
+            if left.name.startswith(f"{path.name}.") and left.name.endswith(".part"):  # of a killed run
+                with suppress(OSError):
+                    left.unlink()
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def check_existing(path: Path, language: str) -> None:
@@ -361,21 +396,27 @@ def check_existing(path: Path, language: str) -> None:
         raise SystemExit(f"{path} is the model of another language ({found}): choose another --out")
 
 
+def hits_of_file(path: Path, language: str, bundle, measuring, dictionary, device) -> float:
+    """``share_of_hits`` of a model file as a conversion loads it: its changes
+    applied to a fresh default model. Raises ValueError for a file that is no
+    usable model."""
+    model = bundle.get_model()
+    apply_changes(model, load_changes(path, language))
+    return share_of_hits(model.to(device), measuring, dictionary, device)
+
+
 def hits_of_existing(path: Path, language: str, bundle, measuring, dictionary, device) -> float | None:
-    """``share_of_hits`` of the model that is already at ``path``. None when
+    """``hits_of_file`` of the model that is already at ``path``. None when
     there is none, or a file that is no usable model (it is replaced)."""
     if not path.is_file():
         return None
     try:
-        model = bundle.get_model()
-        apply_changes(model, load_changes(path, language))
+        hits = hits_of_file(path, language, bundle, measuring, dictionary, device)
     except ValueError as e:
         if isinstance(e.__cause__, (OSError, MemoryError)):  # it may be a good one
             raise SystemExit(f"{e}: not replaced") from e
-        print(f"the existing file cannot be used and will be replaced by a better model than the default one: {e}",
-              flush=True)
+        print(f"the existing file cannot be used and is replaced: {e}", flush=True)
         return None
-    hits = share_of_hits(model.to(device), measuring, dictionary, device)
     print(f"held-out songs, word starts within {HIT_S:g} s of the chart: {hits:.1f} % with the existing model "
           f"{path.name}. It may have been trained on some of these songs, which favours it.", flush=True)
     return hits
@@ -386,8 +427,12 @@ def train(args) -> int:
     out = require_outside_repo(model_path(Path(args.out), args.language), "model file")
     if args.min_songs < 4:
         raise SystemExit("--min-songs must be at least 4")
-    check_existing(out, args.language)
+    with only_run_for(out):
+        check_existing(out, args.language)
+        return _train(args, workdir, out)
 
+
+def _train(args, workdir: Path, out: Path) -> int:
     import torch
     import torchaudio
 
@@ -420,26 +465,28 @@ def train(args) -> int:
     print(f"{len(songs) - len(held_out)} training / {len(held_out)} held-out songs, {hours:.1f} hours of "
           f"singing, {steps} steps on {device}", flush=True)
 
-    hits_existing = hits_of_existing(out, args.language, bundle, measuring, dictionary, device)
     model = bundle.get_model().to(device)
     before = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     hits_before = share_of_hits(model, measuring, dictionary, device)
     print(f"held-out songs, word starts within {HIT_S:g} s of the chart: {hits_before:.1f} % before", flush=True)
     fit(model, training, dictionary, steps, args.batch_size, args.seed, device)
-    hits_after = share_of_hits(model, measuring, dictionary, device)
-    print(f"held-out songs, word starts within {HIT_S:g} s of the chart: {hits_before:.1f} % before, "
-          f"{hits_after:.1f} % after", flush=True)
-    if hits_after <= hits_before:
-        raise SystemExit(f"the trained model places the words of the held-out songs no better "
-                         f"({hits_before:.1f} % before, {hits_after:.1f} % after): not written")
-    if hits_existing is not None and hits_after <= hits_existing:
-        raise SystemExit(f"the trained model places the words of the held-out songs no better than the existing "
-                         f"{out.name} ({hits_existing:.1f} % existing, {hits_after:.1f} % new): the existing "
-                         f"one is kept (another --out folder keeps both)")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    part = out.with_name(out.name + ".part")
+    # What counts is the file, whose 8-bit changes are not quite the trained weights
+    part = out.with_name(f"{out.name}.{uuid.uuid4().hex[:8]}.part")
     try:
         save_changes(part, args.language, before, model.state_dict())
+        del model
+        hits_after = hits_of_file(part, args.language, bundle, measuring, dictionary, device)
+        print(f"held-out songs, word starts within {HIT_S:g} s of the chart: {hits_before:.1f} % before, "
+              f"{hits_after:.1f} % after", flush=True)
+        if hits_after <= hits_before:
+            raise SystemExit(f"the trained model places the words of the held-out songs no better "
+                             f"({hits_before:.1f} % before, {hits_after:.1f} % after): not written")
+        hits_existing = hits_of_existing(out, args.language, bundle, measuring, dictionary, device)
+        if hits_existing is not None and hits_after <= hits_existing:
+            print(f"the trained model places the words of the held-out songs no better than the existing "
+                  f"{out.name} ({hits_existing:.1f} % existing, {hits_after:.1f} % new): the existing "
+                  f"one is kept (another --out folder keeps both)", flush=True)
+            return KEPT_EXISTING
         os.replace(part, out)
     finally:
         part.unlink(missing_ok=True)

@@ -2371,6 +2371,22 @@ class TestNotePitchesFromContext(unittest.TestCase):
                 self.assertIn("pitch context not applied: no model could be had from the repository "
                               "owner/repo/pitch_context.npz", out.getvalue())
 
+    def test_the_model_of_a_repository_is_told_once_it_is_there(self):
+        """A repository may have no model for the step: the default does not announce it before."""
+        line = "Note pitches from their musical context (balanced): repository owner/repo/pitch_context.npz"
+        with tempfile.TemporaryDirectory() as folder:
+            model = self._model_file(folder)
+            for values, found, told in (({}, None, 0), ({}, model, 1),
+                                        ({"pitch_context_asked": True}, None, 1),
+                                        ({"pitch_context_asked": True}, model, 1),
+                                        ({"pitch_context_model_repo": "owner/repo"}, None, 1)):
+                with self.subTest(values=values, found=bool(found)), \
+                        patch("modules.Pitcher.pitch_context_source.fetch_pitch_context_model", return_value=found):
+                    _, out, info = self._convert(segmentation_model_repo="owner/repo", **values)
+                    self.assertEqual(out.count(line), told)
+                    self.assertEqual("pitch context not applied" in out, bool(values) and not found)
+                    self.assertIn("1 of 2 note pitches moved" if found else "no model could be had", info)
+
     def test_the_option_makes_a_missing_model_a_message(self):
         settings = us.init_settings(["-i", "test.mp3", "--pitch_context", "balanced"])
         self.assertTrue(settings.pitch_context_asked)

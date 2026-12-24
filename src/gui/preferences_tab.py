@@ -631,6 +631,11 @@ class PreferencesTab(QWidget):
         self._save()
         self.log_message.emit(f"[GUI] Singing aligner models set to {path}")
 
+    def offer_singing_aligner_model(self, path: str):
+        """Use the folder of an existing singing aligner model when none is set."""
+        if not self._conversion_form.collect_config()["singing_aligner_model"]:
+            self.set_singing_aligner_model(path)
+
     def set_training_running(self, kind: str, running: bool):
         """Show on the Train button of ``kind`` whether a training of that kind is running."""
         self._conversion_form.set_training_running(kind, running)

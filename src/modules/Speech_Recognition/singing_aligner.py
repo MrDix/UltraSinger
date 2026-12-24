@@ -176,15 +176,23 @@ def apply_changes(model, changes: Mapping[str, tuple[np.ndarray, np.ndarray]]) -
 # ---------------------------------------------------------------------------
 
 @dataclass
+class _Model:
+    """What aligns the words of a language in this conversion."""
+    tag: str = ""  # see ``model_tag``
+    name: str = ""  # what names the file in the messages
+    changes: dict | None = None  # None: the default model as it is
+
+
+@dataclass
 class _Source:
     """Where the models of this conversion come from (see ``configure``)."""
     model: str | None = None
     repo: str | None = None
     token: str | None = None
-    files: dict = field(default_factory=dict)  # language -> (file, what names it) or None, once looked up
+    models: dict = field(default_factory=dict)  # language -> _Model, once it was needed
     used: dict = field(default_factory=dict)  # language -> name of the model that words were aligned with
-    rejected: set = field(default_factory=set)  # languages whose file could not be used
-    tags: dict = field(default_factory=dict)  # language -> see ``model_tag``
+    cached: dict = field(default_factory=dict)  # the same for the words of a cached transcription
+    failed: set = field(default_factory=set)  # languages whose model could not be applied
 
 
 _source: _Source | None = None  # None: switched off
@@ -196,7 +204,7 @@ def configure(enabled: bool, model: str | None = None, repo: str | None = None, 
     ``model`` is a model file, or a folder with the files of several
     languages; ``repo`` (``owner/repo``) is asked for the languages that
     ``model`` has no file for. The files are only looked up, and downloaded,
-    for the languages that are aligned.
+    for the languages that are aligned (see ``_model_of``).
     """
     global _source
     _source = _Source((model or "").strip() or None, repo, token) if enabled else None
@@ -218,83 +226,99 @@ def _warn(text: str) -> None:
     print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} {text}")
 
 
-def _file_of(language: str) -> tuple[Path, str] | None:
-    """The model file of a language and what names it in the messages, looked
-    up once per conversion. None: the default model aligns the words."""
+def _find_file(source: _Source, language: str) -> tuple[Path, str] | None:
+    """The model file of a language and what names it in the messages."""
+    if source.model:
+        try:
+            file = _local_file(source.model, language)
+            if file:
+                return file, file.name
+        except (ValueError, OSError) as e:
+            _warn(f"singing aligner: {e}")
+    if source.repo:
+        fetched = repository.fetch_optional_file(
+            source.repo, file_name(language), "singing aligner model",
+            check=lambda file: load_changes(file, language) and None,
+            token=source.token, kind=CACHE_KIND)
+        if fetched:
+            return Path(fetched), f"repository {source.repo}/{file_name(language)}"
+    return None
+
+
+def _model_of(language: str | None, align_model_name: str | None) -> _Model:
+    """What aligns the words of ``language``. It is settled when it is first
+    asked for and stays the same until the next ``configure``: the file is
+    found, read and checked once. All words of a conversion are aligned with
+    the same model that way, whatever happens to the file meanwhile. (The
+    changes stay in memory for that, less than 100 MB per language.)"""
     source = _source
-    if source is None or language not in BASE_MODELS:
-        return None
-    if language not in source.files:
-        found = None
-        if source.model:
-            try:
-                file = _local_file(source.model, language)
-                found = (file, file.name) if file else None
-            except ValueError as e:
-                _warn(f"singing aligner: {e}")
-        if found is None and source.repo:
-            fetched = repository.fetch_optional_file(
-                source.repo, file_name(language), "singing aligner model",
-                check=lambda file: load_changes(file, language) and None,
-                token=source.token, kind=CACHE_KIND)
-            found = (Path(fetched), f"repository {source.repo}/{file_name(language)}") if fetched else None
-        source.files[language] = found
-    return source.files[language]
+    if source is None or align_model_name or language not in BASE_MODELS:
+        return _Model()
+    if language not in source.models:
+        model = _Model()
+        try:
+            found = _find_file(source, language)
+            if found:
+                file, name = found
+                content = _read_file(file)
+                changes = _parse_changes(content, file, language)
+                model = _Model(hashlib.sha256(content).hexdigest()[:16], name, changes)
+        except Exception as e:  # noqa: BLE001 - no reason to end the conversion: the default model is there
+            reason = e if isinstance(e, ValueError) else f"singing aligner: {e or type(e).__name__}"
+            _warn(f"{reason} - words are aligned with the default model")
+        source.models[language] = model
+    return source.models[language]
 
 
 def model_tag(language: str | None, align_model_name: str | None = None) -> str:
     """What tells the alignment of this conversion for a language from another:
-    a key of the content of the model file, "" for the default model (or a
-    custom one, ``align_model_name``, which is never changed).
-
-    A file whose content is no usable model has its key as well, although the
-    default model aligns the words then: the next conversion with that file
-    gets the same words, and one with a repaired file gets others. When the
-    file could not be used for a reason outside of it (it could not be read,
-    no memory was left), the tag is "": the next conversion may succeed.
-    """
-    found = None if align_model_name or not language else _file_of(language)
-    if found is None:
-        return ""
-    if language not in _source.tags:
-        digest = hashlib.sha256()
-        try:
-            with open(found[0], "rb") as f:
-                while chunk := f.read(1 << 20):
-                    digest.update(chunk)
-            _source.tags[language] = _tag_of(digest)
-        except OSError:
-            _source.tags[language] = ""
-    return _source.tags[language]
-
-
-def _tag_of(digest) -> str:
-    return digest.hexdigest()[:16]
+    a key of the content of the model file, "" for the default model (also when
+    the file cannot be used) or a custom one, ``align_model_name``, which is
+    never changed."""
+    return _model_of(language, align_model_name).tag
 
 
 def adapt(align_model, language: str, align_model_name: str | None = None) -> None:
     """Turn the loaded default alignment model of ``language`` into the one
-    fine-tuned on singing, when there is one. A file that cannot be used is a
-    warning, and the model stays the default one."""
-    found = None if align_model_name else _file_of(language)
-    if found is None or language in _source.rejected:
+    fine-tuned on singing, when there is one. A model that cannot be applied is
+    a warning, and the default one stays for the rest of the conversion."""
+    model = _model_of(language, align_model_name)
+    if model.changes is None or language in _source.failed:
         return
-    file, name = found
     try:
-        content = _read_file(file)
-        # (the tag is that of the bytes in use, also when the file is replaced meanwhile)
-        _source.tags[language] = _tag_of(hashlib.sha256(content))
-        apply_changes(align_model, _parse_changes(content, file, language))
+        apply_changes(align_model, model.changes)
+    except ValueError as e:  # it fits no default model: the same in each conversion with this file
+        model.changes = None
+        _warn(f"{model.name}: {e} - words are aligned with the default model")
+        return
     except Exception as e:  # noqa: BLE001 - no reason to end the conversion: the default model is there
-        _source.rejected.add(language)
-        if not isinstance(e, ValueError):  # not the content of the file: see model_tag
-            _source.tags[language] = ""
-            e = f"the singing aligner model {name} could not be used ({e or type(e).__name__})"
-        _warn(f"{e} - words are aligned with the default model")
+        _source.failed.add(language)
+        _warn(f"the singing aligner model {model.name} could not be used ({e or type(e).__name__}) "
+              f"- words are aligned with the default model")
         return
     if language not in _source.used:
-        print(f"{ULTRASINGER_HEAD} Word alignment with the model for singing: {blue_highlighted(name)}")
-    _source.used[language] = name
+        print(f"{ULTRASINGER_HEAD} Word alignment with the model for singing: {blue_highlighted(model.name)}")
+    _source.used[language] = model.name
+
+
+def failed(language: str | None) -> bool:
+    """Whether the model of a language could not be applied in this conversion,
+    for a reason the file is not to blame for (no memory). Some words may be
+    aligned with it and others with the default model: no tag stands for that."""
+    return _source is not None and language in _source.failed
+
+
+def note_cached(language: str | None, align_model_name: str | None = None) -> None:
+    """Remember that the words of a cached transcription are taken, whose tag is
+    that of this conversion (see ``cached_models``)."""
+    model = _model_of(language, align_model_name)
+    if model.changes is not None:
+        _source.cached[language] = model.name
+
+
+def cached_models() -> list[str]:
+    """The names of the models that the words of a cached transcription were aligned with."""
+    return list(_source.cached.values()) if _source else []
 
 
 def used_models() -> list[str]:

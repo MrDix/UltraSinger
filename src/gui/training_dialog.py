@@ -65,6 +65,8 @@ _FINAL_RE = re.compile(r"^training on all \d+ songs")
 SEGMENTATION = "segmentation"
 PITCH_CONTEXT = "pitch_context"
 SINGING_ALIGNER = "singing_aligner"
+# Exit code of tools/train_singing_aligner.py: the model already in place is better and was kept
+ALIGNER_KEPT = 3
 
 # The languages of a singing aligner model (those of tools/train_singing_aligner.py)
 ALIGNER_LANGUAGES = (("English", "en"), ("German", "de"), ("French", "fr"), ("Spanish", "es"), ("Italian", "it"))
@@ -97,10 +99,12 @@ def build_pitch_context_commands(project_root: Path, workdir: str, model_out: st
 def build_singing_aligner_commands(project_root: Path, workdir: str, language: str, folder: str,
                                    exclude_ids: list[str] | None = None) -> list[list[str]]:
     """The tool invocation that trains the singing aligner model of ``language`` on the
-    songs of ``workdir`` and writes it to ``folder``."""
+    songs of ``workdir`` and writes it to ``folder`` (as the file the conversion looks for:
+    the tool would take a folder named ``*.npz`` for the file)."""
     tool = str(Path(project_root) / "tools" / "train_singing_aligner.py")
     command = _build_command(Path(project_root))[:-1] + [
-        tool, workdir, "--language", language, "--out", folder]
+        tool, workdir, "--language", language,
+        "--out", os.path.join(folder, f"singing_aligner_{language}.npz")]
     if exclude_ids:
         command += ["--exclude", *exclude_ids]
     return [command]
@@ -326,6 +330,7 @@ class TrainingDialog(QDialog):
     model_ready = Signal(str)  # path of a segmentation model that has just been trained
     pitch_context_model_ready = Signal(str)  # path of a pitch context model that has just been trained
     singing_aligner_model_ready = Signal(str)  # folder of a singing aligner model that has just been trained
+    singing_aligner_model_kept = Signal(str)  # folder of an existing one that is better than the one trained
     running_changed = Signal(bool)
     ended = Signal(str)  # status message when a training run has ended
     value_edited = Signal(str)  # config key of an input the user has just changed
@@ -800,6 +805,7 @@ class TrainingDialog(QDialog):
         pitch_context = self._kind == PITCH_CONTEXT
         aligner = self._kind == SINGING_ALIGNER
         trained = code == 0 and os.path.isfile(model)
+        kept = aligner and code == ALIGNER_KEPT and os.path.isfile(model)
         if trained and pitch_context:
             self._status.setText("Pitch context model trained and set as Pitch Context Model in the "
                                  "settings. It is used unless Pitch Context is Off there.")
@@ -807,6 +813,10 @@ class TrainingDialog(QDialog):
             self._status.setText("Singing aligner trained; its folder is set as Singing Aligner Models in "
                                  "the settings. The training log tells how well it places the words of "
                                  "songs it has not seen.")
+        elif kept:
+            self._status.setText("The singing aligner in the Model Folder was kept: it places the words of "
+                                 "held-out songs at least as well as the newly trained one, which was not "
+                                 "saved. The training log has the numbers.")
         elif trained:
             self._status.setText("Model trained and set as Segmentation Model in the settings. "
                                  "Measure it with the chart benchmark before relying on it.")
@@ -831,6 +841,8 @@ class TrainingDialog(QDialog):
         self.running_changed.emit(False)
         if trained and aligner:
             self.singing_aligner_model_ready.emit(os.path.dirname(model))
+        elif kept:
+            self.singing_aligner_model_kept.emit(os.path.dirname(model))
         elif trained:
             (self.pitch_context_model_ready if pitch_context else self.model_ready).emit(model)
         self.ended.emit(self._status.text())
@@ -865,6 +877,7 @@ class TrainingWindows(QObject):
     model_ready = Signal(str)
     pitch_context_model_ready = Signal(str)
     singing_aligner_model_ready = Signal(str)
+    singing_aligner_model_kept = Signal(str)
     running_changed = Signal(str, bool)  # kind, whether a training of that kind runs
     ended = Signal(str)  # status message when a training run has ended
 
@@ -881,6 +894,7 @@ class TrainingWindows(QObject):
             dialog.model_ready.connect(self.model_ready.emit)
             dialog.pitch_context_model_ready.connect(self.pitch_context_model_ready.emit)
             dialog.singing_aligner_model_ready.connect(self.singing_aligner_model_ready.emit)
+            dialog.singing_aligner_model_kept.connect(self.singing_aligner_model_kept.emit)
             dialog.ended.connect(self.ended.emit)
             dialog.running_changed.connect(lambda running, k=kind: self._on_running_changed(k, running))
             dialog.value_edited.connect(lambda key, k=kind: self._on_value_edited(k, key))

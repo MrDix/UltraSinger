@@ -18,6 +18,7 @@ sys.path.insert(0, str(REPO / "tools"))
 import train_singing_aligner as tool  # noqa: E402
 
 LABELS = ("-", "|", "a", "b", "l", "o", "v", "e", "t", "h", "n", "d", "i", "y", "u", "m", "'")
+LOCK = ".singing_aligner_en.npz.lock"  # stays in the folder, empty
 DICTIONARY = {c: i for i, c in enumerate(LABELS)}
 CHART = """#TITLE:Song
 #ARTIST:Artist
@@ -148,7 +149,7 @@ class TestTraining(unittest.TestCase):
             self.assertEqual(code, 0, out)
             model = root / "models" / "singing_aligner_en.npz"
             changes = sa.load_changes(model, "en")
-            self.assertEqual({p.name for p in model.parent.iterdir()}, {model.name})
+            self.assertEqual({p.name for p in model.parent.iterdir()}, {model.name, LOCK})
         # (the layers that hear the sound are not trained)
         self.assertEqual(set(changes), {"aux.weight", "aux.bias"})
         self.assertIn("50.0 % before, 60.0 % after", out)
@@ -164,7 +165,7 @@ class TestTraining(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             code, _ = self._run(work_folder(folder), hits=[50.0, 50.0])
             self.assertIn("no better", code)
-            self.assertFalse((Path(folder) / "models").exists())
+            self.assertEqual([p.name for p in (Path(folder) / "models").iterdir()], [LOCK])
 
     def test_an_existing_model_is_only_replaced_by_a_better_one(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -172,19 +173,20 @@ class TestTraining(unittest.TestCase):
             model = root / "models" / "singing_aligner_en.npz"
             self.assertEqual(self._run(root, hits=[50.0, 60.0])[0], 0)
             first = model.read_bytes()
-            # the existing one is measured first, then the default one and the new one
+            # measured are the default one, the new one and the existing one
             for new in (55.0, 60.0):
-                code, out = self._run(root, "--seed", "2", hits=[60.0, 50.0, new])
-                self.assertIn("the existing one is kept", code)
+                code, out = self._run(root, "--seed", "2", hits=[50.0, new, 60.0])
+                self.assertEqual(code, tool.KEPT_EXISTING)
+                self.assertIn("the existing one is kept", out)
                 self.assertIn("60.0 % with the existing model", out)
                 self.assertIn("may have been trained on some of these songs", out)
                 self.assertEqual(model.read_bytes(), first)
             # better than the existing one, but not than the default one
-            self.assertIn("no better", self._run(root, "--seed", "2", hits=[40.0, 50.0, 45.0])[0])
+            self.assertIn("no better", self._run(root, "--seed", "2", hits=[50.0, 45.0, 40.0])[0])
             self.assertEqual(model.read_bytes(), first)
-            self.assertEqual(self._run(root, "--seed", "2", hits=[60.0, 50.0, 61.0])[0], 0)
+            self.assertEqual(self._run(root, "--seed", "2", hits=[50.0, 61.0, 60.0])[0], 0)
             self.assertNotEqual(model.read_bytes(), first)
-            self.assertEqual({p.name for p in model.parent.iterdir()}, {model.name})
+            self.assertEqual({p.name for p in model.parent.iterdir()}, {model.name, LOCK})
 
     def test_the_existing_model_itself_is_measured(self):
         measured = []
@@ -197,10 +199,95 @@ class TestTraining(unittest.TestCase):
             root = work_folder(folder)
             self._run(root, hits=[50.0, 60.0])
             with patch.object(tool, "share_of_hits", share):
-                self.assertEqual(self._run(root)[0], 0)
-        existing, default, _new = measured
+                self.assertEqual(self._run(root)[0], tool.KEPT_EXISTING)
+        default, _new, existing = measured
         self.assertFalse(torch.equal(existing["aux.weight"], default["aux.weight"]))
         self.assertTrue(torch.equal(default["aux.weight"], Bundle.get_model().state_dict()["aux.weight"]))
+
+    def test_measured_is_the_file_that_is_written(self):
+        """Not the trained weights, which the 8-bit changes only come close to."""
+        from modules.Speech_Recognition import singing_aligner as sa
+        measured = []
+
+        def share(model, *_args):
+            measured.append({k: v.clone() for k, v in model.state_dict().items()})
+            return float(50 + len(measured))
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = work_folder(folder)
+            with patch.object(tool, "share_of_hits", share):
+                self.assertEqual(self._run(root)[0], 0)
+            loaded = Bundle.get_model()
+            sa.apply_changes(loaded, sa.load_changes(root / "models" / "singing_aligner_en.npz", "en"))
+        for name, weight in loaded.state_dict().items():
+            self.assertTrue(torch.equal(measured[1][name], weight), name)
+
+    def test_the_held_out_songs_are_not_trained_on(self):
+        trained, measured, fit = [], [], tool.fit
+
+        def fitting(model, examples, *args):
+            trained.append({vocal.stem for vocal, _ in examples})
+            return fit(model, examples, *args)
+
+        def share(_model, examples, *_args):
+            measured.append(examples)
+            return float(50 + len(measured))
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = work_folder(folder)
+            with patch.object(tool, "fit", fitting), patch.object(tool, "share_of_hits", share):
+                self._run(root)
+                self._run(root)  # (now with an existing model)
+        self.assertEqual(len(measured), 5)
+        songs = {vocal.stem for vocal, _ in measured[0]}
+        self.assertEqual(len(songs), 2)
+        for examples in measured:
+            self.assertEqual(examples, measured[0])
+        for others in trained:
+            self.assertEqual(others & songs, set())
+            self.assertEqual(len(others | songs), 8)
+
+    def test_one_run_per_model(self):
+        """The lock is that of another process here, and gone when that is killed."""
+        import subprocess
+        code = ("import sys, time; from pathlib import Path; sys.path[:0] = sys.argv[1:3]\n"
+                "import train_singing_aligner as tool\n"
+                "with tool.only_run_for(Path(sys.argv[3])):\n    print('held', flush=True); time.sleep(120)")
+        with tempfile.TemporaryDirectory() as folder:
+            root = work_folder(folder)
+            model = root / "models" / "singing_aligner_en.npz"
+            other = subprocess.Popen([sys.executable, "-c", code, str(REPO / "tools"), str(REPO / "src"), str(model)],
+                                     stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(other.stdout.readline().strip(), "held")
+                left = model.with_name(model.name + ".0123.part")
+                left.write_bytes(b"of the other run")
+                self.assertIn("another run is training", self._run(root, hits=[50.0, 60.0])[0])
+                self.assertTrue(left.exists())
+                self.assertFalse(model.exists())
+                # another model is no conflict
+                self.assertEqual(self._run(root, "--out", str(root / "more"), hits=[50.0, 60.0])[0], 0)
+            finally:
+                other.kill()
+                other.wait()
+                other.stdout.close()
+            self.assertEqual(self._run(root, hits=[50.0, 60.0])[0], 0)
+            self.assertFalse(left.exists())
+            self.assertTrue(model.exists())
+
+    def test_a_disk_without_locks(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("modules.file_lock.try_lock", side_effect=OSError("not supported")):
+            code, out = self._run(work_folder(folder), hits=[50.0, 60.0])
+        self.assertEqual(code, 0)
+        self.assertIn("no lock could be taken", out)
+
+    def test_a_folder_named_like_a_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(tool.model_path(Path(folder) / "m.npz", "en"), Path(folder) / "m.npz")
+            (Path(folder) / "m.npz").mkdir()
+            self.assertEqual(tool.model_path(Path(folder) / "m.npz", "en"),
+                             Path(folder) / "m.npz" / "singing_aligner_en.npz")
 
     def test_an_existing_file_that_is_damaged_is_replaced(self):
         from modules.Speech_Recognition import singing_aligner as sa
@@ -213,7 +300,7 @@ class TestTraining(unittest.TestCase):
             self.assertEqual(model.read_bytes(), b"damaged")
             code, out = self._run(root, hits=[50.0, 60.0])
             self.assertEqual(code, 0, out)
-            self.assertIn("cannot be used and will be replaced", out)
+            self.assertIn("cannot be used and is replaced", out)
             self.assertTrue(sa.load_changes(model, "en"))
 
     def test_an_existing_file_that_cannot_be_read_is_not_replaced(self):
@@ -224,7 +311,8 @@ class TestTraining(unittest.TestCase):
             model = root / "models" / "singing_aligner_en.npz"
             content = model.read_bytes()
             with patch.object(sa, "_read_file", side_effect=PermissionError("locked")):
-                self.assertIn("not replaced", self._run(root, hits=[50.0, 60.0])[0])
+                self.assertRaisesRegex(SystemExit, "not replaced", tool.hits_of_existing, model, "en",
+                                       Bundle, [], DICTIONARY, "cpu")
             with patch("builtins.open", side_effect=PermissionError("locked")), \
                     self.assertRaisesRegex(SystemExit, "not replaced"):
                 tool.check_existing(model, "en")
