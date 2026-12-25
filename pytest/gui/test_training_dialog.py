@@ -205,7 +205,8 @@ class TestWorker(unittest.TestCase):
 
     def test_a_stop_after_the_work_was_done_stops_nothing(self):
         done = [sys.executable, "-c", "print('done')"]
-        for commands, code in (([done], 0), ([done, [sys.executable, "-c", "print('second')"]], -2)):
+        kept = [sys.executable, "-c", "import sys; print('done'); sys.exit(3)"]  # (the existing aligner was better)
+        for commands, code in (([done], 0), ([kept], 3), ([done, [sys.executable, "-c", "print('second')"]], -2)):
             with self.subTest(commands=len(commands)):
                 worker, finished = TrainingWorker(commands, str(REPO)), []
                 worker.finished.connect(finished.append)

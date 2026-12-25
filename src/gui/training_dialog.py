@@ -303,7 +303,7 @@ class TrainingWorker(QObject):
             except (OSError, subprocess.SubprocessError) as e:
                 self.line_output.emit(f"[Error] {e}")
                 exit_code = -1
-            if self._cancelled and not (exit_code == 0 and cmd is self._commands[-1]):
+            if self._cancelled and not (exit_code in (0, ALIGNER_KEPT) and cmd is self._commands[-1]):
                 exit_code = -2  # (a stop that came after the last command had done its work stops nothing)
             if exit_code != 0:
                 break
