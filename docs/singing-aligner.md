@@ -94,7 +94,9 @@ In the GUI: Settings, "Train..." next to "Singing Aligner Models".
 2. The vocals of these songs are separated and stored in the folder `vocals` of
    the work folder (about 20-40 s on a GPU and 4 MB per song). This happens once;
    an interrupted run goes on where it stopped. A stored vocal that is damaged, or
-   not as long as the song was in the extraction, is made again.
+   not as long as the song was in the extraction, is made again. A song whose audio
+   was replaced since the extraction is left out with a message: delete its file in
+   the folder `data` and run the extraction again.
 3. The model is trained: 1000 to 4000 steps by the number of songs, about 5 to
    15 minutes on a GPU with 12 GB (`--steps`; use a smaller `--batch-size` when
    the memory is not enough).

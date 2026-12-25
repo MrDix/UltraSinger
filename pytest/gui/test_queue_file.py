@@ -484,7 +484,7 @@ class TestImport:
         in it could send a file of the conversion elsewhere."""
         good = {"transcriber": "qwen3", "whisper_compute_type": "int8",
                 "language_mode": "manual", "language": "de", "octave_consistency": "all",
-                "pitch_context": "balanced", "format_version": "1.0.0", "linebreak_timing": "usdx", "pitcher": "fcpe",
+                "pitch_context": "off", "format_version": "1.0.0", "linebreak_timing": "usdx", "pitcher": "fcpe",
                 "separator_backend": "demucs", "chart_style": "score",
                 "bpm_override": "120,5", "octave_shift": "-2", "llm_provider_id": "0a1b2c3d"}
         bad = {"transcriber": "../x", "whisper_compute_type": "/../../x", "language_mode": "x",
@@ -541,6 +541,34 @@ class TestImport:
         assert without_duplicates(imported, queue) == ([], 1)
 
 
+class TestStepsWithAModelOfTheRepository:
+    """The model repository is asked with the user's access token: an imported file must
+    not switch on a step that does so and that the user has switched off."""
+
+    OFF = {"disable_singing_aligner": True, "disable_chart_confidence": True, "pitch_context": "off"}
+    ON = {"disable_singing_aligner": False, "disable_chart_confidence": False, "pitch_context": "strong"}
+
+    def _merged(self, tmp_path, own, song, imported):
+        """The configuration a song is converted with, as the queue manager makes it."""
+        path = tmp_path / "queue.json"
+        write_queue_file(path, [_song(settings_overrides=song)])
+        [item], problems = read_queue_file(path, imported=imported)
+        merged = {**_DEFAULTS, **own, **item.settings_overrides}
+        return {key: merged[key] for key in self.OFF}, problems
+
+    def test_an_import_does_not_switch_them_on(self, tmp_path):
+        merged, problems = self._merged(tmp_path, self.OFF, self.ON, imported=True)
+        assert merged == self.OFF
+        assert len(problems) == 3 and all("may only switch this step off" in p for p in problems)
+
+    def test_an_import_switches_them_off(self, tmp_path):
+        assert self._merged(tmp_path, self.ON, self.OFF, imported=True) == (self.OFF, [])
+
+    def test_the_saved_choice_of_the_user_comes_back(self, tmp_path):
+        assert self._merged(tmp_path, self.OFF, self.ON, imported=False) == (self.ON, [])
+        assert self._merged(tmp_path, self.ON, self.OFF, imported=False) == (self.OFF, [])
+
+
 class TestPerSongSettings:
     def test_the_settings_of_the_per_song_dialog_without_secrets(self):
         """A new setting must be sorted in: per-song (in the dialog) or for all songs
@@ -594,9 +622,9 @@ class TestPerSongSettings:
             assert values["octave_shift"].fullmatch(text), text
         from src.gui.models import LLMProvider
         assert values["llm_provider_id"].fullmatch(LLMProvider().id)
-        # Whatever the dialog gives, an imported file may set
+        # Whatever the dialog gives, an imported file may set (but see the test below)
         for key, value in form.collect_config().items():
-            if key in values:
+            if key in values and key not in queue_file._IMPORTED_OFF_ONLY:
                 assert queue_file._checked_setting(key, value, imported=True) == (value, None), key
 
 

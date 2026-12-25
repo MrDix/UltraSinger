@@ -11,7 +11,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import pytest
 
@@ -242,12 +242,14 @@ class TestPitchContextInQueueFiles(unittest.TestCase):
         self.assertIn("pitch_context", queue_file.PER_SONG_SETTINGS)
         self.assertIn("pitch_context_model", queue_file.PER_SONG_SETTINGS)
 
-    def test_an_imported_file_sets_the_strength_but_no_model_file(self):
+    def test_an_imported_file_only_switches_it_off_and_sets_no_model_file(self):
         self.assertEqual(queue_file._checked_setting("pitch_context_model", "C:/x.npz", imported=True)[0], None)
         self.assertEqual(queue_file._checked_setting("pitch_context_model", "C:/x.npz", imported=False),
                          ("C:/x.npz", None))
         for strength in STRENGTH_CHOICES:
             self.assertEqual(queue_file._checked_setting("pitch_context", strength, imported=True),
+                             ("off", None) if strength == "off" else (None, ANY))
+            self.assertEqual(queue_file._checked_setting("pitch_context", strength, imported=False),
                              (strength, None))
         value, why = queue_file._checked_setting("pitch_context", "../x", imported=True)
         self.assertIsNone(value)

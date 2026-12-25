@@ -83,6 +83,15 @@ _NOT_IMPORTED = frozenset({
     "remote_stt_model", "remote_stt_provider", "remote_stt_gemini_model",
 })
 
+# Steps that can take their model from the model repository, which is asked with the
+# user's access token: the value that switches each one off. An imported file may
+# switch them off, but never on.
+_IMPORTED_OFF_ONLY = {
+    "disable_singing_aligner": True,
+    "disable_chart_confidence": True,
+    "pitch_context": "off",
+}
+
 # What an imported file may set for the other per-song text settings: the values
 # the per-song settings dialog offers. Such a text goes into the command line,
 # and the conversion puts some of them into the names of its cache files.
@@ -92,7 +101,7 @@ _IMPORT_VALUES = {
     "language_mode": ("auto", "manual"),
     "language": re.compile(r"[a-z]{2,3}"),
     "octave_consistency": ("model", "all", "off"),
-    "pitch_context": ("off", "balanced", "strong"),
+    "pitch_context": ("off", "balanced", "strong"),  # (see _IMPORTED_OFF_ONLY)
     "format_version": ("0.3.0", "1.0.0", "1.1.0", "1.2.0"),
     "linebreak_timing": ("yass", "usdx", "after_last_note"),
     "pitcher": ("swiftf0", "fcpe"),
@@ -151,6 +160,9 @@ def _checked_setting(key, value, imported: bool):
                                     else fitted in allowed):
         return None, ("not imported (a value the per-song settings do not offer; "
                       "your own setting applies)")
+    if imported and key in _IMPORTED_OFF_ONLY and fitted != _IMPORTED_OFF_ONLY[key]:
+        return None, ("not imported (an imported file may only switch this step off, because it can "
+                      "download a model from your repository; your own setting applies)")
     return fitted, None
 
 

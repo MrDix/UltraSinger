@@ -2,11 +2,12 @@
 
 import contextlib
 import io
+import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import torch
@@ -354,7 +355,7 @@ class TestCachedTranscription(Base):
         def heard(*_args, **_kwargs):
             if align:
                 align()
-            return TranscriptionResult([], "en")
+            return TranscriptionResult([], "en", sa.words_tag("en"), "en")
 
         with patch.object(us.settings, "transcriber", transcriber), \
                 patch.object(us.settings, "skip_cache_transcription", False), \
@@ -464,6 +465,86 @@ class TestCachedTranscription(Base):
             for _ in range(2):  # words of the default model, then the same from the cache
                 self._transcribe("whisper")
                 self.assertEqual(us._singing_aligner_info(), "not used (default model)")
+
+    def _with_whisper(self, configuration, given="de", heard="en", load=None):
+        """Whether a song was transcribed, with real words of Whisper's code: the user gives
+        one language, Whisper reports another. Returns also the info line."""
+        from modules.Speech_Recognition import Whisper
+        audio = os.path.join(self.folder, "a.wav")
+        Path(audio).write_bytes(b"audio")
+        pipeline = Mock()
+        pipeline.transcribe.return_value = {"segments": [], "language": heard}
+        us.singing_aligner.configure(*configuration)
+        with contextlib.ExitStack() as stack:
+            for name, value in (("transcriber", "whisper"), ("skip_cache_transcription", False),
+                                ("force_whisper_cpu", True), ("whisper_align_model", None),
+                                ("language", given), ("singing_aligner", True)):
+                stack.enter_context(patch.object(us.settings, name, value))
+            stack.enter_context(patch.object(Whisper.whisperx, "load_model", return_value=pipeline))
+            stack.enter_context(patch.object(Whisper.whisperx, "load_audio", return_value=np.zeros(16000, "f4")))
+            stack.enter_context(patch.object(Whisper.whisperx, "load_align_model",
+                                             side_effect=load or (lambda **_: (Net(), {}))))
+            stack.enter_context(patch.object(Whisper.whisperx, "align", return_value={"segments": []}))
+            stack.enter_context(patch.object(Whisper, "convert_to_transcribed_data", return_value=[]))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            result = us.transcribe_audio(self.folder, audio)
+            self.assertEqual(result.detected_language, heard)
+            return pipeline.transcribe.call_count, us._singing_aligner_info()
+
+    def test_another_language_than_the_given_one_is_heard(self):
+        """The words are aligned in the given language: its model is what counts."""
+        models = os.path.join(self.folder, "models")
+        os.mkdir(models)
+        write_model(models, "de")
+        on, off, name = (True, models), (False,), sa.file_name("de")
+        cached = f"{name} (words of the cached transcription)"
+        self.assertEqual(self._with_whisper(on), (1, name))
+        self.assertEqual(self._with_whisper(on), (0, cached))
+        # a model of the language that was heard changes nothing
+        write_model(models, "en")
+        self.assertEqual(self._with_whisper(on), (0, cached))
+        # the model is replaced
+        write_model(models, "de", amount=0.02)
+        self.assertEqual(self._with_whisper(on), (1, name))
+        self.assertEqual(self._with_whisper(on), (0, cached))
+        # switched off, and on again
+        self.assertEqual(self._with_whisper(off)[0], 1)
+        self.assertEqual(self._with_whisper(off)[0], 0)
+        self.assertEqual(self._with_whisper(on), (1, name))
+
+    def test_the_english_model_stands_in(self):
+        models = os.path.join(self.folder, "models")
+        os.mkdir(models)
+        for language in ("en", "de"):
+            write_model(models, language)
+
+        def only_english(language_code, **_kwargs):
+            if language_code != "en":
+                raise ValueError("no model")
+            return Net(), {}
+
+        # a language without a model: words of the default model, with every setting
+        default = "not used (default model)"
+        self.assertEqual(self._with_whisper((True, models), "xx", load=only_english), (1, default))
+        self.assertEqual(self._with_whisper((True, models), "xx", load=only_english), (0, default))
+        self.assertEqual(self._with_whisper((False,), "xx", load=only_english)[0], 0)
+        # one whose default model could not be loaded this time: not kept
+        self.assertEqual(self._with_whisper((True, models), "de", load=only_english), (1, default))
+        self.assertEqual(self._with_whisper((True, models), "de"), (1, sa.file_name("de")))
+
+    def test_a_cached_file_without_the_language_of_the_alignment(self):
+        """Then it is the detected one."""
+        write_model(self.folder)
+        path = os.path.join(self.folder, "t.json")
+        for entry, language, taken in (('{}', "en", False), ('{}', "de", True),
+                                       ('{"aligner": "TAG"}', "en", True), ('{"aligner": "TAG"}', "de", False)):
+            with self.subTest(entry=entry, language=language), contextlib.redirect_stdout(io.StringIO()):
+                sa.configure(True, self.folder)
+                data = {"transcribed_data": [], "detected_language": language,
+                        **json.loads(entry.replace("TAG", tag_of("en")))}
+                Path(path).write_text(json.dumps(data), encoding="utf-8")
+                with patch.object(us.settings, "whisper_align_model", None):
+                    self.assertEqual(us._reusable_transcription(path) is not None, taken)
 
     def test_a_cached_file_of_an_earlier_version(self):
         old = TranscriptionResult.from_json('{"transcribed_data": [], "detected_language": "en"}')

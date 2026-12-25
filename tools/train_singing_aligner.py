@@ -74,6 +74,7 @@ TOLERANCE_S, PENALTY = 0.15, 6.0
 LEARNING_RATE = 3e-5
 WARMUP_STEPS = 200
 HIT_S = 0.1  # a word start counts as right within this
+CHANGED_FILE = ".changed_audio.json"  # in the folder of the vocals, see prepare_vocals
 LOCK_WAIT_S = 7 * 24 * 3600  # for the run that prepares the vocals
 REPLACE_TRIES = 40
 KEPT_EXISTING = 3  # exit code: the model already in place is better (read by the GUI's training window)
@@ -183,7 +184,11 @@ def lock_in(folder: Path, name: str, busy: str, wait: bool = False):
                 raise SystemExit(busy) from e
             print(busy, flush=True)
             lock = locked_file(folder / name, LOCK_WAIT_S)
-            lock.__enter__()
+            try:
+                lock.__enter__()
+            except LockTimeout as still:
+                raise SystemExit(f"another run still holds the lock {folder / name}: end it, or start this "
+                                 f"one again later") from still
     except OSError as e:
         raise SystemExit(f"the folder {folder} cannot be locked against other runs ({e}): choose a folder "
                          f"that can be written to, on a disk that supports file locks") from e
@@ -202,7 +207,7 @@ def remove_left_parts(folder: Path, name_pattern: str) -> None:
     """Remove what killed runs left (see ``part_of``) of the files whose whole
     name matches. Only for the holder of the lock of these files."""
     for left in folder.iterdir():
-        if re.fullmatch(name_pattern + r"\.[0-9a-f]{8}\.part", left.name):
+        if re.fullmatch(rf"(?:{name_pattern})" + r"\.[0-9a-f]{8}\.part", left.name):
             with suppress(OSError):
                 left.unlink()
 
@@ -224,52 +229,99 @@ def replace_file(part: Path, target: Path) -> None:
 # Vocals
 # ---------------------------------------------------------------------------
 
-def vocal_is_good(path: Path, duration_s: float | None) -> bool:
-    """Whether the stored vocal can be read to its end (each block of the file has
-    a checksum) and is as long as the song was when it was extracted
-    (``duration_s``, None when that is not known)."""
+def vocal_length(path: Path) -> float | None:
+    """The seconds of a stored vocal, None when there is none or it cannot be read
+    to its end (each block of the file has a checksum)."""
     import soundfile as sf
 
     if not path.is_file():
-        return False
+        return None
     try:
         with sf.SoundFile(str(path)) as f:
             frames = sum(len(block) for block in f.blocks(1 << 18, dtype="int16"))
             good = f.samplerate == SAMPLE_RATE and f.channels == 1 and frames == f.frames > 0
     except (RuntimeError, OSError):
-        return False
-    return good and (duration_s is None or abs(frames / SAMPLE_RATE - duration_s) < 1.0)
+        return None
+    return frames / SAMPLE_RATE if good else None
+
+
+def vocal_is_good(path: Path, duration_s: float | None) -> bool:
+    """Whether the stored vocal is undamaged and as long as the song was when it
+    was extracted (``duration_s``, None when that is not known)."""
+    length = vocal_length(path)
+    return length is not None and (duration_s is None or abs(length - duration_s) < 1.0)
+
+
+def audio_state(song: dict) -> list | None:
+    """What tells whether the audio of a song, or its extraction, is another one than before."""
+    try:
+        stat = os.stat(song["audio"])
+    except OSError:
+        return None
+    return [stat.st_size, stat.st_mtime_ns, song.get("duration")]
+
+
+def read_changed(folder: Path) -> dict:
+    """The songs whose audio is not that of the extraction any more, as an earlier
+    run found out: their ``audio_state`` then."""
+    try:
+        changed = json.loads((folder / CHANGED_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return changed if isinstance(changed, dict) else {}
 
 
 def prepare_vocals(songs: list[dict], folder: Path) -> list[dict]:
     """Store the vocals that are missing or damaged in ``folder`` (mono, 16 kHz,
     lossless). Returns the songs that have a good one. Runs that share the
-    folder do this one after the other, so that none is separated twice."""
+    folder do this one after the other, so that none is separated twice.
+
+    A song whose audio was replaced since the extraction is left out: the times
+    of its chart may not fit the new audio. That shows when its vocal has
+    another length, and is remembered until the audio or the extraction changes."""
     def without(candidates: list[dict]) -> list[dict]:
         return [s for s in candidates if not vocal_is_good(folder / f"{s['id']}.flac", s.get("duration"))]
 
-    missing = without(songs)
+    def not_changed(candidates: list[dict]) -> list[dict]:
+        known = read_changed(folder)
+        return [s for s in candidates if s["id"] not in known or known[s["id"]] != audio_state(s)]
+
+    without_vocal = without(songs)
+    missing = not_changed(without_vocal)
     if missing:
         with lock_in(folder, ".vocals.lock",
                      f"another run is preparing vocals in {folder}: waiting for it", wait=True):
-            remove_left_parts(folder, r".+\.flac")
-            missing = without(missing)
+            remove_left_parts(folder, rf".+\.flac|{re.escape(CHANGED_FILE)}")
+            missing = not_changed(without(missing))
             if missing:
                 print(f"{len(missing)} of {len(songs)} vocals to separate", flush=True)
-                separate_vocals(missing, folder)
-                missing = without(missing)
-    failed = {s["id"] for s in missing}
-    return [s for s in songs if s["id"] not in failed]
+                states = {s["id"]: audio_state(s) for s in missing}
+                done = separate_vocals(missing, folder)
+                changed = {s["id"]: states[s["id"]] for s in without(missing) if s["id"] in done}
+                if changed:
+                    part = part_of(folder / CHANGED_FILE)
+                    part.write_text(json.dumps({**read_changed(folder), **changed}, indent=1), encoding="utf-8")
+                    replace_file(part, folder / CHANGED_FILE)
+        without_vocal = without(without_vocal)
+    left_out = {s["id"] for s in without_vocal}
+    changed = sorted(left_out - {s["id"] for s in not_changed(without_vocal)})
+    if changed:
+        print(f"{len(changed)} songs left out, their audio changed since the extraction: delete their files "
+              f"in {folder.parent / 'data'} and run the extraction again ({', '.join(changed[:20])}"
+              f"{', ...' if len(changed) > 20 else ''})", flush=True)
+    return [s for s in songs if s["id"] not in left_out]
 
 
-def separate_vocals(songs: list[dict], folder: Path) -> None:
-    """Separate the vocals of the songs and store them in ``folder``."""
+def separate_vocals(songs: list[dict], folder: Path) -> set[str]:
+    """Separate the vocals of the songs and store them in ``folder``. Returns the
+    songs that this worked for."""
     import soundfile as sf
     from audio_separator.separator import Separator
 
     from modules.Audio.separation import DEFAULT_AUDIO_SEPARATOR_MODEL
     from modules.Segmentation.features import load_vocal
 
+    done = set()
     tmp = Path(tempfile.mkdtemp(prefix="aligntrain_"))
     try:
         sep = Separator(output_dir=str(tmp), output_format="WAV", sample_rate=44100,
@@ -286,6 +338,7 @@ def separate_vocals(songs: list[dict], folder: Path) -> None:
                 sf.write(str(part), load_vocal(str(next(tmp.glob("vocals*.wav")))), SAMPLE_RATE,
                          format="FLAC", subtype="PCM_16")
                 replace_file(part, target)  # (an interrupted run leaves no cut-off vocal behind)
+                done.add(song["id"])
                 print(f"[{i}/{len(songs)}] {song['id']}: ok", flush=True)
             except Exception as e:  # noqa: BLE001 - one broken song must not stop the run
                 print(f"[{i}/{len(songs)}] {song['id']}: ERROR {e!r}", flush=True)
@@ -294,6 +347,7 @@ def separate_vocals(songs: list[dict], folder: Path) -> None:
                     part.unlink(missing_ok=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    return done
 
 
 def load_examples(songs: list[dict], folder: Path) -> list[tuple[Path, list[Word]]]:

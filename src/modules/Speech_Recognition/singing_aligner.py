@@ -192,7 +192,7 @@ class _Source:
     models: dict = field(default_factory=dict)  # language -> _Model, once it was needed
     used: dict = field(default_factory=dict)  # language -> name of the model that words were aligned with
     cached: dict = field(default_factory=dict)  # the same for the words of a cached transcription
-    failed: set = field(default_factory=set)  # languages whose model could not be applied (no memory)
+    failed: set = field(default_factory=set)  # languages whose model could not be applied (no memory, no default model)
 
 
 _source: _Source | None = None  # None: switched off
@@ -290,6 +290,13 @@ def words_tag(language: str | None, align_model_name: str | None = None) -> str 
     if language in _source.failed:
         return None
     return model.tag if language in _source.used else model.tag + _NOT_APPLIED
+
+
+def stood_in_for(language: str) -> None:
+    """Another model than that of ``language`` aligned some words: the default
+    one of the language could not be loaded."""
+    if _model_of(language, None).tag:
+        _source.failed.add(language)
 
 
 def accept_cached(tag: str, language: str | None, align_model_name: str | None = None) -> bool:

@@ -371,7 +371,8 @@ def transcribe_with_whisper(
         transcribed_data = align_segments(result["segments"], audio, language, device, alignment_model,
                                           keep_numbers)
 
-        return TranscriptionResult(transcribed_data, detected_language)
+        return TranscriptionResult(transcribed_data, detected_language,
+                                   singing_aligner.words_tag(language, alignment_model), language)
     except ValueError as value_error:
         if (
             "Requested float16 compute type, but the target device or backend do not support efficient float16 computation."
@@ -481,6 +482,7 @@ def align_segments(segments: list[dict], audio, language: str, device: str,
                     model_a, metadata = whisperx.load_align_model(
                         language_code="en", device=device, model_name=None
                     )
+                singing_aligner.stood_in_for(language)
             else:
                 print(
                     f"{red_highlighted(f'{ve}')}"

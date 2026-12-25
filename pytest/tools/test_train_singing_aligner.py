@@ -399,7 +399,7 @@ class TestVocals(unittest.TestCase):
 
             def separate(self, audio, custom_output_names):
                 separated.append(audio)
-                if audio == "broken.mp3":
+                if Path(audio).name == "broken.mp3":
                     raise RuntimeError("broken file")
                 sf.write(str(self.folder / "vocals.wav"), np.random.default_rng(0).normal(0, 0.1, 44100 * 5), 44100)
 
@@ -452,7 +452,7 @@ class TestVocals(unittest.TestCase):
         def slowly(songs, folder):
             held.set()
             go.wait(20)
-            separate(songs, folder)
+            return separate(songs, folder)
 
         out = io.StringIO()
         with patch.object(tool, "separate_vocals", slowly), contextlib.redirect_stdout(out):
@@ -472,6 +472,51 @@ class TestVocals(unittest.TestCase):
                 run.join(20)
         self.assertEqual(result, [songs, songs])
         self.assertEqual(self.separated, ["a.mp3", "b.mp3"])
+
+    def test_a_song_with_another_audio_than_in_the_extraction(self):
+        """It is told, and not separated again in each run."""
+        audio = self.folder.parent / "a.mp3"
+        audio.write_bytes(b"the new audio")
+        song = {"id": "a", "audio": str(audio), "duration": 8.0}
+
+        def prepare(**changes):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                return tool.prepare_vocals([{**song, **changes}], self.folder), out.getvalue()
+
+        for runs in (1, 1, 1):  # (separated once)
+            kept, out = prepare()
+            self.assertEqual(kept, [])
+            self.assertIn("1 songs left out, their audio changed since the extraction", out)
+            self.assertIn("run the extraction again (a)", out)
+            self.assertEqual(len(self.separated), runs)
+        # the vocal of the new audio is there already when the extraction was run again
+        self.assertEqual(len(prepare(duration=5.0)[0]), 1)
+        self.assertEqual(len(self.separated), 1)
+        # another audio is another chance
+        audio.write_bytes(b"yet another audio")
+        prepare()
+        self.assertEqual(len(self.separated), 2)
+        # a song that could not be separated is not one with another audio
+        (self.folder / "broken.flac").write_bytes((self.folder / "a.flac").read_bytes())
+        broken = self.folder.parent / "broken.mp3"
+        broken.touch()
+        for _ in range(2):
+            kept, out = prepare(id="broken", audio=str(broken))
+            self.assertEqual(kept, [])
+            self.assertIn("broken: ERROR", out)
+            self.assertNotIn("left out", out)
+
+    def test_the_other_run_never_ends(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(tool, "LOCK_WAIT_S", 0.05), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with tool.lock_in(Path(folder), "x.lock", "busy"):
+                with self.assertRaisesRegex(SystemExit, "another run still holds the lock"):
+                    with tool.lock_in(Path(folder), "x.lock", "busy", wait=True):
+                        pass
+                with self.assertRaisesRegex(SystemExit, "^busy$"):
+                    with tool.lock_in(Path(folder), "x.lock", "busy"):
+                        pass
 
     def test_what_a_killed_run_left(self):
         self.folder.mkdir()
