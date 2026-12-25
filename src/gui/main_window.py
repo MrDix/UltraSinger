@@ -37,7 +37,7 @@ from .queue_file import (
 from .queue_manager import QueueManager
 from .queue_tab import QueueTab
 from .settings_dialog import PerSongSettingsDialog, ReadOnlySettingsDialog
-from .training_dialog import ChartConfidenceTrainingInfo, TrainingWindows
+from .training_dialog import SINGING_ALIGNER, ChartConfidenceTrainingInfo, TrainingWindows
 from .widgets.llm_provider_list import shut_down_model_fetches
 from .widgets.sidebar import Sidebar
 
@@ -240,6 +240,10 @@ class MainWindow(QMainWindow):
         self._training = TrainingWindows(self._config, self)
         self._training.model_ready.connect(self._settings_tab.set_segmentation_model)
         self._training.pitch_context_model_ready.connect(self._settings_tab.set_pitch_context_model)
+        self._training.singing_aligner_model_ready.connect(self._settings_tab.set_singing_aligner_model)
+        self._training.singing_aligner_model_kept.connect(self._settings_tab.offer_singing_aligner_model)
+        self._settings_tab.singing_aligner_not_set.connect(
+            lambda message: self._training.show_status(SINGING_ALIGNER, message))
         self._training.running_changed.connect(self._settings_tab.set_training_running)
         self._training.ended.connect(lambda message: self._queue_tab.append_log(f"[Training] {message}"))
         self._settings_tab.training_requested.connect(self._open_training)

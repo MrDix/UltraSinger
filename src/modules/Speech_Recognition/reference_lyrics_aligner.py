@@ -53,6 +53,7 @@ from modules.Midi.midi_creator import (
     find_nearest_index,
 )
 from modules.Audio.key_detector import quantize_note_to_key
+from modules.Speech_Recognition import singing_aligner
 from modules.Speech_Recognition.lyrics_alignment import (
     ANCHORED_SHARE,
     CONTEXT_S,
@@ -433,6 +434,7 @@ def align_lyrics_to_audio(
                 align_model, align_metadata = whisperx.load_align_model(
                     language_code=language, device=device, model_name=align_model_name,
                 )
+            singing_aligner.adapt(align_model, language, align_model_name)
         except ValueError:
             # No built-in wav2vec2 model exists for this language and no custom
             # model was given -- degrade gracefully to English instead of

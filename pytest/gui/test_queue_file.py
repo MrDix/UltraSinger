@@ -484,7 +484,7 @@ class TestImport:
         in it could send a file of the conversion elsewhere."""
         good = {"transcriber": "qwen3", "whisper_compute_type": "int8",
                 "language_mode": "manual", "language": "de", "octave_consistency": "all",
-                "pitch_context": "balanced", "format_version": "1.0.0", "linebreak_timing": "usdx", "pitcher": "fcpe",
+                "pitch_context": "off", "format_version": "1.0.0", "linebreak_timing": "usdx", "pitcher": "fcpe",
                 "separator_backend": "demucs", "chart_style": "score",
                 "bpm_override": "120,5", "octave_shift": "-2", "llm_provider_id": "0a1b2c3d"}
         bad = {"transcriber": "../x", "whisper_compute_type": "/../../x", "language_mode": "x",
@@ -532,13 +532,70 @@ class TestImport:
         assert added == [imported[1], imported[2], imported[3], imported[5], imported[6]]
 
     def test_reimporting_an_export_adds_nothing_twice(self, tmp_path):
-        """Also for a song with a setting an imported file does not set."""
-        queue = [_song(settings_overrides={"whisper_model": "medium", "language": "de"})]
+        queue = [_song(settings_overrides={"disable_chart_confidence": True, "language": "de"}), _song("https://x.invalid/")]
         path = tmp_path / "exported.json"
         write_queue_file(path, queue)
         imported, _ = read_queue_file(path, imported=True)
-        assert imported[0].settings_overrides == {"language": "de"}
-        assert without_duplicates(imported, queue) == ([], 1)
+        assert without_duplicates(imported, queue) == ([], 2)
+
+    @pytest.mark.parametrize("own", [
+        {"whisper_model": "medium"}, {"singing_aligner_model": "C:/models"}, {"pitch_context": "strong"},
+        {"disable_singing_aligner": False}, {"pitch_context": "off"}, {"llm_api_key_x": "secret"}])
+    def test_a_song_whose_settings_may_differ_is_added(self, tmp_path, own):
+        """A song too many can be removed, a missing one is not noticed."""
+        def imported(settings):
+            path = tmp_path / "queue.json"
+            write_queue_file(path, [_song(settings_overrides=settings)])
+            return read_queue_file(path, imported=True)[0]
+
+        # the waiting song has a setting of its own that the imported one lacks
+        items = imported({})
+        assert without_duplicates(items, [_song(settings_overrides=own)]) == (items, 0)
+        # the imported one had it: it is no duplicate of a song that never had it, nor of the same song
+        items = imported(own)
+        for waiting in ({}, own):
+            same = items[0].settings_overrides == own == waiting
+            written = "llm_api_key_x" not in own  # (never in a file: nothing was left out in the import)
+            expected = 1 if same or (not written and not waiting) else 0
+            assert without_duplicates(items, [_song(settings_overrides=waiting)])[1] == expected, waiting
+
+    def test_what_the_import_left_out_is_known(self, tmp_path):
+        path = tmp_path / "queue.json"
+        for settings, left_out in (({}, False), (None, False), ({"language": None}, False), ({"language": "de"}, False),
+                                   ({"language": "../x"}, True), ({"unknown": 1}, True), (["language"], True)):
+            path.write_text(json.dumps({"version": queue_file.FORMAT_VERSION, "items": [
+                {"input_type": "url", "input_source": "https://x.invalid/", "title": "t",
+                 "settings_overrides": settings}]}), encoding="utf-8")
+            assert [i.settings_left_out for i in read_queue_file(path, imported=True)[0]] == [left_out], settings
+            assert not read_queue_file(path)[0][0].settings_left_out
+
+
+class TestStepsWithAModelOfTheRepository:
+    """The model repository is asked with the user's access token: an imported file must
+    not switch on a step that does so and that the user has switched off."""
+
+    OFF = {"disable_singing_aligner": True, "disable_chart_confidence": True, "pitch_context": "off"}
+    ON = {"disable_singing_aligner": False, "disable_chart_confidence": False, "pitch_context": "strong"}
+
+    def _merged(self, tmp_path, own, song, imported):
+        """The configuration a song is converted with, as the queue manager makes it."""
+        path = tmp_path / "queue.json"
+        write_queue_file(path, [_song(settings_overrides=song)])
+        [item], problems = read_queue_file(path, imported=imported)
+        merged = {**_DEFAULTS, **own, **item.settings_overrides}
+        return {key: merged[key] for key in self.OFF}, problems
+
+    def test_an_import_does_not_switch_them_on(self, tmp_path):
+        merged, problems = self._merged(tmp_path, self.OFF, self.ON, imported=True)
+        assert merged == self.OFF
+        assert len(problems) == 3 and all("may only switch this step off" in p for p in problems)
+
+    def test_an_import_switches_them_off(self, tmp_path):
+        assert self._merged(tmp_path, self.ON, self.OFF, imported=True) == (self.OFF, [])
+
+    def test_the_saved_choice_of_the_user_comes_back(self, tmp_path):
+        assert self._merged(tmp_path, self.OFF, self.ON, imported=False) == (self.ON, [])
+        assert self._merged(tmp_path, self.ON, self.OFF, imported=False) == (self.OFF, [])
 
 
 class TestPerSongSettings:
@@ -594,9 +651,9 @@ class TestPerSongSettings:
             assert values["octave_shift"].fullmatch(text), text
         from src.gui.models import LLMProvider
         assert values["llm_provider_id"].fullmatch(LLMProvider().id)
-        # Whatever the dialog gives, an imported file may set
+        # Whatever the dialog gives, an imported file may set (but see the test below)
         for key, value in form.collect_config().items():
-            if key in values:
+            if key in values and key not in queue_file._IMPORTED_OFF_ONLY:
                 assert queue_file._checked_setting(key, value, imported=True) == (value, None), key
 
 

@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from confidence_test_helpers import stump, tiny_model
+from modules import repository
 from modules.Confidence import model as M
 from modules.Confidence.features import LINE_FEATURES, SONG_FEATURES
 
@@ -216,8 +217,8 @@ class TestModelOfARepository:
             assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) is None
         assert asked.call_count == 1
         fetch.assert_not_called()
-        marker = next(tmp_path.rglob("*" + M.MISSING_SUFFIX))
-        old = time.time() - M.MISSING_TTL_S - 60
+        marker = next(tmp_path.rglob("*" + repository.MISSING_SUFFIX))
+        old = time.time() - repository.MISSING_TTL_S - 60
         os.utime(marker, (old, old))
         with patch("modules.repository.remote_file", side_effect=self._http_error(404)) as asked:
             assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) is None
@@ -226,7 +227,7 @@ class TestModelOfARepository:
     def test_another_token_asks_again(self, tmp_path):
         with patch("modules.repository.remote_file", side_effect=self._http_error(404)):
             assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) is None
-        marker = next(tmp_path.rglob("*" + M.MISSING_SUFFIX))
+        marker = next(tmp_path.rglob("*" + repository.MISSING_SUFFIX))
         assert "tok" not in marker.read_text(encoding="utf-8")  # only a hash of it is kept
         with patch("modules.repository.remote_file", return_value=("0" * 40, 10)) as asked, \
                 patch("modules.repository.fetch_file", return_value="cached.npz"):
@@ -240,7 +241,7 @@ class TestModelOfARepository:
 
         with patch("modules.repository.remote_file", side_effect=self._http_error(404)):
             M.fetch_chart_confidence_model("owner/repo", cache=tmp_path)
-        marker = next(tmp_path.rglob("*" + M.MISSING_SUFFIX))
+        marker = next(tmp_path.rglob("*" + repository.MISSING_SUFFIX))
         future = time.time() + 7 * 24 * 3600
         os.utime(marker, (future, future))
         with patch("modules.repository.remote_file", side_effect=self._http_error(404)) as asked:
@@ -270,7 +271,7 @@ class TestModelOfARepository:
                 assert M.fetch_chart_confidence_model("owner/repo", cache=tmp_path) is None
             fetch.assert_not_called()
         assert capsys.readouterr().out == ""
-        assert not list(tmp_path.rglob("*" + M.MISSING_SUFFIX))
+        assert not list(tmp_path.rglob("*" + repository.MISSING_SUFFIX))
 
     def test_other_trouble_is_left_to_the_cache(self, tmp_path):
         with patch("modules.repository.remote_file", side_effect=self._http_error(403)), \

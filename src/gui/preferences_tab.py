@@ -4,6 +4,7 @@ This replaces the old separate Settings + Preferences tabs.
 """
 
 import logging
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
@@ -84,6 +85,9 @@ class PreferencesTab(QWidget):
     training_requested = Signal(str)
     # "Allow signing in to the video platform" was switched (and saved); MainWindow applies it
     signin_allowed_changed = Signal(bool)
+    # A trained singing aligner was not set as the one to use: why, and what to do.
+    # MainWindow shows it in the training window.
+    singing_aligner_not_set = Signal(str)
     # The settings were saved (with "Save Settings"); MainWindow updates what follows them
     settings_saved = Signal()
 
@@ -624,6 +628,40 @@ class PreferencesTab(QWidget):
         self._conversion_form.set_pitch_context_model(path)
         self._save()
         self.log_message.emit(f"[GUI] Pitch context model set to {path}")
+
+    def _languages_changed_by(self, model: str) -> list[str]:
+        """The other languages whose words would be aligned with another model if the
+        folder of the singing aligner ``model`` was set."""
+        from modules.Speech_Recognition.singing_aligner import languages_changed_by
+
+        config = self._conversion_form.collect_config()
+        return languages_changed_by(model, config["singing_aligner_model"], config["segmentation_model_repo"])
+
+    def set_singing_aligner_model(self, model: str):
+        """Use the folder of the (freshly trained) singing aligner ``model`` and save. The
+        setting stays as it is when that would change the model of another language."""
+        folder = os.path.dirname(model)
+        changed = self._languages_changed_by(model)
+        if changed:
+            current = self._conversion_form.collect_config()["singing_aligner_model"]
+            self.singing_aligner_not_set.emit(
+                f"Singing aligner trained and saved in {folder}, but not in use yet: Singing Aligner Models in "
+                f"the settings stays {current or 'empty'}, because the new folder has another model, or none, for "
+                f"other languages ({', '.join(changed)}). To use the new model, put the files you want for all "
+                f"languages in one folder and choose that folder in the settings.")
+            return
+        self._use_singing_aligner_folder(folder)
+
+    def _use_singing_aligner_folder(self, folder: str):
+        self._conversion_form.set_singing_aligner_model(folder)
+        self._save()
+        self.log_message.emit(f"[GUI] Singing aligner models set to {folder}")
+
+    def offer_singing_aligner_model(self, model: str):
+        """Use the folder of the existing singing aligner ``model`` when none is set and
+        that changes no other language."""
+        if not (self._conversion_form.collect_config()["singing_aligner_model"] or self._languages_changed_by(model)):
+            self._use_singing_aligner_folder(os.path.dirname(model))
 
     def set_training_running(self, kind: str, running: bool):
         """Show on the Train button of ``kind`` whether a training of that kind is running."""

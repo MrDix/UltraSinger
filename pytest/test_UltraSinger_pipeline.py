@@ -7,6 +7,7 @@ import io
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -2114,10 +2115,15 @@ class TestNotesComparedWithTheVocalStem(unittest.TestCase):
         self.assertEqual(self._passes(model="stem.wav", pitch_context="strong", pitch_context_model=__file__),
                          [("freestyle", "stem.wav"), ("refine", "stem.wav"), ("pitch context", "stem.wav")])
 
-    def test_no_pitch_context_unless_it_is_switched_on(self):
-        # a model file alone does nothing
+    def test_the_pitch_context_is_on_with_a_model_file_unless_it_is_switched_off(self):
         names = [name for name, _ in self._passes(model="lead.wav", pitch_context_model=__file__)]
+        self.assertIn("pitch context", names)
+        names = [name for name, _ in self._passes(model="lead.wav", pitch_context="off",
+                                                  pitch_context_model=__file__)]
         self.assertNotIn("pitch context", names)
+
+    def test_the_default_without_a_model_does_not_even_run(self):
+        self.assertNotIn("pitch context", [name for name, _ in self._passes(model="lead.wav")])
 
     def test_no_pitch_context_for_word_based_notes(self):
         names = [name for name, _ in self._passes(pitch_context="strong", pitch_context_model=__file__)]
@@ -2172,7 +2178,7 @@ class TestNotesComparedWithTheVocalStem(unittest.TestCase):
     def test_the_reason_names_the_refit(self):
         out = io.StringIO()
         with patch.object(us.settings, "ptakf_refit", True), patch.object(us.settings, "chart_style", "singable"), \
-                contextlib.redirect_stdout(out):
+                patch.object(us.settings, "pitch_context", "strong"), contextlib.redirect_stdout(out):
             result = us._note_pitches_from_context(_process_data(), "lead.wav", True, notes_refit=True)
         self.assertFalse(result.applied)
         self.assertEqual(result.reason, "the notes are refit to the games' pitch detection (ptAKF refit)")
@@ -2311,12 +2317,88 @@ class TestNotePitchesFromContext(unittest.TestCase):
                                         pitch_context_model=self._model_file(folder))
         self.assertEqual([int(librosa.note_to_midi(note)) for note in notes], [60, 64, 60])
 
-    def test_off_by_default(self):
+    def test_switched_off(self):
         with tempfile.TemporaryDirectory() as folder:
-            notes, out, info = self._convert(pitch_context_model=self._model_file(folder))
+            notes, out, info = self._convert(pitch_context="off", pitch_context_model=self._model_file(folder))
         self.assertEqual(notes, ["C4", "E4", "C4"])
         self.assertNotIn("itch context", out)
         self.assertIn("  Pitch context:            off\n", info)
+
+    def test_balanced_by_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            notes, out, info = self._convert(pitch_context_model=self._model_file(folder))
+        self.assertEqual([int(librosa.note_to_midi(note)) for note in notes], [61, 64, 60])
+        self.assertIn("Pitch context (balanced, model", out)
+        self.assertIn("  Pitch context:            balanced (pitch_context.npz): 1 of 2", info)
+
+    def test_the_default_is_silent_when_it_cannot_apply(self):
+        """Most users have no model for the step, or no segmentation model: the default
+        says nothing on the console, the info file tells why."""
+        with tempfile.TemporaryDirectory() as folder:
+            model = self._model_file(folder)
+            for values, reason in (
+                    ({}, "no pitch context model is set"),
+                    ({"model_notes": False}, "no segmentation model is set"),
+                    ({"model_notes": False, "pitch_context_model": model}, "no segmentation model is set"),
+                    ({"model_notes": False, "pitch_context_model": model, "segmentation_model": "gone.pt"},
+                     "the notes are not from a segmentation model")):
+                with self.subTest(reason=reason, values=list(values)):
+                    notes, out, info = self._convert(**values)
+                    self.assertEqual(notes, ["C4", "E4", "C4"])
+                    self.assertNotIn("itch context not applied", out)
+                    if "segmentation_model" not in values:
+                        self.assertNotIn("musical context", out)
+                    self.assertIn("  Pitch context:            balanced (", info)
+                    self.assertIn(f"not applied ({reason})", info)
+
+    def test_a_model_repository_without_the_model_is_no_message(self):
+        import urllib.error
+
+        missing = urllib.error.HTTPError("https://example.invalid", 404, "x", None, None)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("modules.repository.cache_root", return_value=Path(folder)), \
+                patch("modules.repository.remote_file", side_effect=missing) as asked:
+            with contextlib.redirect_stdout(io.StringIO()) as out, \
+                    patch.object(us.settings, "segmentation_model_repo", "owner/repo"):
+                for _ in range(2):  # the answer is remembered: the repository is asked once
+                    result = us._note_pitches_from_context(_process_data(), "lead.wav", True)
+                self.assertFalse(result.applied)
+                self.assertEqual(out.getvalue(), "")
+                asked.assert_called_once()
+                # asked for, the step tells
+                with patch.object(us.settings, "pitch_context_asked", True):
+                    us._note_pitches_from_context(_process_data(), "lead.wav", True)
+                self.assertIn("pitch context not applied: no model could be had from the repository "
+                              "owner/repo/pitch_context.npz", out.getvalue())
+
+    def test_the_model_of_a_repository_is_told_once_it_is_there(self):
+        """A repository may have no model for the step: the default does not announce it before."""
+        line = "Note pitches from their musical context (balanced): repository owner/repo/pitch_context.npz"
+        with tempfile.TemporaryDirectory() as folder:
+            model = self._model_file(folder)
+            for values, found, told in (({}, None, 0), ({}, model, 1),
+                                        ({"pitch_context_asked": True}, None, 1),
+                                        ({"pitch_context_asked": True}, model, 1),
+                                        ({"pitch_context_model_repo": "owner/repo"}, None, 1)):
+                with self.subTest(values=values, found=bool(found)), \
+                        patch("modules.Pitcher.pitch_context_source.fetch_pitch_context_model", return_value=found):
+                    _, out, info = self._convert(segmentation_model_repo="owner/repo", **values)
+                    self.assertEqual(out.count(line), told)
+                    self.assertEqual("pitch context not applied" in out, bool(values) and not found)
+                    self.assertIn("1 of 2 note pitches moved" if found else "no model could be had", info)
+
+    def test_the_option_makes_a_missing_model_a_message(self):
+        settings = us.init_settings(["-i", "test.mp3", "--pitch_context", "balanced"])
+        self.assertTrue(settings.pitch_context_asked)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            us._note_pitches_from_context(_process_data(), "lead.wav", True)
+        self.assertIn("pitch context not applied: no model file is set", out.getvalue())
+        self.assertFalse(us.init_settings(["-i", "test.mp3"]).pitch_context_asked)
+
+    def test_a_model_file_that_is_gone_is_a_message_for_the_default_too(self):
+        notes, out, _ = self._convert(pitch_context_model=os.path.join("no", "such", "model.npz"))
+        self.assertEqual(notes, ["C4", "E4", "C4"])
+        self.assertIn("pitch context not applied: model file not found", out)
 
     def test_without_a_model_file_the_conversion_says_so_and_goes_on(self):
         for model, reason in ((None, "no model file is set (--pitch_context_model)"),

@@ -213,7 +213,7 @@ groups onto the pinned icon.
   - Per-song settings are kept, API keys and tokens never. An imported file may come from someone else, so it does not set per-song settings that name a program, folder, web address or model, and takes the other settings only with values the per-song settings dialog offers; your own settings apply there.
   - The queue is stored in `~/.ultrasinger/queue.json`. A queue file is read up to its 1000th song. If the GUI cannot read the file, or has to leave songs or settings in it out, it first keeps a copy as `queue.json.<date>-<time>.bak`; a file it cannot read starts an empty queue. If even the copy fails, the GUI tells you and saves the queue only once the copy works: it tries again with every change and when it closes.
 - **Preferences** — Default output folder, LLM/Groq API configuration, the video platform sign-in switch and cookie management.
-- **Model training** — **Train...** next to the Segmentation Model setting trains a [segmentation model](#model-based-note-segmentation---segmentation_model) on your own song library: pick the library, a work folder and the model file and follow the progress; the finished model is set for your conversions automatically. **Train...** next to the Pitch Context Model setting opens a window of its own that trains a [pitch context model](#note-pitches-from-their-musical-context---pitch_context) from the data the segmentation training extracted to the work folder and sets it as Pitch Context Model. One training runs at a time. **Train...** next to the Chart Confidence Model only explains how that model is trained (the app cannot make its training data; see [docs/chart-confidence.md](docs/chart-confidence.md)). Both models learn only from hand-made charts: charts that UltraSinger made are skipped, and a library with too few usable songs is refused (see [Which songs to train on](#which-songs-to-train-on)).
+- **Model training** — **Train...** next to the Segmentation Model setting trains a [segmentation model](#model-based-note-segmentation---segmentation_model) on your own song library: pick the library, a work folder and the model file and follow the progress; the finished model is set for your conversions automatically. **Train...** next to the Pitch Context Model setting opens a window of its own that trains a [pitch context model](#note-pitches-from-their-musical-context---pitch_context) from the data the segmentation training extracted to the work folder and sets it as Pitch Context Model. **Train...** next to the Singing Aligner Models setting trains a [word alignment model for singing](#word-alignment-for-singing---singing_aligner_model) in one language from the same work folder. One training runs at a time. **Train...** next to the Chart Confidence Model only explains how that model is trained (the app cannot make its training data; see [docs/chart-confidence.md](docs/chart-confidence.md)). All of them learn only from hand-made charts: charts that UltraSinger made are skipped, and a library with too few usable songs is refused (see [Which songs to train on](#which-songs-to-train-on)).
 
 > **Note:** The GUI is a native desktop application (Qt). It requires a display and cannot run inside a Docker container. Use the [CLI](#run-cli) for containerized workflows.
 
@@ -304,6 +304,14 @@ _Not all options working now!_
                             Choosing a Whisper model chooses Whisper, unless --transcriber is given too.
     --whisper_align_model   Custom wav2vec2 forced-alignment model from HuggingFace
                             (e.g. --whisper_align_model gigant/romanian-wav2vec2)
+    --singing_aligner_model  Folder with word alignment models fine-tuned on singing, or one such file
+                            (singing_aligner_<language>.npz), made with tools/train_singing_aligner.py (see
+                            docs/singing-aligner.md). They place the words more exactly than the default model,
+                            which knows only speech. No model is shipped. For a language without a file there,
+                            the file of the model repository is used when one is set
+                            (--segmentation_model_repo), else the default model. Not used with
+                            --whisper_align_model.
+    --disable_singing_aligner  Always align the words with the default model.
     --language              Language of the singing (e.g. en, de) for the transcription, the alignment
                             and the hyphenation. Without it the language is detected: by the
                             transcription when it runs (this replaces any earlier guess), else quickly
@@ -366,15 +374,16 @@ _Not all options working now!_
                             melismatic songs with runs and slides. Notes are segmented by pitch stability, then
                             split at word boundaries so each word gets its own note. When lyrics lookup is active,
                             reference lyrics fill remaining placeholder notes. Disabled by default.
-    --pitch_context         off|balanced|strong, default off. With a segmentation model and a pitch context model
+    --pitch_context         off|balanced|strong, default balanced. With a segmentation model and a pitch context model
                             (--pitch_context_model): move single notes by up to two semitones, from the pitch that
                             was sung to the pitch a hand-made chart would write, judged from the note's pitch
                             frames, its neighbour notes and the song's key. balanced moves about one note in eighteen:
                             more notes exactly on the charted pitch, as many within one semitone of it. strong
                             moves about one note in nine: the most exact pitches, a few less within one semitone.
                             The octave of a note stays; freestyle notes and the notes the pitch refinement moved
-                            are never touched. Without a usable model file the conversion says so and goes on
-                            without it.
+                            are never touched. Without a segmentation model or a pitch context model the default
+                            does nothing; when the option is given, the conversion says what is missing and goes
+                            on without the step.
     --pitch_context_model   Path to a trained pitch context model (.npz). Train your own on the hand-made charts of
                             your UltraStar library with tools/train_pitch_context.py (see docs/pitch-context-model.md).
                             No model is shipped. Only used together with --pitch_context balanced or strong. Without
@@ -703,6 +712,18 @@ Example for romanian:
 ```commandline
 -i XYZ --whisper_align_model "gigant/romanian-wav2vec2"
 ```
+
+##### Word alignment for singing (`--singing_aligner_model`)
+
+The word times come from an alignment model that was trained on speech. Sung words are held and slurred, and it misplaces some of them. A model that was trained further on singing places them better: on 100 benchmark songs (72 in English, 14 in German) that it was not trained on, 88 % instead of 85 % of the words start within 0.1 s of the hand-made chart, and half as many are more than a second off. 69 songs got better by more than half a point, 8 got worse.
+
+No model is shipped. Train one per language on your own song library (English, German, French, Spanish or Italian; only English and German are measured) with `tools/train_singing_aligner.py` or in the GUI, see [docs/singing-aligner.md](docs/singing-aligner.md). Name the folder that holds the files, or put them into the root of the [model repository](#model-based-note-segmentation---segmentation_model):
+
+```commandline
+-i XYZ --singing_aligner_model D:\Models
+```
+
+It is used by default when there is a model for the language of the song; otherwise the default model aligns the words as before. Switch it off with `--disable_singing_aligner`. GUI: Settings → Transcription → "Singing Aligner".
 
 Without `--language`, Whisper finds the language of the song before it transcribes, in the first 30 s of the vocal track. An instrumental intro is near silence there, and for that Whisper may name a rare language (Norwegian Nynorsk for three songs in English, on a benchmark of 100 vocal tracks). So when the language found is not one of the languages listed above, it is detected again in the first 30 s of singing, and the song is transcribed in the language found there; on the benchmark, this gave English for the three songs and changed no other song.
 
@@ -1226,12 +1247,13 @@ To share one model between computers, keep it in a (private) GitHub repository a
 -i XYZ --segmentation_model_repo owner/models-repo
 ```
 
-**One repository for the models and the plugins:** the same repository also serves the [pitch context model](#note-pitches-from-their-musical-context---pitch_context), the [chart confidence model](#chart-confidence---chart_confidence_model) and, when you switch that on, plugins. Its layout:
+**One repository for the models and the plugins:** the same repository also serves the [pitch context model](#note-pitches-from-their-musical-context---pitch_context), the [chart confidence model](#chart-confidence---chart_confidence_model), the [word alignment models for singing](#word-alignment-for-singing---singing_aligner_model) and, when you switch that on, plugins. Its layout:
 
 ```
 segmentation.pt                  the segmentation model
 pitch_context.npz                the pitch context model
 chart_confidence.npz             the chart confidence model
+singing_aligner_en.npz           the word alignment model for singing in English (one file per language)
 plugins/my_source.lyrics.py      a plugin: a lyrics source
 plugins/my_source/words.json     a file a plugin ships for itself
 ```
@@ -1255,7 +1277,7 @@ plugins/my_source/words.json     a file a plugin ships for itself
 
 A note of the [segmentation model](#model-based-note-segmentation---segmentation_model) has the pitch that was **sung**: the upper middle of the pitch frames inside it. A hand-made chart writes the pitch the melody **means**, and that is often the semitone next to it: a note sung flat, scooped into or left early still is the note of the scale it belongs to. Of the generated notes that sit one to one on a note of a hand-made chart, 71 % have exactly its pitch and 16 % are one semitone off.
 
-With `--pitch_context`, a second small model moves single notes by up to two semitones. It judges each note from how its pitch frames lie around its pitch, from the two notes before and after it, and from the song as a whole (how often each pitch class is sung, the best-fitting scale, the tuning). Off by default; there are two strengths:
+With `--pitch_context`, a second small model moves single notes by up to two semitones. It judges each note from how its pitch frames lie around its pitch, from the two notes before and after it, and from the song as a whole (how often each pitch class is sung, the best-fitting scale, the tuning). `balanced` is the default; it does nothing (and says nothing) for conversions without a segmentation model or without a pitch context model. `--pitch_context off` switches the step off. There are two strengths:
 
 - `balanced` moves about one note in eighteen. More notes are exactly on the pitch of a hand-made chart, and as many as before within one semitone of it (the tolerance of the games on Medium).
 - `strong` moves about one note in nine. It gains the most exact pitches and gives a little of the agreement within one semitone for them.
@@ -1273,23 +1295,23 @@ Measured on 100 songs with hand-made reference charts, with a model trained on 1
 | Notes moved | 5.6 % | 11.1 % |
 | Songs with more / fewer exact pitches | 92 / 7 | 96 / 4 |
 
-So the step is a trade, not a pure gain: the chart reads more like a hand-made one, while a moved note leaves the pitch that was actually sung, and the original singing scores a little less on it. The game score is the one UltraSinger prints (the games' own pitch detection on the separated vocal). On 25 other songs it drops by 0.1 (Easy), 0.2 (Medium) and 0.1 (Hard) points with `balanced` and by 0.1, 0.4 and 0.2 with `strong`. Convert a song with and without the step and compare.
+So the step is a trade, not a pure gain: the chart reads more like a hand-made one, while a moved note leaves the pitch that was actually sung, and the original singing scores a little less on it. The game score is the one UltraSinger prints (the games' own pitch detection on the separated vocal). On 25 other songs it drops by 0.1 (Easy), 0.2 (Medium) and 0.1 (Hard) points with `balanced` and by 0.1, 0.4 and 0.2 with `strong`. Convert a song with `--pitch_context off` and without it and compare.
 
 No model is shipped. Train your own with **Train...** next to the Pitch Context Model setting (it needs the work folder of a segmentation training, whose **Start Training** extracts the examples) or with `tools/train_pitch_context.py` from the same extracted examples as the segmentation model; it needs no audio and no GPU and takes a few minutes. In the training window, choose where to save the model file under **Model File** (for example `pitch_context.npz` in the work folder). It learns from hand-made charts only, as the segmentation model does (see [Which songs to train on](#which-songs-to-train-on)). Keep the model private.
 
 * 📄 **[Pitch context model documentation](docs/pitch-context-model.md)**
 
 ```commandline
--i XYZ --segmentation_model D:\Models\segmentation.pt --pitch_context balanced --pitch_context_model D:\Models\pitch_context.npz
+-i XYZ --segmentation_model D:\Models\segmentation.pt --pitch_context_model D:\Models\pitch_context.npz
 ```
 
-With a [model repository](#model-based-note-segmentation---segmentation_model) (`--segmentation_model_repo`, GUI: "Model Repository") the pitch context model can come from it as well: without a local model file, the file `pitch_context.npz` in the root of the repository is downloaded with the same access token, cached, and only kept when it arrived complete and loads as a pitch context model. `--pitch_context_model_repo owner/repo[/path/model.npz]` names another file or repository. Without a usable model the conversion says why and goes on without the step.
+With a [model repository](#model-based-note-segmentation---segmentation_model) (`--segmentation_model_repo`, GUI: "Model Repository") the pitch context model can come from it as well: without a local model file, the file `pitch_context.npz` in the root of the repository is downloaded with the same access token, cached, and only kept when it arrived complete and loads as a pitch context model. `--pitch_context_model_repo owner/repo[/path/model.npz]` names another file or repository. A repository without the file is no error: the step is left out. Only when you ask for it (`--pitch_context balanced` or `strong`, or a file or repository of its own) does the conversion say why it cannot use a model.
 
 ```commandline
--i XYZ --segmentation_model_repo owner/models-repo --pitch_context balanced
+-i XYZ --segmentation_model_repo owner/models-repo
 ```
 
-GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and is the last one that changes pitches; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. Without a usable model file, or when anything goes wrong, the conversion says so and keeps the note pitches as they are.
+GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and is the last one that changes pitches; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. When a model file that is set cannot be used, or anything else goes wrong, the conversion says so and keeps the note pitches as they are.
 
 #### Chart Confidence (`--chart_confidence_model`)
 

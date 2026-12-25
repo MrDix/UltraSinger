@@ -56,7 +56,8 @@ class Settings:
     notes_without_lyrics = True  # With a segmentation model: notes in a gap of the lyrics may stay without lyrics (freestyle "~" notes in lines of their own) instead of pulling the next word onto them
     join_held_repeats = True  # Join a "~" note to the note before it when it repeats its pitch without a rest
     lead_vocal_pitch = True  # With a segmentation model: note pitches from a lead-vocal stem (karaoke separation) when it kept most of the singing
-    pitch_context = "off"  # off|balanced|strong: move segmentation-model notes by up to 2 semitones to the pitch their musical context suggests (needs pitch_context_model)
+    pitch_context = "balanced"  # off|balanced|strong: move segmentation-model notes by up to 2 semitones to the pitch their musical context suggests (needs pitch_context_model)
+    pitch_context_asked = False  # --pitch_context was given: say so when the step cannot run (the default cannot for everyone without a model, which is no message)
     pitch_context_model = None  # Path to a trained pitch context model (.npz, see tools/train_pitch_context.py); None = pitch_context.npz of the model repository, if one is set
     pitch_context_model_repo = None  # Repository "owner/repo[/path]" of the pitch context model, when it is not pitch_context.npz in the repository of segmentation_model_repo
     chart_confidence = True  # With a segmentation model and a chart confidence model: rate the finished chart (expected agreement with a hand-made chart, doubtful lines); the chart itself is never changed
@@ -120,6 +121,8 @@ class Settings:
     whisper_model = WhisperModel.LARGE_V2  # Multilingual model tiny|base|small|medium|large-v1|large-v2|large-v3
     # English-only model tiny.en|base.en|small.en|medium.en
     whisper_align_model = None   # Model for other languages from huggingface.co e.g -> "gigant/romanian-wav2vec2"
+    singing_aligner = True  # Align words with a model fine-tuned on singing, for the languages there is one for (else the default model)
+    singing_aligner_model = None  # Folder with such models (singing_aligner_<language>.npz, see tools/train_singing_aligner.py) or one file; None = those of the model repository, if one is set
     whisper_batch_size = None  # None = auto: scaled to GPU VRAM (16 / 8 / 4); set an int to override
     whisper_compute_type = None   # change to "int8" if low on GPU mem (may reduce accuracy)
     keep_numbers = False

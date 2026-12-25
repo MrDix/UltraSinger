@@ -92,9 +92,11 @@ from modules.Pitcher.Pitcher import (
 from modules.Pitcher.pitched_data import PitchedData
 from modules.Pitcher.pitch_change_splitter import split_notes_and_words_at_pitch_changes
 from modules.Pitcher.pitch_context import (
+    DEFAULT_STRENGTH as PITCH_CONTEXT_DEFAULT,
     STRENGTH_CHOICES as PITCH_CONTEXT_STRENGTHS,
     STRENGTH_OFF as PITCH_CONTEXT_OFF,
 )
+from modules.Speech_Recognition import singing_aligner
 from modules.Speech_Recognition.TranscriptionResult import TranscriptionResult
 from modules.Speech_Recognition.hyphenation import (
     hyphenate_each_word,
@@ -265,9 +267,9 @@ def run() -> tuple[str, Score, Score]:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Model-based note segmentation: {os.path.basename(settings.segmentation_model)}')}")
     elif settings.segmentation_model_repo:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Model-based note segmentation: model from repository {settings.segmentation_model_repo}')}")
-    if settings.pitch_context != PITCH_CONTEXT_OFF:
-        pitch_context_model = _pitch_context_model_name() or "no model file set"
-        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Note pitches from their musical context ({settings.pitch_context}): {pitch_context_model}')}")
+    if (settings.pitch_context != PITCH_CONTEXT_OFF and not _pitch_context_cannot_apply()
+            and not _pitch_context_model_optional()):  # (told once the repository had the model)
+        _print_pitch_context_option()
     if settings.repository_plugins:
         if _model_repository():
             print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Plugins from repository {_model_repository()}')}")
@@ -283,9 +285,17 @@ def run() -> tuple[str, Score, Score]:
 
     if settings.chart_confidence and settings.chart_confidence_model:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Chart confidence: {os.path.basename(settings.chart_confidence_model)}')}")
+    if settings.whisper_align_model:
+        pass  # a model of the user's own aligns the words, a singing aligner is not used
+    elif not settings.singing_aligner:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Words are aligned with the default model (no singing aligner)')}")
+    elif settings.singing_aligner_model:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Singing aligner: {os.path.basename(os.path.normpath(settings.singing_aligner_model))}')}")
 
     # (the numbers the steps note about their work are those of this conversion)
     pipeline_numbers.reset()
+    singing_aligner.configure(settings.singing_aligner, settings.singing_aligner_model, _model_repository(),
+                              settings.segmentation_model_token)
 
     # (before anything is downloaded or made)
     lyrics_of_option = _check_lyrics_options()
@@ -1183,7 +1193,7 @@ def run() -> tuple[str, Score, Score]:
     # that was sung to the pitch a hand-made chart would write. The last step
     # that changes pitches: after the octave steps, the refinement and the
     # split at vocal runs, before the golden notes, the chart and the game
-    # score. Off by default.
+    # score. "balanced" by default; without its model nothing happens.
     pitch_context_result = None
     if settings.pitch_context != PITCH_CONTEXT_OFF:
         pitch_context_result = _note_pitches_from_context(
@@ -1335,19 +1345,53 @@ def _stem_pitch_track(process_data: ProcessData, stem_path: str) -> PitchedData 
         # stereo stems that reached the pitch detection far too loud
         cache_path = os.path.join(
             cache_folder, f"swiftf0_separated_{conversion_cache.content_key(stem_path)}.json")
+        pitched_data = None
         if not settings.skip_cache_pitch_detection and check_file_exists(cache_path):
-            with open(cache_path, encoding=FILE_ENCODING) as file:
-                pitched_data = PitchedData.from_json(file.read())
-        else:
+            pitched_data = conversion_cache.read_result(cache_path, PitchedData)
+        if pitched_data is None:
             pitched_data = get_pitch_with_file(stem_path)
-            with open(cache_path, "w", encoding=FILE_ENCODING) as file:
-                file.write(pitched_data.to_json())
+            conversion_cache.write_result(cache_path, pitched_data)
     except (OSError, ValueError, RuntimeError) as e:
         print(f"{ULTRASINGER_HEAD} Warning: no pitch track of {stem_path} ({e}); "
               "the notes are not compared with it")
         pitched_data = None
     process_data.stem_pitch_tracks[stem_path] = pitched_data
     return pitched_data
+
+
+def _singing_aligner_info() -> str:
+    """What the settings info file says about the alignment model for singing."""
+    if not settings.singing_aligner:
+        return "off"
+    if settings.whisper_align_model:
+        return "not used (--whisper_align_model is set)"
+    models = singing_aligner.used_models()
+    models += [f"{name} (words of the cached transcription)" for name in singing_aligner.cached_models()]
+    return ", ".join(models) or "not used (default model)"
+
+
+def _reusable_transcription(path: str) -> TranscriptionResult | None:
+    """The cached transcription at ``path``, unless it cannot be read or its
+    words were aligned with another model than this conversion has for the
+    language of that alignment."""
+    cached = conversion_cache.read_result(path, TranscriptionResult)
+    if cached is None:
+        return None
+    # Results of earlier versions do not tell it: the words are aligned in the given language, if there is one
+    language = cached.aligned_language or settings.language or cached.detected_language
+    if not singing_aligner.accept_cached(cached.aligner, language, settings.whisper_align_model):
+        print(f"{ULTRASINGER_HEAD} The words of the cached transcription were aligned with another model: "
+              f"transcribing again")
+        return None
+    print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached transcribed data")
+    return cached
+
+
+def _write_transcription(path: str, result: TranscriptionResult) -> None:
+    """Keep the transcription for the next conversion, unless its words may be
+    of two alignment models."""
+    if result.aligner is not None:
+        conversion_cache.write_result(path, result)
 
 
 def _model_repository() -> str | None:
@@ -1382,6 +1426,36 @@ def _pitch_context_model_name() -> str | None:
     return f"repository {describe(spec)}" if spec else None
 
 
+def _pitch_context_by_default() -> bool:
+    """Whether the pitch context step is on only because that is the default
+    (``--pitch_context`` was not given)."""
+    return settings.pitch_context == PITCH_CONTEXT_DEFAULT and not settings.pitch_context_asked
+
+
+def _pitch_context_model_optional() -> bool:
+    """Whether the repository of the segmentation model may have a pitch context
+    model or not, and nobody asked for the step: no message without the model."""
+    return (_pitch_context_by_default() and not settings.pitch_context_model
+            and not settings.pitch_context_model_repo)
+
+
+def _print_pitch_context_option() -> None:
+    model = _pitch_context_model_name() or "no model file set"
+    print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} "
+          f"{cyan_highlighted(f'Note pitches from their musical context ({settings.pitch_context}): {model}')}")
+
+
+def _pitch_context_cannot_apply() -> str | None:
+    """Why the pitch context step, on by default, has nothing to work with:
+    no segmentation model or no model of its own is set. None when it has, or
+    when the step was asked for (then it tells what is missing)."""
+    if not _pitch_context_by_default():
+        return None
+    if not (settings.segmentation_model or settings.segmentation_model_repo):
+        return "no segmentation model is set"
+    return None if _pitch_context_model_name() else "no pitch context model is set"
+
+
 def _repository_plugins_dir():
     """The local copy of the plugins folder of the repository (see
     ``modules.repository_plugins``). None unless the user asked for the
@@ -1400,7 +1474,8 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
 
     Only for the notes of the segmentation model: the step is trained and
     measured on their pitches, the upper middle of the pitch frames inside a
-    note. Not for notes the ptAKF refit made (``notes_refit``; the score chart
+    note. When the step is on by default only, not being able to run is no
+    message: most users have no model for it. Not for notes the ptAKF refit made (``notes_refit``; the score chart
     style switches the refit on unless ``--disable_ptakf_refit`` is given):
     their pitches are meant to be the ones the games' pitch detection hears.
     A refit that was asked for but kept the notes as they were (it fails
@@ -1409,13 +1484,17 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
     """
     from modules.Pitcher.pitch_context import PitchContextResult, correct_note_pitches
 
-    reason = None
+    by_default = _pitch_context_by_default()
+    reason = _pitch_context_cannot_apply()
+    if reason:
+        return PitchContextResult(False, reason=reason)
     if not model_segmentation_used:
         reason = "the notes are not from a segmentation model"
     elif notes_refit:
         reason = "the notes are refit to the games' pitch detection (ptAKF refit)"
     if reason:
-        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} pitch context not applied: {reason}")
+        if not by_default:
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} pitch context not applied: {reason}")
         return PitchContextResult(False, reason=reason)
     # A local model file wins; otherwise fetch (or reuse the cached copy of)
     # the model from the repository, if one is set.
@@ -1424,17 +1503,22 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
     if repo_spec:
         from modules.Pitcher.pitch_context_source import fetch_pitch_context_model
 
+        # (the repository of the segmentation model need not have the model of a default)
+        optional = _pitch_context_model_optional()
         try:
-            model_path = fetch_pitch_context_model(repo_spec, settings.segmentation_model_token)
+            model_path = fetch_pitch_context_model(repo_spec, settings.segmentation_model_token, optional=optional)
         except Exception as e:  # noqa: BLE001 - the step is an improvement, never a requirement
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the pitch context model could not be "
                   f"fetched ({e!r})")
             model_path = None
         if not model_path:
             reason = f"no model could be had from the {_pitch_context_model_name()}"
-            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} pitch context not applied: {reason} "
-                  f"- the note pitches stay as they are")
+            if not optional:
+                print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} pitch context not applied: {reason} "
+                      f"- the note pitches stay as they are")
             return PitchContextResult(False, reason=reason)
+        if optional:
+            _print_pitch_context_option()
     # The stem is only pitched for a model file that is there (without one the step says so)
     track = None
     if model_path and os.path.isfile(model_path):
@@ -1759,6 +1843,7 @@ def _write_settings_info_file(
             f.write(f"  Whisper batch size:       {settings.whisper_batch_size}\n")
             f.write(f"  Whisper compute type:     {settings.whisper_compute_type or 'auto'}\n")
             f.write(f"  Whisper align model:      {settings.whisper_align_model or '(default)'}\n")
+            f.write(f"  Singing aligner:          {_singing_aligner_info()}\n")
             f.write(f"  Separator backend:        {settings.separator_backend.value}\n")
             if settings.separator_backend == SeparatorBackend.AUDIO_SEPARATOR:
                 model_name = settings.audio_separator_model.value if hasattr(settings.audio_separator_model, 'value') else settings.audio_separator_model
@@ -3222,10 +3307,10 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
                                                      f"{settings.language}_p{QWEN3_PIECE_SECONDS}_tl_rg_"
                                                      f"kn{int(settings.keep_numbers)}_aligned_{audio_key}.json")
         if not settings.skip_cache_transcription and check_file_exists(qwen3_path):
-            settings.transcriber_used = f"qwen3 ({QWEN3_MODEL})"
-            print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached transcribed data")
-            with open(qwen3_path, encoding=FILE_ENCODING) as file:
-                return TranscriptionResult.from_json(file.read())
+            cached = _reusable_transcription(qwen3_path)
+            if cached is not None:
+                settings.transcriber_used = f"qwen3 ({QWEN3_MODEL})"
+                return cached
         if settings.force_whisper_cpu:
             choice = TranscriberChoice("whisper", reason="--force_whisper_cpu keeps the transcription on the CPU")
         else:
@@ -3243,8 +3328,7 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
                 choice = TranscriberChoice("whisper", reason=str(e))
             if transcription_result is not None:
                 settings.transcriber_used = f"qwen3 ({QWEN3_MODEL})"
-                with open(qwen3_path, "w", encoding=FILE_ENCODING) as file:
-                    file.write(transcription_result.to_json())
+                _write_transcription(qwen3_path, transcription_result)
                 return transcription_result
             # What the attempt left on the GPU; the error, and with it its frames, is gone by now
             release_gpu_memory()
@@ -3258,8 +3342,9 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
     # was found as sung_language finds it (transcriptions in a rare language found in a silent intro are not reused)
     transcription_config = f"whisper_{settings.whisper_model.value}_{whisper_device}_{whisper_align_model_string}_{settings.whisper_batch_size}_{settings.whisper_compute_type}_{settings.language or 'sung'}_vad{settings.vad_onset}_{settings.vad_offset}_nst{settings.no_speech_threshold}_unmuted_kn{int(settings.keep_numbers)}_aligned_{audio_key}"
     transcription_path = os.path.join(cache_folder_path, f"{transcription_config}.json")
-    cached_transcription_available = check_file_exists(transcription_path)
-    if settings.skip_cache_transcription or not cached_transcription_available:
+    if not settings.skip_cache_transcription and check_file_exists(transcription_path):
+        transcription_result = _reusable_transcription(transcription_path)
+    if transcription_result is None:
         transcription_result = transcribe_with_whisper(
             audio_path,
             settings.whisper_model,
@@ -3273,13 +3358,7 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
             vad_offset=settings.vad_offset,
             no_speech_threshold=settings.no_speech_threshold,
         )
-        with open(transcription_path, "w", encoding=FILE_ENCODING) as file:
-            file.write(transcription_result.to_json())
-    else:
-        print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached transcribed data")
-        with open(transcription_path) as file:
-            json = file.read()
-            transcription_result = TranscriptionResult.from_json(json)
+        _write_transcription(transcription_path, transcription_result)
     return transcription_result
 
 
@@ -3416,9 +3495,11 @@ def pitch_audio(
     audio_key = conversion_cache.content_key(process_data_paths.processing_audio_path)
     pitching_config = f"{settings.pitcher}_{settings.ignore_audio}_aligned_{audio_key}"
     pitched_data_path = os.path.join(process_data_paths.cache_folder_path, f"{pitching_config}.json")
-    cache_available = check_file_exists(pitched_data_path)
+    pitched_data = None
+    if not settings.skip_cache_pitch_detection and check_file_exists(pitched_data_path):
+        pitched_data = conversion_cache.read_result(pitched_data_path, PitchedData)
 
-    if settings.skip_cache_pitch_detection or not cache_available:
+    if pitched_data is None:
         if settings.pitcher == "fcpe":
             from modules.Pitcher.Pitcher import get_pitch_with_file_fcpe
             pitched_data = get_pitch_with_file_fcpe(
@@ -3429,14 +3510,9 @@ def pitch_audio(
                 process_data_paths.processing_audio_path
             )
 
-        pitched_data_json = pitched_data.to_json()
-        with open(pitched_data_path, "w", encoding=FILE_ENCODING) as file:
-            file.write(pitched_data_json)
+        conversion_cache.write_result(pitched_data_path, pitched_data)
     else:
         print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached pitch data")
-        with open(pitched_data_path) as file:
-            json = file.read()
-            pitched_data = PitchedData.from_json(json)
 
     return pitched_data
 
@@ -3621,6 +3697,12 @@ def init_settings(argv: list[str]) -> Settings:
                 sys.exit(1)
         elif opt in ("--whisper_align_model"):
             settings.whisper_align_model = arg
+        elif opt == "--disable_singing_aligner":
+            settings.singing_aligner = False
+        elif opt == "--singing_aligner_model":
+            # A missing path is not fatal: the words are aligned with the default model
+            # and a warning tells (e.g. a stale path in a saved GUI config).
+            settings.singing_aligner_model = arg or None
         elif opt in ("--whisper_batch_size"):
             if arg.strip().lower() == "auto":
                 settings.whisper_batch_size = None
@@ -3793,6 +3875,7 @@ def init_settings(argv: list[str]) -> Settings:
                       f"Use: {blue_highlighted(', '.join(PITCH_CONTEXT_STRENGTHS))}")
                 sys.exit(1)
             settings.pitch_context = arg.strip().lower()
+            settings.pitch_context_asked = True
         elif opt == "--pitch_context_model":
             # A missing file is not fatal: the step warns and leaves the note pitches
             # as they are (e.g. a stale path in a saved GUI config).
@@ -4027,6 +4110,8 @@ def arg_options():
         "whisper=",
         "transcriber=",
         "whisper_align_model=",
+        "disable_singing_aligner",
+        "singing_aligner_model=",
         "whisper_batch_size=",
         "whisper_compute_type=",
         "vad_onset=",

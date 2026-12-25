@@ -230,8 +230,9 @@ class ConversionSettingsForm(QWidget):
     # selector; the host (PreferencesTab) scrolls to its provider section.
     manage_providers_requested = Signal()
     # Emitted by "Train..." next to the Segmentation Model, the Pitch Context
-    # Model and the Chart Confidence Model, with what to train ("segmentation",
-    # "pitch_context" or "chart_confidence"). Only shown with allow_training,
+    # Model, the Chart Confidence Model and the Singing Aligner Models, with what
+    # to train ("segmentation", "pitch_context", "chart_confidence" or
+    # "singing_aligner"). Only shown with allow_training,
     # i.e. on the Settings page, not in per-song dialogs.
     training_requested = Signal(str)
 
@@ -246,6 +247,8 @@ class ConversionSettingsForm(QWidget):
         self._main_layout.setContentsMargins(0, 0, 0, 0)
         self._main_layout.setSpacing(4)
 
+        # "Train..." buttons by what they train (only on the Settings page)
+        self._train_buttons: dict[str, QPushButton] = {}
         self._title_note: QLineEdit | None = None
         if self._per_song:
             self._build_song_section()
@@ -358,6 +361,41 @@ class ConversionSettingsForm(QWidget):
                      "Enter a HuggingFace model ID. Leave empty to use the built-in model.",
                      reset_callback=lambda: self._align_model.setText(
                          _DEFAULTS["whisper_align_model"]))
+
+        self._singing_aligner = ToggleSwitch(
+            checked=not self._config.get("disable_singing_aligner", False)
+        )
+        card.add_toggle_row("Singing Aligner", self._singing_aligner,
+                            "Place the words with an alignment model that was trained further on "
+                            "singing, for the languages there is one for (see Singing Aligner Models "
+                            "below). The built-in model knows only speech and misplaces some held or "
+                            "slurred words. On by default; without a model for the song's language the "
+                            "built-in model is used. A Custom Align Model is used in its place.",
+                            reset_callback=lambda: self._singing_aligner.setChecked(
+                                not _DEFAULTS["disable_singing_aligner"]))
+        self._singing_aligner_model = QLineEdit()
+        self._singing_aligner_model.setPlaceholderText(
+            "Optional: folder with trained models; empty = from the Model Repository")
+        self._singing_aligner_model.setText(self._config.get("singing_aligner_model", ""))
+        aligner_row = QHBoxLayout()
+        aligner_row.setContentsMargins(0, 0, 0, 0)
+        aligner_row.addWidget(self._singing_aligner_model, 1)
+        aligner_browse = QPushButton("Browse")
+        aligner_browse.setToolTip("Pick the folder with the trained alignment models.")
+        aligner_browse.clicked.connect(lambda: self._browse_folder(self._singing_aligner_model))
+        aligner_row.addWidget(aligner_browse)
+        self._add_train_button(aligner_row, "singing_aligner")
+        aligner_container = QWidget()
+        aligner_container.setLayout(aligner_row)
+        card.add_row("Singing Aligner Models", aligner_container,
+                     "Folder with the trained models, one file per language "
+                     "(singing_aligner_en.npz, singing_aligner_de.npz, ...). No model is shipped: "
+                     "train your own on your UltraStar song library with Train... next to this field "
+                     "on the Settings page or with tools/train_singing_aligner.py (see "
+                     "docs/singing-aligner.md). For a language without a file here, the file in the "
+                     "root of the Model Repository is used, if one is set.",
+                     reset_callback=lambda: self._singing_aligner_model.setText(
+                         _DEFAULTS["singing_aligner_model"]))
 
         # VAD / ASR thresholds (tuned for singing)
         self._vad_onset = _NoScrollDoubleSpinBox()
@@ -970,8 +1008,6 @@ class ConversionSettingsForm(QWidget):
             lambda: self._browse_file(self._segmentation_model, "Segmentation model (*.pt)")
         )
         seg_row.addWidget(seg_browse)
-        # "Train..." buttons by what they train (only on the Settings page)
-        self._train_buttons: dict[str, QPushButton] = {}
         self._add_train_button(seg_row, "segmentation")
         seg_container = QWidget()
         seg_container.setLayout(seg_row)
@@ -992,7 +1028,8 @@ class ConversionSettingsForm(QWidget):
             "network access the cached copy is used. A local Segmentation Model "
             "file is used in the place of the one of the repository. The same "
             "repository serves the pitch context model (the file pitch_context.npz "
-            "in its root, when no local Pitch Context Model file is set) and, with "
+            "in its root, when no local Pitch Context Model file is set), the singing "
+            "aligner models (singing_aligner_en.npz and so on) and, with "
             "Repository Plugins switched on, the plugins in its folder plugins."
         )
         self._segmentation_model_repo = QLineEdit()
@@ -1049,8 +1086,8 @@ class ConversionSettingsForm(QWidget):
             "tools/train_pitch_context.py, from the examples a segmentation model "
             "training has extracted to its work folder (see "
             "docs/pitch-context-model.md). Leave empty to use the file "
-            "pitch_context.npz of the Model Repository, if one is set. Only used when "
-            "Pitch Context is set to Balanced or Strong."
+            "pitch_context.npz of the Model Repository, if one is set. Not used when "
+            "Pitch Context is Off."
         )
         self._pitch_context_model = QLineEdit()
         self._pitch_context_model.setPlaceholderText(
@@ -1082,7 +1119,7 @@ class ConversionSettingsForm(QWidget):
                      "a hand-made chart would write. A note sung flat, scooped into or left "
                      "early still is the note of the scale it belongs to; the model judges "
                      "that from the note's pitch frames, the notes around it and the song's "
-                     "key. 'Off' (default): the notes keep the sung pitch. 'Balanced': moves "
+                     "key. 'Off': the notes keep the sung pitch. 'Balanced' (default): moves "
                      "about one note in eighteen; more notes are exactly on the pitch of a "
                      "hand-made chart, as many as before within one semitone of it. 'Strong': "
                      "moves about one note in nine; the most notes exactly on the charted "
@@ -1090,8 +1127,9 @@ class ConversionSettingsForm(QWidget):
                      "Medium). The singer's own game score drops a little with both, more "
                      "with 'Strong'. A note keeps its octave; freestyle notes are never "
                      "touched, nor the notes the pitch refinement moved to the tone the "
-                     "games' pitch detection hears. Without a usable model file the "
-                     "conversion says so and goes on without it.",
+                     "games' pitch detection hears. Without a Segmentation Model or a "
+                     "Pitch Context Model, 'Balanced' does nothing; 'Strong' says "
+                     "that the model is missing.",
                      reset_callback=lambda: self._set_pitch_context(_DEFAULTS["pitch_context"]))
 
         self._chart_confidence = ToggleSwitch(
@@ -2070,6 +2108,10 @@ class ConversionSettingsForm(QWidget):
         """Set the Pitch Context Model file (e.g. after training one)."""
         self._pitch_context_model.setText(path or "")
 
+    def set_singing_aligner_model(self, path: str):
+        """Set the folder of the Singing Aligner Models (e.g. after training one)."""
+        self._singing_aligner_model.setText(path or "")
+
     # The tooltip of each "Train..." button while nothing of its kind is trained
     _TRAIN_TOOLTIPS = {
         "segmentation": "Train a segmentation model on your own UltraStar song library. The "
@@ -2077,6 +2119,11 @@ class ConversionSettingsForm(QWidget):
         "pitch_context": "Train a pitch context model from the examples a segmentation model "
                          "training has extracted to its work folder. The finished model is set "
                          "as Pitch Context Model automatically.",
+        "singing_aligner": "Train a word alignment model for singing from the songs a segmentation "
+                           "model training has extracted to its work folder. The folder of the "
+                           "finished model is set here automatically, unless that would "
+                           "change the model of another language. A model that is already there "
+                           "is only replaced by a better one.",
         "chart_confidence": "How a chart confidence model is trained, and why the app has no "
                             "training for it.",
     }
@@ -2179,8 +2226,9 @@ class ConversionSettingsForm(QWidget):
             self._remote_stt_provider.findData(remote_stt_provider_choice(value)))
 
     def _set_pitch_context(self, value) -> None:
-        # A value the setting does not offer (e.g. from a hand-edited config) shows as Off
-        index = self._pitch_context.findData(value)
+        # A value the setting does not offer (e.g. from a hand-edited config) shows as Off,
+        # none as the default, as the conversion takes them (UltraSingerRunner)
+        index = self._pitch_context.findData(value or _DEFAULTS["pitch_context"])
         self._pitch_context.setCurrentIndex(index if index >= 0 else 0)
 
     def _load_lyrics_file(self):
@@ -2222,6 +2270,8 @@ class ConversionSettingsForm(QWidget):
             "whisper_compute_type": "" if self._whisper_compute.currentText() == "auto"
                                      else self._whisper_compute.currentText(),
             "whisper_align_model": self._align_model.text(),
+            "disable_singing_aligner": not self._singing_aligner.isChecked(),
+            "singing_aligner_model": self._singing_aligner_model.text().strip(),
             "vad_onset": self._vad_onset.value(),
             "vad_offset": self._vad_offset.value(),
             "no_speech_threshold": self._no_speech_threshold.value(),

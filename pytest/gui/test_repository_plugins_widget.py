@@ -148,9 +148,11 @@ class TestPitchContextModelOfTheRepository(unittest.TestCase):
         runner = UltraSingerRunner()
         for more in ({"pitch_context": "balanced", "pitch_context_model": "D:/Models/pc.npz"},
                      {"pitch_context": "off", "pitch_context_model": ""}):
-            # (the chart confidence is off: its model would come from the repository as well)
+            # (the chart confidence and the singing aligner are off: their models would come
+            # from the repository as well)
             config = {"segmentation_model": "m.pt", "segmentation_model_repo": "owner/repo",
-                      "segmentation_model_token": "tok", "disable_chart_confidence": True, **more}
+                      "segmentation_model_token": "tok", "disable_chart_confidence": True,
+                      "disable_singing_aligner": True, **more}
             with self.subTest(more=more):
                 self.assertNotIn("--segmentation_model_repo", runner.build_args(config, "test.mp3"))
                 self.assertEqual(runner.build_env(config), {})
@@ -158,10 +160,12 @@ class TestPitchContextModelOfTheRepository(unittest.TestCase):
     def test_the_settings_as_they_were_before(self):
         # a repository for the segmentation model and a local pitch context model file, the step off
         config = ConversionSettingsForm({"segmentation_model_repo": "MyAccount/my-models",
+                                         "pitch_context": "off",
                                          "pitch_context_model": "D:/Models/pitch_context.npz"}).collect_config()
         args = UltraSingerRunner().build_args(config, "test.mp3")
         self.assertEqual(args[args.index("--segmentation_model_repo") + 1], "MyAccount/my-models")
-        for option in ("--repository_plugins", "--pitch_context", "--pitch_context_model",
+        self.assertEqual(args[args.index("--pitch_context") + 1], "off")
+        for option in ("--repository_plugins", "--pitch_context_model",
                        "--pitch_context_model_repo", "--segmentation_model_token"):
             self.assertNotIn(option, args)
         self.assertEqual(UltraSingerRunner().build_env(config), {})
@@ -207,12 +211,12 @@ class TestConversionTakesTheModelOfTheRepository(unittest.TestCase):
             result, model, fetch, _ = self._step(cached, segmentation_model_repo="owner/repo/models/v2.pt",
                                                  segmentation_model_token="tok")
         self.assertEqual((result, model), ("result", cached))
-        fetch.assert_called_once_with("owner/repo", "tok")
+        fetch.assert_called_once_with("owner/repo", "tok", optional=True)
 
     def test_a_reference_of_its_own(self):
         _, _, fetch, _ = self._step("cached.npz", segmentation_model_repo="owner/repo",
                                     pitch_context_model_repo="other/models/pc/v3.npz")
-        fetch.assert_called_once_with("other/models/pc/v3.npz", None)
+        fetch.assert_called_once_with("other/models/pc/v3.npz", None, optional=False)
 
     def test_a_local_model_file_wins(self):
         result, model, fetch, _ = self._step("cached.npz", segmentation_model_repo="owner/repo",
@@ -221,12 +225,15 @@ class TestConversionTakesTheModelOfTheRepository(unittest.TestCase):
         fetch.assert_not_called()
 
     def test_without_a_repository_as_before(self):
-        result, model, fetch, _ = self._step("cached.npz")
+        result, model, fetch, _ = self._step("cached.npz", pitch_context="strong")
         self.assertEqual((result, model), ("result", None))
         fetch.assert_not_called()
 
     def test_no_usable_model_and_the_conversion_goes_on(self):
-        result, model, fetch, out = self._step(None, segmentation_model_repo="owner/repo")
+        result, _, _, out = self._step(None, segmentation_model_repo="owner/repo")
+        self.assertFalse(result.applied)
+        self.assertEqual(out, "")  # (on by default: no message)
+        result, model, fetch, out = self._step(None, segmentation_model_repo="owner/repo", pitch_context="strong")
         fetch.assert_called_once()
         self.assertIsNone(model)  # the step did not run
         self.assertFalse(result.applied)

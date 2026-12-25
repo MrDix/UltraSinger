@@ -17,8 +17,10 @@ import secrets
 import shutil
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
+from modules.console_colors import ULTRASINGER_HEAD, gold_highlighted
 from modules.os_helper import utf16_prefix
 
 # Name ending of the cache folders
@@ -36,6 +38,8 @@ NAME_CHARS = 40
 # inputs never share a key. The longest path in a cache folder stays that of the
 # separated stems, which have no key in their path.
 KEY_CHARS = 16
+# How often a cache file that another program has open is tried to be replaced (5 s in all)
+REPLACE_TRIES, REPLACE_PAUSE_S = 21, 0.25
 
 
 def default_root() -> Path:
@@ -72,6 +76,48 @@ def content_key(path: str) -> str:
     audio: of another song, separation, or denoising."""
     with open(path, "rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()[:KEY_CHARS]
+
+
+def write_result(path: str, result) -> None:
+    """Keep the result of a step (a ``dataclass_json`` object) in the file
+    ``path``. The file is replaced in one step: a conversion that is cancelled
+    meanwhile leaves the old one or none, never half of the new one.
+
+    The conversion goes on without the file when it cannot be written (the
+    disk is full, another program keeps the old one open): that is only a
+    warning. An old file then stays; it is still what its name and its content
+    say (made from the audio of that key, aligned with the model it names)."""
+    # (a short name: the path must not get longer than that of the file)
+    part = os.path.join(os.path.dirname(path), f"{secrets.token_hex(4)}.part")
+    try:
+        with open(part, "w", encoding="utf-8") as file:
+            file.write(result.to_json())
+        for tries_left in reversed(range(REPLACE_TRIES)):
+            try:
+                os.replace(part, path)
+                break
+            except PermissionError:  # on Windows while e.g. a virus scanner reads the old file
+                if not tries_left:
+                    raise
+                time.sleep(REPLACE_PAUSE_S)
+    except OSError as e:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the cache file {os.path.basename(path)} "
+              f"cannot be written ({e.strerror or type(e).__name__}): the conversion goes on without it")
+    finally:
+        with suppress(OSError):
+            os.remove(part)  # (only there when it did not become the file)
+
+
+def read_result(path: str, result_type):
+    """The result of a step that :func:`write_result` kept in ``path``. None,
+    with a message, when the file cannot be read: the step is then done again."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            return result_type.from_json(file.read())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the cache file {os.path.basename(path)} "
+              f"cannot be read ({type(e).__name__}): this step is done again")
+        return None
 
 
 def create_in_song_folder(song_folder: str) -> str:

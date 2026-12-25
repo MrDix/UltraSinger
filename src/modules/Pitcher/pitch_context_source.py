@@ -46,10 +46,13 @@ def _check_loads(file: Path) -> None:
         raise ValueError(f"the downloaded file is not a pitch context model ({type(e).__name__})") from e
 
 
-def fetch_pitch_context_model(spec: str, token: str | None = None, cache: Path | None = None) -> str | None:
+def fetch_pitch_context_model(spec: str, token: str | None = None, cache: Path | None = None,
+                              optional: bool = False) -> str | None:
     """Local path of the (cached) model from repository ``spec``, or ``None``
     (see ``modules.repository.fetch_file``). The cached copy is one of its
-    own, also for a file that was fetched as a segmentation model before."""
-    return repository.fetch_file(spec, DEFAULT_MODEL_FILE, "pitch context model",
-                                 check=lambda file: _check_loads(file), token=token, cache=cache,
-                                 kind=CACHE_KIND)
+    own, also for a file that was fetched as a segmentation model before.
+    ``optional``: a repository without the file is no warning (the step is on
+    by default, see ``modules.repository.fetch_optional_file``)."""
+    fetch = repository.fetch_optional_file if optional else repository.fetch_file
+    return fetch(spec, DEFAULT_MODEL_FILE, "pitch context model", check=lambda file: _check_loads(file),
+                 token=token, cache=cache, kind=CACHE_KIND)

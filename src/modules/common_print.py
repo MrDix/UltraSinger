@@ -65,6 +65,14 @@ def print_help() -> None:
     --whisper_align_model   Custom wav2vec2 forced-alignment model from HuggingFace.
                             Useful for languages where the default model performs poorly.
                             Example: --whisper_align_model gigant/romanian-wav2vec2
+    --singing_aligner_model  Folder with word alignment models fine-tuned on singing, or one such file
+                            (singing_aligner_<language>.npz), made with tools/train_singing_aligner.py (see
+                            docs/singing-aligner.md). They place the words more exactly than the default model,
+                            which knows only speech. No model is shipped. For a language without a file there,
+                            the file of the model repository is used when one is set
+                            (--segmentation_model_repo), else the default model. Not used with
+                            --whisper_align_model.
+    --disable_singing_aligner  Always align the words with the default model.
     --language              Language of the singing (e.g. en, de) for the transcription, the alignment
                             and the hyphenation. Without it the language is detected: by the
                             transcription when it runs (this replaces any earlier guess), else quickly
@@ -172,15 +180,16 @@ def print_help() -> None:
                             singing; this avoids charting harmonies or backing vocals. Use this flag to take the
                             pitches from the full vocal stem instead (saves the extra separation, e.g. on a CPU).
                             The separation is skipped when the GPU has less than about 2.5 GB free.
-    --pitch_context         off|balanced|strong, default off. With a segmentation model and a pitch context model
+    --pitch_context         off|balanced|strong, default balanced. With a segmentation model and a pitch context model
                             (--pitch_context_model): move single notes by up to two semitones, from the pitch that
                             was sung to the pitch a hand-made chart would write, judged from the note's pitch
                             frames, its neighbour notes and the song's key. balanced moves about one note in eighteen:
                             more notes exactly on the charted pitch, as many within one semitone of it. strong
                             moves about one note in nine: the most exact pitches, a few less within one semitone.
                             The octave of a note stays; freestyle notes and the notes the pitch refinement moved
-                            are never touched. Without a usable model file the conversion says so and goes on
-                            without it.
+                            are never touched. Without a segmentation model or a pitch context model the default
+                            does nothing; when the option is given, the conversion says what is missing and goes
+                            on without the step.
     --pitch_context_model   Path to a trained pitch context model (.npz). Train your own on your UltraStar library
                             with tools/train_pitch_context.py (see docs/pitch-context-model.md). No model is shipped.
                             Only used together with --pitch_context balanced or strong. Without it, the
