@@ -69,7 +69,7 @@ uv run python src/UltraSinger.py -i "song.mp3" --singing_aligner_model D:/Models
   model, which is still downloaded: the file holds only the changes to it.
 * A cached transcription whose words were aligned with another model file is
   made again. One whose words the default model aligned, because the file did not
-  fit it, is kept as such.
+  fit it, is kept as such. A cached file that cannot be read is made again as well.
 
 GUI: Settings, Transcription, "Singing Aligner" (on or off) and "Singing Aligner
 Models" (the folder). The settings info file (`--write_settings_info`) names the
@@ -86,7 +86,10 @@ uv run python tools/train_segmentation.py extract D:/Songs D:/SegTrain
 uv run python tools/train_singing_aligner.py D:/SegTrain --language en --out D:/Models
 ```
 
-In the GUI: Settings, "Train..." next to "Singing Aligner Models".
+In the GUI: Settings, "Train..." next to "Singing Aligner Models". The folder of the
+finished model is set there. If the folder that was set has models of other languages
+that the new one lacks, it stays set, and the training window says so: put the files of
+all languages in one folder and choose that one.
 
 1. The songs of the language are chosen by the words of their charts. Charts
    that UltraSinger made, and charts that do not fit their vocal, are left out.
@@ -94,9 +97,12 @@ In the GUI: Settings, "Train..." next to "Singing Aligner Models".
 2. The vocals of these songs are separated and stored in the folder `vocals` of
    the work folder (about 20-40 s on a GPU and 4 MB per song). This happens once;
    an interrupted run goes on where it stopped. A stored vocal that is damaged, or
-   not as long as the song was in the extraction, is made again. A song whose audio
-   was replaced since the extraction is left out with a message: delete its file in
-   the folder `data` and run the extraction again.
+   made from another audio file than the song has now, is made again (the file
+   `vocals/.sources.json` notes the size and time of each audio file). A song whose
+   audio has another length than in the extraction is left out with a message: delete
+   its file in the folder `data` and run the extraction again. Do the same when you
+   replace an audio file by another recording of the same length: the tool cannot see
+   that the chart was shifted for the old one.
 3. The model is trained: 1000 to 4000 steps by the number of songs, about 5 to
    15 minutes on a GPU with 12 GB (`--steps`; use a smaller `--batch-size` when
    the memory is not enough).

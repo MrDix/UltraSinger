@@ -1345,13 +1345,12 @@ def _stem_pitch_track(process_data: ProcessData, stem_path: str) -> PitchedData 
         # stereo stems that reached the pitch detection far too loud
         cache_path = os.path.join(
             cache_folder, f"swiftf0_separated_{conversion_cache.content_key(stem_path)}.json")
+        pitched_data = None
         if not settings.skip_cache_pitch_detection and check_file_exists(cache_path):
-            with open(cache_path, encoding=FILE_ENCODING) as file:
-                pitched_data = PitchedData.from_json(file.read())
-        else:
+            pitched_data = conversion_cache.read_result(cache_path, PitchedData)
+        if pitched_data is None:
             pitched_data = get_pitch_with_file(stem_path)
-            with open(cache_path, "w", encoding=FILE_ENCODING) as file:
-                file.write(pitched_data.to_json())
+            conversion_cache.write_result(cache_path, pitched_data)
     except (OSError, ValueError, RuntimeError) as e:
         print(f"{ULTRASINGER_HEAD} Warning: no pitch track of {stem_path} ({e}); "
               "the notes are not compared with it")
@@ -1372,11 +1371,14 @@ def _singing_aligner_info() -> str:
 
 
 def _reusable_transcription(path: str) -> TranscriptionResult | None:
-    """The cached transcription at ``path``, unless its words were aligned with
-    another model than this conversion has for the language of that alignment."""
-    with open(path, encoding=FILE_ENCODING) as file:
-        cached = TranscriptionResult.from_json(file.read())
-    language = cached.aligned_language or cached.detected_language
+    """The cached transcription at ``path``, unless it cannot be read or its
+    words were aligned with another model than this conversion has for the
+    language of that alignment."""
+    cached = conversion_cache.read_result(path, TranscriptionResult)
+    if cached is None:
+        return None
+    # Results of earlier versions do not tell it: the words are aligned in the given language, if there is one
+    language = cached.aligned_language or settings.language or cached.detected_language
     if not singing_aligner.accept_cached(cached.aligner, language, settings.whisper_align_model):
         print(f"{ULTRASINGER_HEAD} The words of the cached transcription were aligned with another model: "
               f"transcribing again")
@@ -1388,10 +1390,8 @@ def _reusable_transcription(path: str) -> TranscriptionResult | None:
 def _write_transcription(path: str, result: TranscriptionResult) -> None:
     """Keep the transcription for the next conversion, unless its words may be
     of two alignment models."""
-    if result.aligner is None:
-        return
-    with open(path, "w", encoding=FILE_ENCODING) as file:
-        file.write(result.to_json())
+    if result.aligner is not None:
+        conversion_cache.write_result(path, result)
 
 
 def _model_repository() -> str | None:
@@ -3495,9 +3495,11 @@ def pitch_audio(
     audio_key = conversion_cache.content_key(process_data_paths.processing_audio_path)
     pitching_config = f"{settings.pitcher}_{settings.ignore_audio}_aligned_{audio_key}"
     pitched_data_path = os.path.join(process_data_paths.cache_folder_path, f"{pitching_config}.json")
-    cache_available = check_file_exists(pitched_data_path)
+    pitched_data = None
+    if not settings.skip_cache_pitch_detection and check_file_exists(pitched_data_path):
+        pitched_data = conversion_cache.read_result(pitched_data_path, PitchedData)
 
-    if settings.skip_cache_pitch_detection or not cache_available:
+    if pitched_data is None:
         if settings.pitcher == "fcpe":
             from modules.Pitcher.Pitcher import get_pitch_with_file_fcpe
             pitched_data = get_pitch_with_file_fcpe(
@@ -3508,14 +3510,9 @@ def pitch_audio(
                 process_data_paths.processing_audio_path
             )
 
-        pitched_data_json = pitched_data.to_json()
-        with open(pitched_data_path, "w", encoding=FILE_ENCODING) as file:
-            file.write(pitched_data_json)
+        conversion_cache.write_result(pitched_data_path, pitched_data)
     else:
         print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached pitch data")
-        with open(pitched_data_path) as file:
-            json = file.read()
-            pitched_data = PitchedData.from_json(json)
 
     return pitched_data
 

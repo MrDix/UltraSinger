@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -437,7 +438,7 @@ class TestVocals(unittest.TestCase):
                 vocal.write_bytes(content)
                 self.assertEqual(self.prepare("a")[0], ["a"])
                 self.assertEqual(self.separated, ["a.mp3"])
-                self.assertTrue(tool.vocal_is_good(vocal, 5.0))
+                self.assertEqual(tool.vocal_length(vocal), 5.0)
         # one that cannot be made again is left out, and does not end the run
         (self.folder / "broken.flac").write_bytes(good[:half])
         self.assertEqual(self.prepare("a", "broken")[0], ["a"])
@@ -506,6 +507,52 @@ class TestVocals(unittest.TestCase):
             self.assertEqual(kept, [])
             self.assertIn("broken: ERROR", out)
             self.assertNotIn("left out", out)
+
+    def test_a_vocal_belongs_to_its_audio(self):
+        """Another recording of the same length under the same id gets a vocal of its own."""
+        audio, moved = self.folder.parent / "a.mp3", self.folder.parent / "moved.mp3"
+        audio.write_bytes(b"one recording")
+
+        def separated(path=audio):
+            self.separated.clear()
+            with contextlib.redirect_stdout(io.StringIO()):
+                kept = tool.prepare_vocals([{"id": "a", "audio": str(path), "duration": 5.0}], self.folder)
+            self.assertEqual(len(kept), 1)
+            return len(self.separated)
+
+        self.assertEqual([separated(), separated()], [1, 0])
+        audio.write_bytes(b"another recording")
+        self.assertEqual([separated(), separated()], [1, 0])
+        # the same file elsewhere, or not there any more
+        audio.rename(moved)
+        self.assertEqual([separated(moved), separated()], [0, 0])
+        # a damaged list of the sources is made anew, from the vocals that are there
+        (self.folder / tool.SOURCES_FILE).write_text("[", encoding="utf-8")
+        self.assertEqual(separated(moved), 0)
+        self.assertEqual(tool.read_sources(self.folder), {"a": tool.audio_state({"audio": str(moved)})})
+
+    def test_vocals_of_a_version_without_notes(self):
+        """They are taken once by their length and noted then, not separated again."""
+        self.folder.mkdir()
+        old, songs = tool.time.time() - 1000, []
+        for name, audio_time in (("a", old), ("b", old), ("newer", old + 500)):
+            sf.write(str(self.folder / f"{name}.flac"), np.zeros(16000 * 5), 16000)
+            os.utime(self.folder / f"{name}.flac", (old + 100, old + 100))
+            audio = self.folder.parent / f"{name}.mp3"
+            audio.write_bytes(name.encode())
+            os.utime(audio, (audio_time, audio_time))
+            songs.append({"id": name, "audio": str(audio), "duration": 5.0})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tool.prepare_vocals(songs[:2], self.folder), songs[:2])
+            self.assertEqual(self.separated, [])
+            self.assertEqual(tool.read_sources(self.folder), {s["id"]: tool.audio_state(s) for s in songs[:2]})
+            # from now on the audio counts, also when it looks older than the vocal
+            Path(songs[0]["audio"]).write_bytes(b"another one")
+            os.utime(songs[0]["audio"], (old, old))
+            # and an audio that is newer than its vocal was replaced
+            self.assertEqual(tool.prepare_vocals(songs, self.folder), songs)
+        self.assertEqual(self.separated, [songs[0]["audio"], songs[2]["audio"]])
+        self.assertEqual(tool.read_sources(self.folder), {s["id"]: tool.audio_state(s) for s in songs})
 
     def test_the_other_run_never_ends(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(tool, "LOCK_WAIT_S", 0.05), \

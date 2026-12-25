@@ -23,6 +23,7 @@ import src.UltraSinger as us
 from modules.Speech_Recognition.singing_aligner import BASE_MODELS, file_name
 from src.gui import queue_file
 from src.gui.config import _DEFAULTS
+from src.gui.preferences_tab import PreferencesTab
 from src.gui.settings_tab import ConversionSettingsForm
 from src.gui.training_dialog import (
     ALIGNER_KEPT,
@@ -222,13 +223,54 @@ class TestTrainingWindow(unittest.TestCase):
             self.assertEqual(kept, [folder])
 
     def test_the_folder_of_a_kept_model_fills_an_empty_field(self):
-        from src.gui.preferences_tab import PreferencesTab
         for before, after in (("", "D:/New"), ("D:/Mine", "D:/Mine")):
             form = ConversionSettingsForm({"singing_aligner_model": before})
             tab = Mock(_conversion_form=form)
             tab.set_singing_aligner_model.side_effect = form.set_singing_aligner_model
             PreferencesTab.offer_singing_aligner_model(tab, "D:/New")
             self.assertEqual(form.collect_config()["singing_aligner_model"], after)
+
+    def test_a_folder_with_other_languages_stays_set(self):
+        """Setting the new folder would switch the models of the other languages off."""
+        with tempfile.TemporaryDirectory() as folder:
+            mine, new = Path(folder) / "mine", Path(folder) / "new"
+            for path in (mine, new):
+                path.mkdir()
+            en, de = file_name("en"), file_name("de")
+            (mine / en).touch()
+            (mine / de).touch()
+            (mine / "own.npz").touch()
+            (new / en).touch()
+            for current, missing in ((mine, [de]), (mine / de, [de]), (mine / en, []), (mine / "own.npz", ["own.npz"]),
+                                     (new, []), (Path(folder) / "gone", []), ("", [])):
+                with self.subTest(current=current):
+                    form = ConversionSettingsForm({"singing_aligner_model": str(current)})
+                    tab = Mock(_conversion_form=form)
+                    PreferencesTab.set_singing_aligner_model(tab, str(new))
+                    value = form.collect_config()["singing_aligner_model"]
+                    if not missing:
+                        self.assertEqual(value, str(new))
+                        tab._save.assert_called_once_with()
+                        tab.singing_aligner_not_set.emit.assert_not_called()
+                        continue
+                    self.assertEqual(value, str(current))
+                    tab._save.assert_not_called()
+                    message = tab.singing_aligner_not_set.emit.call_args.args[0]
+                    for text in (str(new), str(current), *missing, "not in use yet"):
+                        self.assertIn(text, message)
+
+    def test_the_window_tells_that_it_was_not_set(self):
+        """The message replaces the one that says the folder is set, also in the console tab."""
+        with tempfile.TemporaryDirectory() as folder:
+            windows, ended = TrainingWindows({}), []
+            windows.singing_aligner_model_ready.connect(
+                lambda _folder: windows.show_status(SINGING_ALIGNER, "not in use yet"))
+            windows.ended.connect(ended.append)
+            dialog = windows.dialog(SINGING_ALIGNER)
+            dialog._model_in_training = os.path.join(folder, file_name("en"))
+            Path(dialog._model_in_training).touch()
+            dialog._on_finished(0)
+            self.assertEqual((dialog._status.text(), ended), ("not in use yet", ["not in use yet"]))
 
     def test_the_language_is_remembered(self):
         config = {}

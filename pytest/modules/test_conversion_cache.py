@@ -294,6 +294,41 @@ class TestContentKey:
         assert len(cc.content_key(str(a))) == cc.KEY_CHARS
 
 
+class TestResultFiles:
+    DATA = us.PitchedData([0.0], [440.0], [0.9])
+
+    def test_a_broken_off_write_leaves_the_old_file(self, tmp_path, monkeypatch):
+        path = tmp_path / "pitch.json"
+        cc.write_result(str(path), self.DATA)
+        old = path.read_bytes()
+
+        def broken_off(*_args):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(cc.os, "replace", broken_off)
+        with pytest.raises(KeyboardInterrupt):
+            cc.write_result(str(path), us.PitchedData([1.0], [1.0], [1.0]))
+        assert path.read_bytes() == old and list(tmp_path.iterdir()) == [path]
+
+    def test_a_target_that_is_read_meanwhile(self, tmp_path, monkeypatch):
+        replace, failures = os.replace, [PermissionError(), PermissionError()]
+
+        def busy(source, target):
+            if failures:
+                raise failures.pop()
+            replace(source, target)
+        monkeypatch.setattr(cc.os, "replace", busy)
+        path = str(tmp_path / "pitch.json")
+        cc.write_result(path, self.DATA)
+        assert not failures and cc.read_result(path, us.PitchedData) == self.DATA
+
+    def test_what_cannot_be_read_is_none(self, tmp_path, capsys):
+        path = tmp_path / "pitch.json"
+        for content in (b"", b"{", b"[]", b"null", b"3", b"{}", b"\xff"):
+            path.write_bytes(content)
+            assert cc.read_result(str(path), us.PitchedData) is None, content
+            assert "the cache file pitch.json cannot be read" in capsys.readouterr().out
+
+
 class TestCachedSteps:
     """A cached step result is only reused for the audio it was made from (cache folder used again)."""
 
@@ -315,6 +350,11 @@ class TestCachedSteps:
         audio.write_bytes(b"vocal B")  # e.g. separated with another model
         us.pitch_audio(paths)
         assert len(calls) == 2
+        for file in tmp_path.glob("*.json"):  # damaged: pitched again, and kept again
+            file.write_text(file.read_text(encoding="utf-8")[:20], encoding="utf-8")
+        for _ in range(2):
+            assert us.pitch_audio(paths) == us.PitchedData([0.0], [440.0], [0.9])
+        assert len(calls) == 3
 
     def test_denoised_vocal(self, tmp_path, monkeypatch):
         song = tmp_path / "Artist - Title.ogg"

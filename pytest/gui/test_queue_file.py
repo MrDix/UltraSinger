@@ -564,6 +564,19 @@ class TestStepsWithAModelOfTheRepository:
     def test_an_import_switches_them_off(self, tmp_path):
         assert self._merged(tmp_path, self.ON, self.OFF, imported=True) == (self.OFF, [])
 
+    def test_a_song_they_are_switched_on_for_is_no_duplicate(self, tmp_path):
+        """The user switched them on for the waiting song only: the imported one is converted
+        without them, so it is another conversion. Compared is what each song runs with."""
+        path = tmp_path / "queue.json"
+        for own, waiting, listed, duplicates in (
+                (self.OFF, self.ON, {}, 0), (self.OFF, self.ON, self.ON, 0),
+                (self.ON, self.ON, {}, 1), (self.ON, self.ON, self.ON, 1), (self.ON, {}, self.OFF, 0),
+                (self.OFF, {}, self.OFF, 1), (self.OFF, self.OFF, {}, 1), (self.ON, self.OFF, {}, 0)):
+            write_queue_file(path, [_song(settings_overrides=listed)])
+            imported, _ = read_queue_file(path, imported=True)
+            _, skipped = without_duplicates(imported, [_song(settings_overrides=waiting)], own)
+            assert skipped == duplicates, (own, waiting, listed)
+
     def test_the_saved_choice_of_the_user_comes_back(self, tmp_path):
         assert self._merged(tmp_path, self.OFF, self.ON, imported=False) == (self.ON, [])
         assert self._merged(tmp_path, self.ON, self.OFF, imported=False) == (self.OFF, [])

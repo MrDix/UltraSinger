@@ -16,5 +16,5 @@ class TranscriptionResult:
     # None = not one model for all of them, the result is not to be cached
     aligner: str | None = ""
     # The language of that alignment: a given one, whatever language was detected.
-    # "" in results of earlier versions: the detected one
+    # "" in results of earlier versions
     aligned_language: str = ""

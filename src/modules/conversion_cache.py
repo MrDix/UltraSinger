@@ -19,6 +19,7 @@ import sys
 import time
 from pathlib import Path
 
+from modules.console_colors import ULTRASINGER_HEAD, gold_highlighted
 from modules.os_helper import utf16_prefix
 
 # Name ending of the cache folders
@@ -72,6 +73,40 @@ def content_key(path: str) -> str:
     audio: of another song, separation, or denoising."""
     with open(path, "rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()[:KEY_CHARS]
+
+
+def write_result(path: str, result) -> None:
+    """Keep the result of a step (a ``dataclass_json`` object) in the file
+    ``path``. The file is replaced in one step: a conversion that is cancelled
+    meanwhile leaves the old one or none, never half of the new one."""
+    # (a short name: the path must not get longer than that of the file)
+    part = os.path.join(os.path.dirname(path), f"{secrets.token_hex(4)}.part")
+    try:
+        with open(part, "w", encoding="utf-8") as file:
+            file.write(result.to_json())
+        for tries_left in reversed(range(20)):
+            try:
+                os.replace(part, path)
+                break
+            except PermissionError:  # on Windows while e.g. a virus scanner reads the old file
+                if not tries_left:
+                    raise
+                time.sleep(0.05)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+
+
+def read_result(path: str, result_type):
+    """The result of a step that :func:`write_result` kept in ``path``. None,
+    with a message, when the file cannot be read: the step is then done again."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            return result_type.from_json(file.read())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the cache file {os.path.basename(path)} "
+              f"cannot be read ({type(e).__name__}): this step is done again")
+        return None
 
 
 def create_in_song_folder(song_folder: str) -> str:

@@ -403,17 +403,26 @@ def keep_unread_queue(path: Path) -> str | None:
     return f"The saved queue of the last session is kept in {backup}; the queue is saved again."
 
 
-def without_duplicates(imported: list[QueueItem],
-                       queue: list[QueueItem]) -> tuple[list[QueueItem], int]:
+def without_duplicates(imported: list[QueueItem], queue: list[QueueItem],
+                       config: dict | None = None) -> tuple[list[QueueItem], int]:
     """The imported songs that do not wait in the queue already, and how many were left out.
 
     A song waits already when an item that has not finished (pending or
     running) has the same source and the same per-song settings, as far as an
     imported file can set them: re-importing an export adds nothing twice. A
     song the queue has finished, or that failed or was cancelled, is added again.
+
+    The steps an imported file may only switch off are compared as they will
+    run, with the settings of all songs (``config``) where a song has none of its
+    own: a waiting song for which the user switched one on is another conversion
+    than an imported one without it.
     """
+    config = {**_DEFAULTS, **(config or {})}
+
     def key(item: QueueItem):
         settings = _stored_settings(item.settings_overrides, imported=True)
+        own = _stored_settings(item.settings_overrides)
+        settings.update({step: own.get(step, config[step]) for step in _IMPORTED_OFF_ONLY})
         return (item.input_type, item.input_source, json.dumps(settings, sort_keys=True))
 
     waiting = {key(item) for item in queue if item.status in ("pending", "running")}

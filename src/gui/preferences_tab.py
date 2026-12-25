@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from .models import LLMProvider
 from .settings_tab import ConversionSettingsForm, _NoScrollComboBox
+from .training_dialog import aligner_models_missing_in
 from .widgets import AnimatedButton, LLMProviderListWidget, SettingsCard, ToggleSwitch
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,9 @@ class PreferencesTab(QWidget):
     training_requested = Signal(str)
     # "Allow signing in to the video platform" was switched (and saved); MainWindow applies it
     signin_allowed_changed = Signal(bool)
+    # A trained singing aligner was not set as the one to use: why, and what to do.
+    # MainWindow shows it in the training window.
+    singing_aligner_not_set = Signal(str)
     # The settings were saved (with "Save Settings"); MainWindow updates what follows them
     settings_saved = Signal()
 
@@ -626,7 +630,17 @@ class PreferencesTab(QWidget):
         self.log_message.emit(f"[GUI] Pitch context model set to {path}")
 
     def set_singing_aligner_model(self, path: str):
-        """Use the folder of a (freshly trained) singing aligner model and save."""
+        """Use the folder of a (freshly trained) singing aligner model and save. When the
+        folder set now has models of other languages that the new one lacks, it stays set."""
+        current = self._conversion_form.collect_config()["singing_aligner_model"]
+        missing = aligner_models_missing_in(path, current) if current else []
+        if missing:
+            self.singing_aligner_not_set.emit(
+                f"Singing aligner trained and saved in {path}, but not in use yet: Singing Aligner Models "
+                f"in the settings stays {current}, because the new folder lacks {', '.join(missing)} from "
+                f"there. To use the new model, put the files of all languages in one folder and choose that "
+                f"folder in the settings.")
+            return
         self._conversion_form.set_singing_aligner_model(path)
         self._save()
         self.log_message.emit(f"[GUI] Singing aligner models set to {path}")

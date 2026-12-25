@@ -533,18 +533,37 @@ class TestCachedTranscription(Base):
         self.assertEqual(self._with_whisper((True, models), "de"), (1, sa.file_name("de")))
 
     def test_a_cached_file_without_the_language_of_the_alignment(self):
-        """Then it is the detected one."""
+        """Then it is the given one, else the detected one."""
         write_model(self.folder)
         path = os.path.join(self.folder, "t.json")
-        for entry, language, taken in (('{}', "en", False), ('{}', "de", True),
-                                       ('{"aligner": "TAG"}', "en", True), ('{"aligner": "TAG"}', "de", False)):
-            with self.subTest(entry=entry, language=language), contextlib.redirect_stdout(io.StringIO()):
+        for entry, language, given, taken in (
+                ('{}', "en", None, False), ('{}', "de", None, True),
+                ('{"aligner": "TAG"}', "en", None, True), ('{"aligner": "TAG"}', "de", None, False),
+                ('{}', "de", "en", False), ('{}', "en", "de", True),
+                # a new entry tells it itself
+                ('{"aligned_language": "de"}', "en", "en", True), ('{"aligned_language": "en"}', "de", "de", False)):
+            with self.subTest(entry=entry, language=language, given=given), \
+                    contextlib.redirect_stdout(io.StringIO()):
                 sa.configure(True, self.folder)
                 data = {"transcribed_data": [], "detected_language": language,
                         **json.loads(entry.replace("TAG", tag_of("en")))}
                 Path(path).write_text(json.dumps(data), encoding="utf-8")
-                with patch.object(us.settings, "whisper_align_model", None):
+                with patch.object(us.settings, "whisper_align_model", None), \
+                        patch.object(us.settings, "language", given):
                     self.assertEqual(us._reusable_transcription(path) is not None, taken)
+
+    def test_a_damaged_cached_file(self):
+        """Transcribed again, and the file is good then."""
+        us.singing_aligner.configure(False)
+        for transcriber in ("whisper", "qwen3"):
+            for file in Path(self.folder).glob("*.json"):
+                file.write_text("{}", encoding="utf-8")
+            self.assertEqual(self._transcribe(transcriber), 1)
+            for content in (b"", b'{"transcribed_data": [', b"[]", b"{}", b"\xff\xfe"):
+                with self.subTest(transcriber=transcriber, content=content):
+                    for file in Path(self.folder).glob("*.json"):
+                        file.write_bytes(content)
+                    self.assertEqual([self._transcribe(transcriber) for _ in range(2)], [1, 0])
 
     def test_a_cached_file_of_an_earlier_version(self):
         old = TranscriptionResult.from_json('{"transcribed_data": [], "detected_language": "en"}')
