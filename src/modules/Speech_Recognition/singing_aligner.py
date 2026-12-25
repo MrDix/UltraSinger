@@ -178,7 +178,7 @@ def apply_changes(model, changes: Mapping[str, tuple[np.ndarray, np.ndarray]]) -
 @dataclass
 class _Model:
     """What aligns the words of a language in this conversion."""
-    tag: str = ""  # see ``model_tag``
+    tag: str = ""  # a key of the content of the file, "" without a usable one (see ``words_tag``)
     name: str = ""  # what names the file in the messages
     changes: dict | None = None  # None: the default model as it is
 
@@ -192,7 +192,7 @@ class _Source:
     models: dict = field(default_factory=dict)  # language -> _Model, once it was needed
     used: dict = field(default_factory=dict)  # language -> name of the model that words were aligned with
     cached: dict = field(default_factory=dict)  # the same for the words of a cached transcription
-    failed: set = field(default_factory=set)  # languages whose model could not be applied
+    failed: set = field(default_factory=set)  # languages whose model could not be applied (no memory)
 
 
 _source: _Source | None = None  # None: switched off
@@ -270,12 +270,39 @@ def _model_of(language: str | None, align_model_name: str | None) -> _Model:
     return source.models[language]
 
 
-def model_tag(language: str | None, align_model_name: str | None = None) -> str:
-    """What tells the alignment of this conversion for a language from another:
-    a key of the content of the model file, "" for the default model (also when
-    the file cannot be used) or a custom one, ``align_model_name``, which is
-    never changed."""
-    return _model_of(language, align_model_name).tag
+# Ends the tag of words that the default model aligned although there was a file for the language
+_NOT_APPLIED = ":default"
+
+
+def words_tag(language: str | None, align_model_name: str | None = None) -> str | None:
+    """What aligned the words of a transcription of this conversion, to be kept
+    in its cache entry:
+
+    * "" - the default model: there is no usable file for the language (or a
+      custom model, ``align_model_name``, which is never changed)
+    * a key of the content of the model file - the model for singing
+    * that key and ":default" - the default model, because the file does not fit it
+    * None - perhaps some words the one and some the other: not to be kept
+    """
+    model = _model_of(language, align_model_name)
+    if not model.tag:
+        return ""
+    if language in _source.failed:
+        return None
+    return model.tag if language in _source.used else model.tag + _NOT_APPLIED
+
+
+def accept_cached(tag: str, language: str | None, align_model_name: str | None = None) -> bool:
+    """Whether this conversion would align the words of a cached transcription
+    the way its ``words_tag`` says. The words of a model for singing that are
+    accepted are remembered (see ``cached_models``)."""
+    model = _model_of(language, align_model_name)
+    if not model.tag:
+        return tag == "" or tag.endswith(_NOT_APPLIED)  # the default model aligned them
+    if tag == model.tag:
+        _source.cached[language] = model.name
+        return True
+    return tag == model.tag + _NOT_APPLIED
 
 
 def adapt(align_model, language: str, align_model_name: str | None = None) -> None:
@@ -301,21 +328,6 @@ def adapt(align_model, language: str, align_model_name: str | None = None) -> No
     _source.used[language] = model.name
 
 
-def failed(language: str | None) -> bool:
-    """Whether the model of a language could not be applied in this conversion,
-    for a reason the file is not to blame for (no memory). Some words may be
-    aligned with it and others with the default model: no tag stands for that."""
-    return _source is not None and language in _source.failed
-
-
-def note_cached(language: str | None, align_model_name: str | None = None) -> None:
-    """Remember that the words of a cached transcription are taken, whose tag is
-    that of this conversion (see ``cached_models``)."""
-    model = _model_of(language, align_model_name)
-    if model.changes is not None:
-        _source.cached[language] = model.name
-
-
 def cached_models() -> list[str]:
     """The names of the models that the words of a cached transcription were aligned with."""
     return list(_source.cached.values()) if _source else []
@@ -323,4 +335,7 @@ def cached_models() -> list[str]:
 
 def used_models() -> list[str]:
     """The names of the models that words of this conversion were aligned with."""
-    return list(_source.used.values()) if _source else []
+    if _source is None:
+        return []
+    return [name + (" (not for all words)" if language in _source.failed else "")
+            for language, name in _source.used.items()]

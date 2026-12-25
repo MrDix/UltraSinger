@@ -1376,21 +1376,21 @@ def _reusable_transcription(path: str) -> TranscriptionResult | None:
     another model than this conversion has for its language."""
     with open(path, encoding=FILE_ENCODING) as file:
         cached = TranscriptionResult.from_json(file.read())
-    if cached.aligner != singing_aligner.model_tag(cached.detected_language, settings.whisper_align_model):
+    if not singing_aligner.accept_cached(cached.aligner, cached.detected_language, settings.whisper_align_model):
         print(f"{ULTRASINGER_HEAD} The words of the cached transcription were aligned with another model: "
               f"transcribing again")
         return None
     print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached transcribed data")
-    singing_aligner.note_cached(cached.detected_language, settings.whisper_align_model)
     return cached
 
 
 def _write_transcription(path: str, result: TranscriptionResult) -> None:
     """Keep the transcription for the next conversion, unless its words may be
     of two alignment models."""
-    if singing_aligner.failed(result.detected_language):
+    aligner = singing_aligner.words_tag(result.detected_language, settings.whisper_align_model)
+    if aligner is None:
         return
-    result.aligner = singing_aligner.model_tag(result.detected_language, settings.whisper_align_model)
+    result.aligner = aligner
     with open(path, "w", encoding=FILE_ENCODING) as file:
         file.write(result.to_json())
 

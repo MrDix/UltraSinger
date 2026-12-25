@@ -40,6 +40,11 @@ def write_model(folder, language="en", amount=0.01):
     return path, after
 
 
+def tag_of(language, align_model_name=None):
+    """The key of the file that this conversion has for a language."""
+    return sa._model_of(language, align_model_name).tag
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         stack = contextlib.ExitStack()
@@ -141,7 +146,7 @@ class TestAdapt(Base):
                 got, out = self.adapt(language, custom)
                 self.assertWeights(got, state(Net()))
                 self.assertEqual((out, sa.used_models()), ("", []))
-                self.assertEqual(sa.model_tag(language, custom), "")
+                self.assertEqual(tag_of(language, custom), "")
 
     def test_a_file_that_cannot_be_used_is_a_warning(self):
         (Path(self.folder) / sa.file_name("en")).write_bytes(b"no model")
@@ -180,13 +185,13 @@ class TestAdapt(Base):
     def test_the_tag_follows_the_content(self):
         write_model(self.folder)
         sa.configure(True, self.folder)
-        first = sa.model_tag("en")
+        first = tag_of("en")
         write_model(self.folder, amount=0.02)
         sa.configure(True, self.folder)
         self.assertTrue(first)
         # (the scale per row differs, the 8-bit rows may not)
-        self.assertNotEqual(sa.model_tag("en"), first)
-        self.assertEqual((sa.model_tag("de"), sa.model_tag(None)), ("", ""))
+        self.assertNotEqual(tag_of("en"), first)
+        self.assertEqual((tag_of("de"), tag_of(None)), ("", ""))
 
 
     def test_the_tag_of_a_file_that_is_no_model(self):
@@ -197,20 +202,20 @@ class TestAdapt(Base):
         sa.save_changes(misfit, "en", {"gone": torch.zeros(2)}, {"gone": torch.ones(2)})
         good_content = good.read_bytes()
         sa.configure(True, self.folder)
-        good_tag = sa.model_tag("en")
+        good_tag = tag_of("en")
         for content in (b"no model", good_content[:-200], misfit.read_bytes()):
             path.write_bytes(content)
             sa.configure(True, self.folder)
             with contextlib.redirect_stdout(io.StringIO()) as told:
-                before = sa.model_tag("en")
+                before = tag_of("en")
                 net = Net()
                 sa.adapt(net, "en")
                 sa.adapt(net, "en")
             self.assertEqual(told.getvalue().count("Warning:"), 1)
             self.assertWeights(state(net), state(Net()))
-            self.assertEqual(sa.model_tag("en"), before)
+            self.assertEqual(tag_of("en"), before)
             self.assertNotEqual(before, good_tag)
-            self.assertFalse(sa.failed("en"))
+            self.assertIsNotNone(sa.words_tag("en"))
             self.assertEqual(sa.used_models(), [])
 
     def test_a_file_that_cannot_be_read(self):
@@ -221,11 +226,11 @@ class TestAdapt(Base):
                 with self.subTest(where=where, error=error):
                     sa.configure(True, self.folder)
                     with patch(where, side_effect=error), contextlib.redirect_stdout(io.StringIO()) as told:
-                        self.assertEqual(sa.model_tag("en"), "")
+                        self.assertEqual(tag_of("en"), "")
                     self.assertIn("Warning:", told.getvalue())
                     got, out = self.adapt()
                     self.assertWeights(got, state(Net()))
-                    self.assertEqual((out, sa.model_tag("en"), sa.failed("en")), ("", "", False))
+                    self.assertEqual((out, tag_of("en"), sa.words_tag("en")), ("", "", ""))
 
     def test_the_repository_serves_what_a_folder_that_cannot_be_read_lacks(self):
         path, after = write_model(self.folder)
@@ -233,7 +238,7 @@ class TestAdapt(Base):
         with patch("modules.repository.fetch_optional_file", return_value=str(path)), \
                 patch.object(sa, "_local_file", side_effect=PermissionError("locked")), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertTrue(sa.model_tag("en"))
+            self.assertTrue(tag_of("en"))
         self.assertWeights(self.adapt()[0], after, close=True)
 
     def test_a_model_that_could_not_be_applied(self):
@@ -241,12 +246,13 @@ class TestAdapt(Base):
         _, after = write_model(self.folder)
         sa.configure(True, self.folder)
         self.assertWeights(self.adapt()[0], after, close=True)
-        self.assertFalse(sa.failed("en"))
+        self.assertIsNotNone(sa.words_tag("en"))
         with patch.object(sa, "apply_changes", side_effect=RuntimeError("out of memory")):
             got, out = self.adapt()
         self.assertIn("out of memory", out)
         self.assertWeights(got, state(Net()))
-        self.assertTrue(sa.failed("en"))
+        self.assertIsNone(sa.words_tag("en"))
+        self.assertEqual(sa.used_models(), [sa.file_name("en") + " (not for all words)"])
         got, out = self.adapt()
         self.assertWeights(got, state(Net()))
         self.assertEqual(out, "")
@@ -275,15 +281,15 @@ class TestAdapt(Base):
         for change in (lambda: write_model(self.folder, amount=0.02), path.unlink, lambda: path.write_bytes(b"x")):
             path.write_bytes(content)
             sa.configure(True, self.folder)
-            tag = sa.model_tag("en")
+            tag = tag_of("en")
             self.assertWeights(self.adapt()[0], after, close=True)
             change()
             got, out = self.adapt()
             self.assertWeights(got, after, close=True)
-            self.assertEqual((out, sa.model_tag("en")), ("", tag))
+            self.assertEqual((out, tag_of("en")), ("", tag))
             sa.configure(True, self.folder)
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertNotEqual(sa.model_tag("en"), tag)
+                self.assertNotEqual(tag_of("en"), tag)
 
     def test_a_damaged_file_never_raises_anything_else(self):
         path, _ = write_model(self.folder)
@@ -371,7 +377,7 @@ class TestCachedTranscription(Base):
             with self.subTest(transcriber=transcriber):
                 for model, runs in ((None, 1), (None, 0), (models, 1), (models, 0), (None, 1)):
                     us.singing_aligner.configure(True, model)
-                    self.assertEqual(self._transcribe(transcriber), runs)
+                    self.assertEqual(self._transcribe(transcriber, lambda: sa.adapt(Net(), "en")), runs)
 
     def test_a_file_that_cannot_be_used(self):
         """Transcribed once with the default model, and again when the file is repaired."""
@@ -387,6 +393,39 @@ class TestCachedTranscription(Base):
                 for runs in (1, 0):
                     us.singing_aligner.configure(True, models)
                     self.assertEqual(self._transcribe(transcriber, lambda: sa.adapt(Net(), "en")), runs)
+
+    def test_a_file_that_does_not_fit_the_default_model(self):
+        """It is a model file, but its changes cannot be applied: the words of the default
+        model are kept as such, for each conversion that would align them with it."""
+        models = os.path.join(self.folder, "models")
+        os.mkdir(models)
+        file = Path(models) / sa.file_name("en")
+
+        def transcribe(*configuration):
+            us.singing_aligner.configure(*configuration)
+            runs = self._transcribe(transcriber, lambda: sa.adapt(Net(), "en"))
+            with patch.object(us.settings, "singing_aligner", True), \
+                    patch.object(us.settings, "whisper_align_model", None):
+                return runs, us._singing_aligner_info()
+
+        default = "not used (default model)"
+        for transcriber in ("whisper", "qwen3"):
+            with self.subTest(transcriber=transcriber):
+                sa.save_changes(file, "en", {"gone": torch.zeros(2)}, {"gone": torch.ones(2)})
+                self.assertEqual(transcribe(True, models), (1, default))
+                self.assertEqual(transcribe(True, models), (0, default))
+                self.assertEqual(transcribe(False), (0, default))
+                self.assertEqual(transcribe(True, None), (0, default))
+                # another file may fit: it does not take these words
+                sa.save_changes(file, "en", {"gone": torch.zeros(3)}, {"gone": torch.ones(3)})
+                self.assertEqual(transcribe(True, models), (1, default))
+                write_model(models)
+                self.assertEqual(transcribe(True, models), (1, file.name))
+                self.assertEqual(transcribe(True, models), (0, f"{file.name} (words of the cached transcription)"))
+                # and the words of a model for singing are none of the default model
+                self.assertEqual(transcribe(False), (1, default))
+                self.assertEqual(transcribe(True, models), (1, file.name))
+                file.unlink()
 
     def test_words_of_two_models_are_not_kept(self):
         """The second pass of a transcription could not use the model: no later

@@ -68,7 +68,8 @@ uv run python src/UltraSinger.py -i "song.mp3" --singing_aligner_model D:/Models
 * It runs on the CPU as well and takes no more time or memory than the default
   model, which is still downloaded: the file holds only the changes to it.
 * A cached transcription whose words were aligned with another model file is
-  made again.
+  made again. One whose words the default model aligned, because the file did not
+  fit it, is kept as such.
 
 GUI: Settings, Transcription, "Singing Aligner" (on or off) and "Singing Aligner
 Models" (the folder). The settings info file (`--write_settings_info`) names the
@@ -92,7 +93,8 @@ In the GUI: Settings, "Train..." next to "Singing Aligner Models".
    At least 100 songs must remain (`--min-songs`).
 2. The vocals of these songs are separated and stored in the folder `vocals` of
    the work folder (about 20-40 s on a GPU and 4 MB per song). This happens once;
-   an interrupted run goes on where it stopped.
+   an interrupted run goes on where it stopped. A stored vocal that is damaged, or
+   not as long as the song was in the extraction, is made again.
 3. The model is trained: 1000 to 4000 steps by the number of songs, about 5 to
    15 minutes on a GPU with 12 GB (`--steps`; use a smaller `--batch-size` when
    the memory is not enough).
@@ -110,8 +112,11 @@ In the GUI: Settings, "Train..." next to "Singing Aligner Models".
    training. The exit code is 3 when the existing model was kept.
 
 One run at a time trains the same model: a second one with the same `--out` and
-language stops at once. A small file `.singing_aligner_<language>.npz.lock` stays in
-the folder for that.
+language stops at once. Runs with different `--out` folders may share a work
+folder: while one separates vocals, the others wait and then use them. The small
+files `.singing_aligner_<language>.npz.lock` and `vocals/.vocals.lock` stay in the
+folders for that. Both folders must be on a disk that supports file locks; the tool
+refuses others.
 
 | Option | Meaning |
 |---|---|

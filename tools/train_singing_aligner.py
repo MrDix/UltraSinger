@@ -38,6 +38,7 @@ import argparse
 import json
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -73,6 +74,8 @@ TOLERANCE_S, PENALTY = 0.15, 6.0
 LEARNING_RATE = 3e-5
 WARMUP_STEPS = 200
 HIT_S = 0.1  # a word start counts as right within this
+LOCK_WAIT_S = 7 * 24 * 3600  # for the run that prepares the vocals
+REPLACE_TRIES = 40
 KEPT_EXISTING = 3  # exit code: the model already in place is better (read by the GUI's training window)
 
 Word = tuple[str, float, float]  # letters, start and end in seconds
@@ -121,11 +124,14 @@ def windows(lines: list[list[Word]], duration_s: float) -> list[list[Word]]:
 
 
 def training_songs(workdir: Path, language: str, dictionary: dict[str, int], excluded: set[str]) -> list[dict]:
-    """The usable songs of the language: ``{"id", "audio", "lines"}``."""
+    """The usable songs of the language: ``{"id", "audio", "lines", "duration"}``."""
     songs_path = workdir / "songs.json"
     if not songs_path.is_file():
         raise SystemExit(f"no songs.json in {workdir} - run 'tools/train_segmentation.py extract' first")
-    songs = json.loads(songs_path.read_text(encoding="utf-8"))
+    try:
+        songs = json.loads(songs_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:  # e.g. an extraction is writing it
+        raise SystemExit(f"{songs_path} cannot be read ({e}); is an extraction running?") from e
     generated, _unread = cb.generated_song_ids(songs)
     out, unfit = [], 0
     for song in songs:
@@ -136,6 +142,7 @@ def training_songs(workdir: Path, language: str, dictionary: dict[str, int], exc
         try:
             with np.load(example) as d:
                 fit, offset_ms = float(d["ref_fit"]), float(d["offset_ms"])
+                duration = float(d["duration"]) if "duration" in d.files else None
             lines, text = chart_lines(song["txt"], offset_ms, dictionary)
         except Exception as e:  # noqa: BLE001 - one broken song must not stop the run
             print(f"{sid}: left out ({e!r})", flush=True)
@@ -145,7 +152,8 @@ def training_songs(workdir: Path, language: str, dictionary: dict[str, int], exc
         if fit < MIN_REF_FIT:
             unfit += 1
             continue
-        out.append({"id": sid, "audio": str(song.get("audio") or song["media"]), "lines": lines})
+        out.append({"id": sid, "audio": str(song.get("audio") or song["media"]), "lines": lines,
+                    "duration": duration})
     if excluded:
         print(f"{len(excluded)} songs to be left out (--exclude)", flush=True)
     if generated:
@@ -155,54 +163,147 @@ def training_songs(workdir: Path, language: str, dictionary: dict[str, int], exc
     return out
 
 
-def separate_vocals(songs: list[dict], folder: Path) -> None:
-    """Store the vocals that are missing in ``folder``: mono, 16 kHz, lossless."""
+# ---------------------------------------------------------------------------
+# Files that several runs may write
+# ---------------------------------------------------------------------------
+
+@contextmanager
+def lock_in(folder: Path, name: str, busy: str, wait: bool = False):
+    """Hold the lock file ``name`` in ``folder`` (made when missing). It is a lock
+    of the operating system: gone when this process ends, however it ends. The
+    message ``busy`` tells that another run has it, which ends this run, unless
+    it is to ``wait``. A folder that cannot be locked ends it as well."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        lock = locked_file(folder / name, 0)
+        try:
+            lock.__enter__()
+        except LockTimeout as e:
+            if not wait:
+                raise SystemExit(busy) from e
+            print(busy, flush=True)
+            lock = locked_file(folder / name, LOCK_WAIT_S)
+            lock.__enter__()
+    except OSError as e:
+        raise SystemExit(f"the folder {folder} cannot be locked against other runs ({e}): choose a folder "
+                         f"that can be written to, on a disk that supports file locks") from e
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def part_of(path: Path) -> Path:
+    """A name of this run only for the file in the making that becomes ``path``."""
+    return path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.part")
+
+
+def remove_left_parts(folder: Path, name_pattern: str) -> None:
+    """Remove what killed runs left (see ``part_of``) of the files whose whole
+    name matches. Only for the holder of the lock of these files."""
+    for left in folder.iterdir():
+        if re.fullmatch(name_pattern + r"\.[0-9a-f]{8}\.part", left.name):
+            with suppress(OSError):
+                left.unlink()
+
+
+def replace_file(part: Path, target: Path) -> None:
+    """``os.replace``, tried for some seconds: on Windows it fails while a
+    conversion or a virus scanner reads the target."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(part, target)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            time.sleep(0.25)
+
+
+# ---------------------------------------------------------------------------
+# Vocals
+# ---------------------------------------------------------------------------
+
+def vocal_is_good(path: Path, duration_s: float | None) -> bool:
+    """Whether the stored vocal can be read to its end (each block of the file has
+    a checksum) and is as long as the song was when it was extracted
+    (``duration_s``, None when that is not known)."""
     import soundfile as sf
 
-    missing = [s for s in songs if not (folder / f"{s['id']}.flac").is_file()]
-    if not missing:
-        return
+    if not path.is_file():
+        return False
+    try:
+        with sf.SoundFile(str(path)) as f:
+            frames = sum(len(block) for block in f.blocks(1 << 18, dtype="int16"))
+            good = f.samplerate == SAMPLE_RATE and f.channels == 1 and frames == f.frames > 0
+    except (RuntimeError, OSError):
+        return False
+    return good and (duration_s is None or abs(frames / SAMPLE_RATE - duration_s) < 1.0)
+
+
+def prepare_vocals(songs: list[dict], folder: Path) -> list[dict]:
+    """Store the vocals that are missing or damaged in ``folder`` (mono, 16 kHz,
+    lossless). Returns the songs that have a good one. Runs that share the
+    folder do this one after the other, so that none is separated twice."""
+    def without(candidates: list[dict]) -> list[dict]:
+        return [s for s in candidates if not vocal_is_good(folder / f"{s['id']}.flac", s.get("duration"))]
+
+    missing = without(songs)
+    if missing:
+        with lock_in(folder, ".vocals.lock",
+                     f"another run is preparing vocals in {folder}: waiting for it", wait=True):
+            remove_left_parts(folder, r".+\.flac")
+            missing = without(missing)
+            if missing:
+                print(f"{len(missing)} of {len(songs)} vocals to separate", flush=True)
+                separate_vocals(missing, folder)
+                missing = without(missing)
+    failed = {s["id"] for s in missing}
+    return [s for s in songs if s["id"] not in failed]
+
+
+def separate_vocals(songs: list[dict], folder: Path) -> None:
+    """Separate the vocals of the songs and store them in ``folder``."""
+    import soundfile as sf
     from audio_separator.separator import Separator
 
     from modules.Audio.separation import DEFAULT_AUDIO_SEPARATOR_MODEL
     from modules.Segmentation.features import load_vocal
 
-    folder.mkdir(parents=True, exist_ok=True)
-    print(f"{len(missing)} of {len(songs)} vocals to separate", flush=True)
     tmp = Path(tempfile.mkdtemp(prefix="aligntrain_"))
     try:
         sep = Separator(output_dir=str(tmp), output_format="WAV", sample_rate=44100,
                         normalization_threshold=0.9, log_level=40)
         sep.load_model(model_filename=DEFAULT_AUDIO_SEPARATOR_MODEL.value)
         # "[i/n]" prefixes are parsed by the GUI's training window for its progress bar
-        for i, song in enumerate(missing, 1):
+        for i, song in enumerate(songs, 1):
             target = folder / f"{song['id']}.flac"
-            part = target.with_name(target.name + ".part")
+            part = part_of(target)
             try:
                 for p in tmp.iterdir():
                     p.unlink()
                 sep.separate(song["audio"], custom_output_names={"Vocals": "vocals", "Instrumental": "no_vocals"})
                 sf.write(str(part), load_vocal(str(next(tmp.glob("vocals*.wav")))), SAMPLE_RATE,
                          format="FLAC", subtype="PCM_16")
-                os.replace(part, target)  # (an interrupted run leaves no cut-off vocal behind)
-                print(f"[{i}/{len(missing)}] {song['id']}: ok", flush=True)
+                replace_file(part, target)  # (an interrupted run leaves no cut-off vocal behind)
+                print(f"[{i}/{len(songs)}] {song['id']}: ok", flush=True)
             except Exception as e:  # noqa: BLE001 - one broken song must not stop the run
-                print(f"[{i}/{len(missing)}] {song['id']}: ERROR {e!r}", flush=True)
+                print(f"[{i}/{len(songs)}] {song['id']}: ERROR {e!r}", flush=True)
             finally:
-                part.unlink(missing_ok=True)
+                with suppress(OSError):
+                    part.unlink(missing_ok=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def load_examples(songs: list[dict], folder: Path) -> list[tuple[Path, list[Word]]]:
-    """The windows of the songs that have a vocal."""
+    """The windows of the songs (whose vocals are there, see ``prepare_vocals``)."""
     import soundfile as sf
 
     out = []
     for song in songs:
         vocal = folder / f"{song['id']}.flac"
-        if vocal.is_file():
-            out += [(vocal, w) for w in windows(song["lines"], sf.info(str(vocal)).duration)]
+        out += [(vocal, w) for w in windows(song["lines"], sf.info(str(vocal)).duration)]
     return out
 
 
@@ -352,30 +453,11 @@ def model_path(out: Path, language: str) -> Path:
 def only_run_for(path: Path):
     """Keep other runs from training the model ``path`` until this one is done:
     each compares its model with the one in place, which must not change in
-    between. The lock is one of the operating system on a small file next to the
-    model; it is gone when this process ends, however it ends."""
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as e:
-        raise SystemExit(f"the folder {path.parent} cannot be made ({e})") from e
-    lock = locked_file(path.with_name(f".{path.name}.lock"), 0)
-    try:
-        lock.__enter__()
-    except LockTimeout as e:
-        raise SystemExit(f"another run is training {path}: wait for it, or choose another --out") from e
-    except OSError as e:
-        print(f"Note: no lock could be taken in {path.parent} ({e}): do not train the same model twice at once",
-              flush=True)
+    between."""
+    with lock_in(path.parent, f".{path.name}.lock",
+                 f"another run is training {path}: wait for it, or choose another --out"):
+        remove_left_parts(path.parent, re.escape(path.name))
         yield
-        return
-    try:
-        for left in path.parent.iterdir():
-            if left.name.startswith(f"{path.name}.") and left.name.endswith(".part"):  # of a killed run
-                with suppress(OSError):
-                    left.unlink()
-        yield
-    finally:
-        lock.__exit__(None, None, None)
 
 
 def check_existing(path: Path, language: str) -> None:
@@ -449,8 +531,7 @@ def _train(args, workdir: Path, out: Path) -> int:
 
     enough(len(songs))
     vocals = workdir / "vocals"
-    separate_vocals(songs, vocals)
-    songs = [s for s in songs if (vocals / f"{s['id']}.flac").is_file()]
+    songs = prepare_vocals(songs, vocals)
     enough(len(songs))
 
     held_out = set(random.Random(args.seed).sample([s["id"] for s in songs],
@@ -471,7 +552,7 @@ def _train(args, workdir: Path, out: Path) -> int:
     print(f"held-out songs, word starts within {HIT_S:g} s of the chart: {hits_before:.1f} % before", flush=True)
     fit(model, training, dictionary, steps, args.batch_size, args.seed, device)
     # What counts is the file, whose 8-bit changes are not quite the trained weights
-    part = out.with_name(f"{out.name}.{uuid.uuid4().hex[:8]}.part")
+    part = part_of(out)
     try:
         save_changes(part, args.language, before, model.state_dict())
         del model
@@ -487,9 +568,10 @@ def _train(args, workdir: Path, out: Path) -> int:
                   f"{out.name} ({hits_existing:.1f} % existing, {hits_after:.1f} % new): the existing "
                   f"one is kept (another --out folder keeps both)", flush=True)
             return KEPT_EXISTING
-        os.replace(part, out)
+        replace_file(part, out)
     finally:
-        part.unlink(missing_ok=True)
+        with suppress(OSError):
+            part.unlink(missing_ok=True)
     print(f"model written to {out}")
     return 0
 

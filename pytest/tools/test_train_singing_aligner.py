@@ -72,7 +72,7 @@ def work_folder(folder, songs=8, fit=0.9, generated=()):
         txt = root / f"{sid}.txt"
         creator = "#CREATOR:UltraSinger 1.0\n" if i in generated else ""
         txt.write_text(CHART.format(creator=creator), encoding="utf-8")
-        np.savez(root / "data" / f"{sid}.npz", ref_fit=fit, offset_ms=100.0)
+        np.savez(root / "data" / f"{sid}.npz", ref_fit=fit, offset_ms=100.0, duration=8.0)
         noise = np.random.default_rng(i).normal(0, 0.1, 16000 * 8)
         sf.write(str(root / "vocals" / f"{sid}.flac"), noise, 16000)
         listed.append({"id": sid, "folder": str(root), "txt": str(txt), "media": "song.mp3"})
@@ -260,7 +260,7 @@ class TestTraining(unittest.TestCase):
                                      stdout=subprocess.PIPE, text=True)
             try:
                 self.assertEqual(other.stdout.readline().strip(), "held")
-                left = model.with_name(model.name + ".0123.part")
+                left = model.with_name(model.name + ".0123abcd.part")
                 left.write_bytes(b"of the other run")
                 self.assertIn("another run is training", self._run(root, hits=[50.0, 60.0])[0])
                 self.assertTrue(left.exists())
@@ -275,12 +275,42 @@ class TestTraining(unittest.TestCase):
             self.assertFalse(left.exists())
             self.assertTrue(model.exists())
 
-    def test_a_disk_without_locks(self):
+    def test_a_disk_without_locks_is_refused(self):
         with tempfile.TemporaryDirectory() as folder, \
                 patch("modules.file_lock.try_lock", side_effect=OSError("not supported")):
-            code, out = self._run(work_folder(folder), hits=[50.0, 60.0])
-        self.assertEqual(code, 0)
-        self.assertIn("no lock could be taken", out)
+            root = work_folder(folder)
+            self.assertIn("cannot be locked against other runs (not supported)",
+                          self._run(root, hits=[50.0, 60.0])[0])
+            self.assertFalse((root / "models" / "singing_aligner_en.npz").exists())
+
+    def test_only_the_files_of_killed_runs_of_this_model_are_removed(self):
+        names = {"m.npz.0123abcd.part": True, "m.npz": False, "m.npz.b.npz.0123abcd.part": False,
+                 "m.npz.0123abcd.npz": False, "m.npz.0123ABCDE.part": False, "xm.npz.0123abcd.part": False,
+                 "mxnpz.0123abcd.part": False}
+        with tempfile.TemporaryDirectory() as folder:
+            for name in names:
+                (Path(folder) / name).touch()
+            with tool.only_run_for(Path(folder) / "m.npz"):
+                self.assertEqual({n for n in names if not (Path(folder) / n).exists()},
+                                 {n for n, removed in names.items() if removed})
+            self.assertRegex(tool.part_of(Path(folder) / "m.npz").name, r"^m\.npz\.[0-9a-f]{8}\.part$")
+
+    def test_a_target_that_is_being_read(self):
+        """Windows does not replace a file that is open: tried again for a moment."""
+        with tempfile.TemporaryDirectory() as folder, patch.object(tool.time, "sleep"):
+            part, target = Path(folder) / "part", Path(folder) / "target"
+            part.write_bytes(b"new")
+            with patch.object(tool.os, "replace", side_effect=[PermissionError, PermissionError, None]) as tried:
+                tool.replace_file(part, target)
+            self.assertEqual(tried.call_count, 3)
+            with patch.object(tool.os, "replace", side_effect=PermissionError), self.assertRaises(PermissionError):
+                tool.replace_file(part, target)
+
+    def test_a_song_list_that_is_being_written(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = work_folder(folder)
+            (root / "songs.json").write_text('[{"id": "tr_0', encoding="utf-8")
+            self.assertIn("is an extraction running?", self._run(root)[0])
 
     def test_a_folder_named_like_a_file(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -352,7 +382,14 @@ class TestTraining(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "outside the repository"):
                 tool.main([folder, "--language", "en", "--out", str(REPO / "models")])
 
-    def test_missing_vocals_are_separated_once(self):
+
+class TestVocals(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.folder = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "vocals"
+        self.separated = separated = []
+
         class Separator:
             def __init__(self, output_dir, **_kwargs):
                 self.folder = Path(output_dir)
@@ -361,19 +398,87 @@ class TestTraining(unittest.TestCase):
                 pass
 
             def separate(self, audio, custom_output_names):
-                if audio == "b.mp3":
+                separated.append(audio)
+                if audio == "broken.mp3":
                     raise RuntimeError("broken file")
-                sf.write(str(self.folder / "vocals.wav"), np.zeros(44100), 44100)
+                sf.write(str(self.folder / "vocals.wav"), np.random.default_rng(0).normal(0, 0.1, 44100 * 5), 44100)
 
-        songs = [{"id": "a", "audio": "a.mp3"}, {"id": "b", "audio": "b.mp3"}]
+        stack.enter_context(patch("audio_separator.separator.Separator", Separator))
+
+    def prepare(self, *names, duration=5.0):
+        """The names of the songs that have a vocal, and the output."""
         out = io.StringIO()
-        with tempfile.TemporaryDirectory() as folder:
-            vocals = Path(folder) / "vocals"
-            with patch("audio_separator.separator.Separator", Separator), contextlib.redirect_stdout(out):
-                tool.separate_vocals(songs, vocals)
-            self.assertEqual([p.name for p in vocals.iterdir()], ["a.flac"])
-            self.assertEqual(sf.info(str(vocals / "a.flac")).samplerate, 16000)
-        self.assertIn("[2/2] b: ERROR", out.getvalue())
+        with contextlib.redirect_stdout(out):
+            songs = tool.prepare_vocals([{"id": n, "audio": f"{n}.mp3", "duration": duration} for n in names],
+                                        self.folder)
+        return [s["id"] for s in songs], out.getvalue()
+
+    def test_missing_ones_are_separated_once(self):
+        kept, out = self.prepare("a", "broken")
+        self.assertEqual(kept, ["a"])
+        self.assertIn("[2/2] broken: ERROR", out)
+        self.assertEqual({p.name for p in self.folder.iterdir()}, {"a.flac", ".vocals.lock"})
+        self.assertEqual(sf.info(str(self.folder / "a.flac")).samplerate, 16000)
+        self.assertEqual(self.prepare("a"), (["a"], ""))
+        self.assertEqual(self.separated, ["a.mp3", "broken.mp3"])
+
+    def test_damaged_ones_are_made_again(self):
+        self.prepare("a")
+        vocal = self.folder / "a.flac"
+        good = vocal.read_bytes()
+        half = len(good) // 2
+        other = io.BytesIO()
+        sf.write(other, np.zeros(16000 * 3), 16000, format="FLAC")
+        for name, content in (("cut off", good[:half]), ("empty", b""), ("no audio", b"junk" * 1000),
+                              ("changed", good[:half] + bytes([good[half] ^ 255]) + good[half + 1:]),
+                              ("of another song", other.getvalue())):
+            with self.subTest(name):
+                self.separated.clear()
+                vocal.write_bytes(content)
+                self.assertEqual(self.prepare("a")[0], ["a"])
+                self.assertEqual(self.separated, ["a.mp3"])
+                self.assertTrue(tool.vocal_is_good(vocal, 5.0))
+        # one that cannot be made again is left out, and does not end the run
+        (self.folder / "broken.flac").write_bytes(good[:half])
+        self.assertEqual(self.prepare("a", "broken")[0], ["a"])
+
+    def test_two_runs_share_the_folder(self):
+        """The second waits and finds the vocals of the first; it is no matter that it
+        has another output folder."""
+        import threading
+        held, go, result = threading.Event(), threading.Event(), []
+        separate = tool.separate_vocals
+
+        def slowly(songs, folder):
+            held.set()
+            go.wait(20)
+            separate(songs, folder)
+
+        out = io.StringIO()
+        with patch.object(tool, "separate_vocals", slowly), contextlib.redirect_stdout(out):
+            songs = [{"id": "a", "audio": "a.mp3"}, {"id": "b", "audio": "b.mp3"}]
+            runs = [threading.Thread(target=lambda: result.append(tool.prepare_vocals(songs, self.folder)))
+                    for _ in range(2)]
+            runs[0].start()
+            held.wait(20)
+            left = self.folder / "c.flac.0123abcd.part"
+            left.touch()
+            runs[1].start()
+            while "waiting for it" not in out.getvalue() and runs[1].is_alive():
+                tool.time.sleep(0.01)
+            self.assertTrue(left.exists())
+            go.set()
+            for run in runs:
+                run.join(20)
+        self.assertEqual(result, [songs, songs])
+        self.assertEqual(self.separated, ["a.mp3", "b.mp3"])
+
+    def test_what_a_killed_run_left(self):
+        self.folder.mkdir()
+        (self.folder / "x.flac.0123abcd.part").touch()
+        (self.folder / "mine.part").touch()
+        self.prepare("a")
+        self.assertEqual({p.name for p in self.folder.iterdir()}, {"a.flac", "mine.part", ".vocals.lock"})
 
 
 if __name__ == "__main__":

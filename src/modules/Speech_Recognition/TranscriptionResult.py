@@ -12,5 +12,5 @@ class TranscriptionResult:
 
     transcribed_data: list[TranscribedData]
     detected_language: str
-    # What the words were aligned with (see singing_aligner.model_tag): "" = the default model
+    # What the words were aligned with (see singing_aligner.words_tag): "" = the default model
     aligner: str = ""
