@@ -552,6 +552,31 @@ class TestCachedTranscription(Base):
                         patch.object(us.settings, "language", given):
                     self.assertEqual(us._reusable_transcription(path) is not None, taken)
 
+    def test_a_cached_file_that_cannot_be_replaced(self):
+        """The conversion goes on, and the words of the other model that stay in the file
+        are not taken for those of this one."""
+        models = os.path.join(self.folder, "models")
+        os.mkdir(models)
+        write_model(models)
+
+        def fail(*_args):
+            raise PermissionError(13, "in use")
+
+        def singing():
+            us.singing_aligner.configure(True, models)
+            return self._transcribe(transcriber, lambda: sa.adapt(Net(), "en"))
+
+        for transcriber in ("whisper", "qwen3"):
+            with self.subTest(transcriber=transcriber):
+                us.singing_aligner.configure(False)
+                self.assertEqual(self._transcribe(transcriber), 1)
+                with patch.object(us.conversion_cache.os, "replace", fail), \
+                        patch.object(us.conversion_cache, "REPLACE_PAUSE_S", 0):
+                    self.assertEqual([singing(), singing()], [1, 1])
+                us.singing_aligner.configure(False)
+                self.assertEqual(self._transcribe(transcriber), 0)
+                self.assertEqual([singing(), singing()], [1, 0])
+
     def test_a_damaged_cached_file(self):
         """Transcribed again, and the file is good then."""
         us.singing_aligner.configure(False)
