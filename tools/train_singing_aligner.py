@@ -340,6 +340,9 @@ def prepare_vocals(songs: list[dict], folder: Path) -> list[dict]:
         found = {s["id"]: state_of_vocal(s, folder, sources) for s in candidates}
         return {sid: state for sid, (state, _) in found.items()}, {sid: note for sid, (_, note) in found.items() if note}
 
+    stored = sum((folder / f"{s['id']}.flac").is_file() for s in songs)
+    if stored:
+        print(f"checking {stored} stored vocals", flush=True)
     states, _ = look(songs, read_sources(folder) or {})
     unclear = [s for s in songs if states[s["id"]] in (NOT_NOTED, TO_SEPARATE)]
     if unclear:

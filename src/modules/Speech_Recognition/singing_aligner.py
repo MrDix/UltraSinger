@@ -22,6 +22,7 @@ from __future__ import annotations
 import filecmp
 import hashlib
 import io
+import os
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -237,6 +238,11 @@ def languages_changed_by(model: str | Path, current: str) -> list[str]:
             return None
 
     folder, changed = str(Path(model).parent), []
+    try:
+        if current and os.path.samefile(folder, current):
+            return []
+    except OSError:  # (one of them is not there)
+        pass
     for language in BASE_MODELS:
         if file_name(language) == Path(model).name:
             continue

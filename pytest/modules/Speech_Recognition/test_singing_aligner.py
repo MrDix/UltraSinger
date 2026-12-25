@@ -101,7 +101,9 @@ class TestModelFiles(Base):
                         lambda: new_de.write_bytes(trained.read_bytes())):
             content()
             self.assertEqual([changed(), changed(de), changed("")], [["de"], ["de"], ["de"]])
-            self.assertEqual(changed(new), [])
+            with patch.object(sa.filecmp, "cmp") as compared, patch.object(sa, "load_changes") as loaded:
+                self.assertEqual([changed(new), changed(new / ".." / "new")], [[], []])
+            self.assertFalse(compared.called or loaded.called)  # the same folder: nothing is read
         # one that is no model now is nothing to lose
         new_de.unlink()
         de.write_bytes(b"no model")

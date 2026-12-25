@@ -227,9 +227,9 @@ class TestTrainingWindow(unittest.TestCase):
             form = ConversionSettingsForm({"singing_aligner_model": before})
             tab = Mock(_conversion_form=form)
             tab._languages_changed_by.return_value = changed
-            tab.set_singing_aligner_model.side_effect = lambda model: form.set_singing_aligner_model(
-                os.path.dirname(model))
+            tab._use_singing_aligner_folder.side_effect = form.set_singing_aligner_model
             PreferencesTab.offer_singing_aligner_model(tab, "D:/New/" + file_name("en"))
+            self.assertLessEqual(tab._languages_changed_by.call_count, 1)  # (it may read large files)
             self.assertEqual(form.collect_config()["singing_aligner_model"], after)
 
     def test_a_folder_that_changes_another_language_is_not_set(self):
@@ -245,6 +245,8 @@ class TestTrainingWindow(unittest.TestCase):
                         (new / file_name("de")).write_bytes(other)
                     form = ConversionSettingsForm({"singing_aligner_model": str(current)})
                     tab = Mock(_conversion_form=form)
+                    tab._use_singing_aligner_folder = (
+                        lambda path: PreferencesTab._use_singing_aligner_folder(tab, path))
                     tab._languages_changed_by = lambda model: PreferencesTab._languages_changed_by(tab, model)
                     PreferencesTab.set_singing_aligner_model(tab, str(new / file_name("en")))
                     value = form.collect_config()["singing_aligner_model"]

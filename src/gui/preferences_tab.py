@@ -650,6 +650,9 @@ class PreferencesTab(QWidget):
                 f"other languages ({', '.join(changed)}). To use the new model, put the files you want for all "
                 f"languages in one folder and choose that folder in the settings.")
             return
+        self._use_singing_aligner_folder(folder)
+
+    def _use_singing_aligner_folder(self, folder: str):
         self._conversion_form.set_singing_aligner_model(folder)
         self._save()
         self.log_message.emit(f"[GUI] Singing aligner models set to {folder}")
@@ -658,7 +661,7 @@ class PreferencesTab(QWidget):
         """Use the folder of the existing singing aligner ``model`` when none is set and
         that changes no other language."""
         if not (self._conversion_form.collect_config()["singing_aligner_model"] or self._languages_changed_by(model)):
-            self.set_singing_aligner_model(model)
+            self._use_singing_aligner_folder(os.path.dirname(model))
 
     def set_training_running(self, kind: str, running: bool):
         """Show on the Train button of ``kind`` whether a training of that kind is running."""

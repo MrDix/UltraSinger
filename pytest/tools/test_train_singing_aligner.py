@@ -422,7 +422,7 @@ class TestVocals(unittest.TestCase):
         self.assertIn("[2/2] broken: ERROR", out)
         self.assertEqual({p.name for p in self.folder.iterdir()}, {"a.flac", ".vocals.lock"})
         self.assertEqual(sf.info(str(self.folder / "a.flac")).samplerate, 16000)
-        self.assertEqual(self.prepare("a"), (["a"], ""))
+        self.assertEqual(self.prepare("a"), (["a"], "checking 1 stored vocals\n"))
         self.assertEqual(self.separated, ["a.mp3", "broken.mp3"])
 
     def test_damaged_ones_are_made_again(self):
