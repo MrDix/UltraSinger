@@ -224,13 +224,15 @@ def _local_file(model: str, language: str) -> Path | None:
     return path if model_language(path) == language else None
 
 
-def languages_changed_by(model: str | Path, current: str) -> list[str]:
+def languages_changed_by(model: str | Path, current: str, repo: str = "") -> list[str]:
     """The languages, but for the one of the file ``model``, whose words would be
     aligned with another model if the folder of ``model`` was given to
     ``configure`` in place of ``current`` (a folder, a file, or "" for none).
 
     The new folder must have the very file that is used now, whatever its name
-    says; it may lack one only where the one now cannot be used either."""
+    says. It may lack one only where the one now cannot be used either, and no
+    ``repo`` is set: a file that is there keeps the one of the repository from
+    being used, whether it is a model or not."""
     def file_of(source: str, language: str) -> Path | None:
         try:
             return _local_file(source, language) if source else None
@@ -250,7 +252,8 @@ def languages_changed_by(model: str | Path, current: str) -> list[str]:
         try:
             if new is None:
                 if old is not None:
-                    load_changes(old, language)
+                    if not repo:
+                        load_changes(old, language)
                     changed.append(language)
             elif old is None or not filecmp.cmp(old, new, shallow=False):
                 changed.append(language)

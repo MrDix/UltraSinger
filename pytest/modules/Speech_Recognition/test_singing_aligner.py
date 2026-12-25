@@ -88,8 +88,8 @@ class TestModelFiles(Base):
         write_model(old, "en", amount=0.02)
         de, new_de = old / sa.file_name("de"), new / sa.file_name("de")
 
-        def changed(current=old):
-            return sa.languages_changed_by(trained, str(current) if current else "")
+        def changed(current=old, repo=""):
+            return sa.languages_changed_by(trained, str(current) if current else "", repo)
 
         self.assertEqual([changed(), changed(""), changed(new), changed(old / "gone")], [[], [], [], []])
         # the folder set now has a model of another language: the new one lacks it, or has the same or another one
@@ -108,6 +108,9 @@ class TestModelFiles(Base):
         new_de.unlink()
         de.write_bytes(b"no model")
         self.assertEqual([changed(), changed(de)], [[], []])
+        # but it keeps the one of a repository from being used, unless it is named as a single file
+        self.assertEqual([changed(repo="me/models"), changed(de, "me/models"), changed("", "me/models")],
+                         [["de"], [], []])
 
     def test_nothing_changed_is_no_model(self):
         with self.assertRaises(ValueError):

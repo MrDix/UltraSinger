@@ -634,8 +634,8 @@ class PreferencesTab(QWidget):
         folder of the singing aligner ``model`` was set."""
         from modules.Speech_Recognition.singing_aligner import languages_changed_by
 
-        current = self._conversion_form.collect_config()["singing_aligner_model"]
-        return languages_changed_by(model, current)
+        config = self._conversion_form.collect_config()
+        return languages_changed_by(model, config["singing_aligner_model"], config["segmentation_model_repo"])
 
     def set_singing_aligner_model(self, model: str):
         """Use the folder of the (freshly trained) singing aligner ``model`` and save. The

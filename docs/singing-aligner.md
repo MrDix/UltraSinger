@@ -88,7 +88,9 @@ uv run python tools/train_singing_aligner.py D:/SegTrain --language en --out D:/
 
 In the GUI: Settings, "Train..." next to "Singing Aligner Models". The folder of the
 finished model is set there, unless that would change the model of another language
-(the new folder lacks the file that is used now, or has another one). The setting stays
+(the new folder lacks the file that is used now, or has another one; with a model
+repository set, a damaged file counts as well, because the one of the repository would
+take its place). The setting stays
 as it is then, and the training window says so: put the files you want for all languages
 in one folder and choose that one.
 
@@ -122,7 +124,10 @@ in one folder and choose that one.
 
 One run at a time trains the same model: a second one with the same `--out` and
 language stops at once. Runs with different `--out` folders may share a work
-folder: while one separates vocals, the others wait and then use them. The small
+folder: while one separates vocals, the others wait and then use them. Do not
+replace audio files of the songs, or run the extraction, while a training uses the
+work folder: a training reads the vocals until its end, and another run would
+exchange those of the replaced songs under it. The small
 files `.singing_aligner_<language>.npz.lock` and `vocals/.vocals.lock` stay in the
 folders for that. Both folders must be on a disk that supports file locks; the tool
 refuses others.

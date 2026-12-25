@@ -203,6 +203,35 @@ class TestTrainingWindow(unittest.TestCase):
         form.set_singing_aligner_model("D:/Models")
         self.assertEqual(form.collect_config()["singing_aligner_model"], "D:/Models")
 
+    def test_a_stop_after_the_model_was_saved_is_told(self):
+        for saved in (True, False):
+            with self.subTest(saved=saved), tempfile.TemporaryDirectory() as folder:
+                dialog, ready = TrainingDialog({}, kind=SINGING_ALIGNER), []
+                dialog.singing_aligner_model_ready.connect(ready.append)
+                model = Path(folder) / file_name("en")
+                model.write_bytes(b"old")
+                with patch("src.gui.training_dialog.TrainingWorker"), patch("src.gui.training_dialog.QThread"), \
+                        patch("src.gui.config.save_config"):
+                    dialog._run([["x"]], str(model))
+                if saved:
+                    model.write_bytes(b"the new one")
+                dialog._on_finished(-2)
+                self.assertEqual("already saved" in dialog._status.text(), saved)
+                self.assertIn("Stopped", dialog._status.text())
+                self.assertEqual(ready, [])
+
+    def test_a_damaged_file_hides_the_one_of_the_repository(self):
+        with tempfile.TemporaryDirectory() as folder:
+            mine, new = Path(folder) / "mine", Path(folder) / "new"
+            for path in (mine, new):
+                path.mkdir()
+                (path / file_name("en")).touch()
+            (mine / file_name("de")).write_bytes(b"damaged")
+            for repo, changed in (("", []), ("me/models", ["de"])):
+                form = ConversionSettingsForm({"singing_aligner_model": str(mine), "segmentation_model_repo": repo})
+                self.assertEqual(PreferencesTab._languages_changed_by(
+                    Mock(_conversion_form=form), str(new / file_name("en"))), changed)
+
     def test_the_existing_model_was_better(self):
         sys.path.insert(0, str(REPO / "tools"))
         import train_singing_aligner as tool

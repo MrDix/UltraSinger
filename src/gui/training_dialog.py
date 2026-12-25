@@ -245,6 +245,15 @@ def validate_singing_aligner_inputs(workdir: str, folder: str, project_root: Pat
     return None
 
 
+def _state_of_file(path: str) -> tuple | None:
+    """What tells a file from the one that replaced it; None when there is none."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_mtime_ns, found.st_size, found.st_ino
+
+
 class TrainingWorker(QObject):
     """Runs the training commands one after another and streams their output."""
 
@@ -294,8 +303,8 @@ class TrainingWorker(QObject):
             except (OSError, subprocess.SubprocessError) as e:
                 self.line_output.emit(f"[Error] {e}")
                 exit_code = -1
-            if self._cancelled:
-                exit_code = -2
+            if self._cancelled and not (exit_code == 0 and cmd is self._commands[-1]):
+                exit_code = -2  # (a stop that came after the last command had done its work stops nothing)
             if exit_code != 0:
                 break
         if exit_code == -2:
@@ -352,6 +361,7 @@ class TrainingDialog(QDialog):
         self._thread: QThread | None = None
         self._worker: TrainingWorker | None = None
         self._model_in_training = ""
+        self._model_before: tuple | None = None  # what the file was when the training started
         self._last_line = ""  # the last output line of the current run (shown when it fails)
         self._phase = ""  # the pass of a pitch context training ("Measuring", "Final model")
         self._blocked = ""  # why this window cannot start now (the other kind trains), or ""
@@ -740,6 +750,7 @@ class TrainingDialog(QDialog):
         except Exception:  # noqa: BLE001 - remembering the inputs is a convenience only
             logger.debug("could not save training settings", exc_info=True)
         self._model_in_training = model
+        self._model_before = _state_of_file(model)
         self._last_line = ""
         self._phase = ""
         self._log.clear_log()
@@ -829,6 +840,10 @@ class TrainingDialog(QDialog):
             self._status.setText("The training ended without writing the model file - see the training log.")
         elif code == -2 and pitch_context:
             self._status.setText("Stopped. Starting again trains the pitch context model from the start.")
+        elif code == -2 and aligner and _state_of_file(model) not in (None, self._model_before):
+            # stopped between the replacement of the file and the end of the tool
+            self._status.setText(f"Stopped, but the training had already saved the new model: {model}. The "
+                                 "settings were not changed; if this folder is set there, the new model is used.")
         elif code == -2 and aligner:
             self._status.setText("Stopped. Starting again uses the vocals that are already separated.")
         elif code == -2:

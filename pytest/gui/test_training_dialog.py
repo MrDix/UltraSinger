@@ -203,6 +203,22 @@ class TestWorker(unittest.TestCase):
         worker.run()
         self.assertEqual(finished, [-2])
 
+    def test_a_stop_after_the_work_was_done_stops_nothing(self):
+        done = [sys.executable, "-c", "print('done')"]
+        for commands, code in (([done], 0), ([done, [sys.executable, "-c", "print('second')"]], -2)):
+            with self.subTest(commands=len(commands)):
+                worker, finished = TrainingWorker(commands, str(REPO)), []
+                worker.finished.connect(finished.append)
+
+                def stop_late(line, worker=worker):
+                    if line == "done":
+                        worker._process.wait()
+                        worker.cancel()
+
+                worker.line_output.connect(stop_late)
+                worker.run()
+                self.assertEqual(finished, [code])
+
     def test_cancel_while_the_next_command_starts(self):
         # cancel() runs between the end of one command and the start of the next
         from unittest.mock import patch
