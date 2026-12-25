@@ -972,8 +972,7 @@ class MainWindow(QMainWindow):
             return
         for problem in problems:
             self._queue_tab.append_log(f"[Queue] Import: {problem}")
-        added, duplicates = without_duplicates(
-            items, self._queue_mgr.items, {**self._config, **self._settings_tab.collect_all()})
+        added, duplicates = without_duplicates(items, self._queue_mgr.items)
         self._queue_mgr.add_items(added)
         self._queue_tab.append_log(
             f"[Queue] Imported {len(added)} song(s) from {path}"

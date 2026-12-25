@@ -72,19 +72,6 @@ ALIGNER_KEPT = 3
 ALIGNER_LANGUAGES = (("English", "en"), ("German", "de"), ("French", "fr"), ("Spanish", "es"), ("Italian", "it"))
 
 
-def aligner_models_missing_in(folder: str, current: str) -> list[str]:
-    """The names of the singing aligner models that ``current`` (the setting: a
-    folder or one file) has and ``folder`` lacks: they would not be used any more
-    if ``folder`` was set."""
-    names = [f"singing_aligner_{language}.npz" for _, language in ALIGNER_LANGUAGES]
-    if os.path.isfile(current):
-        name = os.path.basename(current)
-        # (a file with another name is not found in a folder)
-        return [] if name in names and os.path.isfile(os.path.join(folder, name)) else [name]
-    return [name for name in names if os.path.isfile(os.path.join(current, name))
-            and not os.path.isfile(os.path.join(folder, name))]
-
-
 def build_training_commands(project_root: Path, library: str, workdir: str, model_out: str,
                             exclude: str = "", epochs: int = 30) -> list[list[str]]:
     """The two tool invocations (extract, then train) for the given inputs."""
@@ -342,8 +329,8 @@ class TrainingDialog(QDialog):
 
     model_ready = Signal(str)  # path of a segmentation model that has just been trained
     pitch_context_model_ready = Signal(str)  # path of a pitch context model that has just been trained
-    singing_aligner_model_ready = Signal(str)  # folder of a singing aligner model that has just been trained
-    singing_aligner_model_kept = Signal(str)  # folder of an existing one that is better than the one trained
+    singing_aligner_model_ready = Signal(str)  # path of a singing aligner model that has just been trained
+    singing_aligner_model_kept = Signal(str)  # path of an existing one that is better than the one trained
     running_changed = Signal(bool)
     ended = Signal(str)  # status message when a training run has ended
     value_edited = Signal(str)  # config key of an input the user has just changed
@@ -555,8 +542,8 @@ class TrainingDialog(QDialog):
             tooltip="Where the model is saved, outside the UltraSinger folder. The models of all "
                     "languages belong in one folder: each has its own file name, and a model of the "
                     "same language is replaced. When the training has finished, this folder is set "
-                    "as Singing Aligner Models in the settings, unless the folder set there has "
-                    "models of other languages that this one lacks.",
+                    "as Singing Aligner Models in the settings, unless that would change the "
+                    "model of another language.",
             browse_tooltip="Choose the folder to save the model in.")
         layout.addWidget(card)
 
@@ -858,9 +845,9 @@ class TrainingDialog(QDialog):
         self._worker = None
         self.running_changed.emit(False)
         if trained and aligner:
-            self.singing_aligner_model_ready.emit(os.path.dirname(model))
+            self.singing_aligner_model_ready.emit(model)
         elif kept:
-            self.singing_aligner_model_kept.emit(os.path.dirname(model))
+            self.singing_aligner_model_kept.emit(model)
         elif trained:
             (self.pitch_context_model_ready if pitch_context else self.model_ready).emit(model)
         self.ended.emit(self._status.text())

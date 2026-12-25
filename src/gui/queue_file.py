@@ -251,6 +251,11 @@ def _item(entry, number: int, imported: bool, problems: list[str]) -> QueueItem 
         # It becomes part of a file name (the download of a browser stream)
         problems.append(f"{where}: video ID ignored (not a plain video ID)")
         video_id = ""
+    listed = entry.get("settings_overrides")
+    settings = _stored_settings(listed, imported, problems, where)
+    # (a setting without a value is none)
+    left_out = (len(settings) < sum(value is not None for value in listed.values()) if isinstance(listed, dict)
+                else listed is not None)
     return QueueItem(
         input_source=source,
         input_type=input_type,
@@ -258,7 +263,8 @@ def _item(entry, number: int, imported: bool, problems: list[str]) -> QueueItem 
         # An imported song is added to be converted; a restored failed one stays marked
         status="failed" if status == "failed" and not imported else "pending",
         video_id=video_id,
-        settings_overrides=_stored_settings(entry.get("settings_overrides"), imported, problems, where),
+        settings_overrides=settings,
+        settings_left_out=imported and left_out,
     )
 
 
@@ -403,28 +409,22 @@ def keep_unread_queue(path: Path) -> str | None:
     return f"The saved queue of the last session is kept in {backup}; the queue is saved again."
 
 
-def without_duplicates(imported: list[QueueItem], queue: list[QueueItem],
-                       config: dict | None = None) -> tuple[list[QueueItem], int]:
+def without_duplicates(imported: list[QueueItem],
+                       queue: list[QueueItem]) -> tuple[list[QueueItem], int]:
     """The imported songs that do not wait in the queue already, and how many were left out.
 
     A song waits already when an item that has not finished (pending or
-    running) has the same source and the same per-song settings, as far as an
-    imported file can set them: re-importing an export adds nothing twice. A
-    song the queue has finished, or that failed or was cancelled, is added again.
-
-    The steps an imported file may only switch off are compared as they will
-    run, with the settings of all songs (``config``) where a song has none of its
-    own: a waiting song for which the user switched one on is another conversion
-    than an imported one without it.
+    running) has the same source and exactly the same per-song settings. When
+    that is not certain it is added: a song too many can be removed, one that
+    is missing is not noticed. So a waiting song with a setting an import never
+    takes (e.g. a model of its own) is another one, and a song that lost
+    settings in the import (``settings_left_out``) is always added. A song the
+    queue has finished, or that failed or was cancelled, is added again.
     """
-    config = {**_DEFAULTS, **(config or {})}
-
     def key(item: QueueItem):
-        settings = _stored_settings(item.settings_overrides, imported=True)
-        own = _stored_settings(item.settings_overrides)
-        settings.update({step: own.get(step, config[step]) for step in _IMPORTED_OFF_ONLY})
-        return (item.input_type, item.input_source, json.dumps(settings, sort_keys=True))
+        settings = {name: value for name, value in item.settings_overrides.items() if value is not None}
+        return (item.input_type, item.input_source, json.dumps(settings, sort_keys=True, default=repr))
 
     waiting = {key(item) for item in queue if item.status in ("pending", "running")}
-    added = [item for item in imported if key(item) not in waiting]
+    added = [item for item in imported if item.settings_left_out or key(item) not in waiting]
     return added, len(imported) - len(added)

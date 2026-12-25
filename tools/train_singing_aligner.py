@@ -35,6 +35,7 @@ extraction or of this tool. See docs/singing-aligner.md.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -46,6 +47,7 @@ import time
 import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
@@ -245,61 +247,85 @@ def vocal_length(path: Path) -> float | None:
     return frames / SAMPLE_RATE if good else None
 
 
-def audio_state(song: dict) -> list[int] | None:
-    """What tells the audio file of a song from another one, wherever it lies:
-    its size and time. None when there is no such file."""
+def content_of(path: str | Path) -> str | None:
+    """The hash of the content of a file, None when it cannot be read."""
     try:
-        stat = os.stat(song["audio"])
+        with open(path, "rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
     except OSError:
         return None
-    return [stat.st_size, stat.st_mtime_ns]
 
 
-def read_sources(folder: Path) -> dict:
-    """The ``audio_state`` each stored vocal was made from, by the id of the song."""
+def read_sources(folder: Path) -> dict | None:
+    """Which audio each stored vocal was made from, by the id of the song:
+    ``{"audio": hash, "vocal": hash}``. A file without such notes, or none at
+    all, has none; None when there is one that cannot be read."""
     try:
-        sources = json.loads((folder / SOURCES_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        content = (folder / SOURCES_FILE).read_bytes()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    try:
+        sources = json.loads(content)
+    except ValueError:
         return {}
     return sources if isinstance(sources, dict) else {}
 
 
-def note_sources(folder: Path, sources: dict) -> None:
-    """Add ``sources`` to the noted ones. Only for the holder of the lock of the vocals."""
-    part = part_of(folder / SOURCES_FILE)
-    part.write_text(json.dumps({**read_sources(folder), **sources}, indent=0), encoding="utf-8")
-    replace_file(part, folder / SOURCES_FILE)
+def write_sources(folder: Path, sources: dict) -> bool:
+    """Replace the file of ``read_sources``; whether that worked. A damaged file is
+    kept under another name. Only for the holder of the lock of the vocals, with
+    all notes that were in the file when the lock was taken."""
+    path = folder / SOURCES_FILE
+    part = part_of(path)
+    try:
+        part.write_text(json.dumps(sources, indent=0), encoding="utf-8")
+        if path.exists() and read_sources(folder) == {}:
+            replace_file(path, path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.damaged"))
+        replace_file(part, path)
+        return True
+    except OSError:
+        return False
+    finally:
+        with suppress(OSError):
+            part.unlink(missing_ok=True)
 
 
 # What the stored vocal of a song is, see state_of_vocal
 GOOD, NOT_NOTED, TO_SEPARATE, AUDIO_CHANGED = "good", "not noted", "to separate", "audio changed"
 
 
-def state_of_vocal(song: dict, folder: Path, sources: dict) -> str:
-    """Whether the stored vocal of a song can be used.
+def state_of_vocal(song: dict, folder: Path, sources: dict) -> tuple[str, dict | None]:
+    """Whether the stored vocal of a song can be used, and the note of what it is
+    made from when it is ``NOT_NOTED``.
 
-    It must be undamaged, made from the audio the song has now, and as long as
-    the song was in the extraction. Made from this audio but of another length,
-    it shows that the audio was replaced since the extraction
-    (``AUDIO_CHANGED``): separating it again would change nothing.
+    It must be undamaged, made from the audio the song has now (the content
+    counts, not the name or time of the file), and as long as the song was in
+    the extraction. Made from this audio but of another length, it shows that
+    the audio was replaced since the extraction (``AUDIO_CHANGED``): separating
+    it again would change nothing.
 
-    A vocal without a note of its audio, from a version that wrote none, is as
-    good when its length is right and the audio is not newer than it
-    (``NOT_NOTED``: the note is to be made up for)."""
+    A vocal without a note, from a version that wrote none, is as good when its
+    length is right and the audio is not newer than it (``NOT_NOTED``: the note
+    is to be made up for). A note of another vocal than the one that is there
+    is none."""
     path = folder / f"{song['id']}.flac"
     length, duration = vocal_length(path), song.get("duration")
     if length is None:
-        return TO_SEPARATE
+        return TO_SEPARATE, None
     fits = duration is None or abs(length - duration) < 1.0
-    audio = audio_state(song)
+    audio, vocal = content_of(song["audio"]), content_of(path)
     if audio is None:  # nothing to compare it with, or to make another one from
-        return GOOD if fits else TO_SEPARATE
-    source = sources.get(song["id"])
-    if source is None:
-        return NOT_NOTED if fits and audio[1] <= path.stat().st_mtime_ns else TO_SEPARATE
-    if source != audio:
-        return TO_SEPARATE
-    return GOOD if fits else AUDIO_CHANGED
+        return (GOOD if fits else TO_SEPARATE), None
+    note = sources.get(song["id"])
+    if vocal is None or not isinstance(note, dict) or note.get("vocal") != vocal:
+        if fits and vocal and os.stat(song["audio"]).st_mtime_ns <= path.stat().st_mtime_ns:
+            return NOT_NOTED, {"audio": audio, "vocal": vocal}
+        return TO_SEPARATE, None
+    if note.get("audio") != audio:
+        return TO_SEPARATE, None
+    return (GOOD if fits else AUDIO_CHANGED), None
 
 
 def prepare_vocals(songs: list[dict], folder: Path) -> list[dict]:
@@ -310,25 +336,38 @@ def prepare_vocals(songs: list[dict], folder: Path) -> list[dict]:
 
     A song whose audio was replaced since the extraction is left out: the times
     of its chart may not fit the new audio."""
-    def look(candidates: list[dict]) -> dict[str, str]:
-        sources = read_sources(folder)
-        return {s["id"]: state_of_vocal(s, folder, sources) for s in candidates}
+    def look(candidates: list[dict], sources: dict) -> tuple[dict[str, str], dict[str, dict]]:
+        found = {s["id"]: state_of_vocal(s, folder, sources) for s in candidates}
+        return {sid: state for sid, (state, _) in found.items()}, {sid: note for sid, (_, note) in found.items() if note}
 
-    states = look(songs)
+    states, _ = look(songs, read_sources(folder) or {})
     unclear = [s for s in songs if states[s["id"]] in (NOT_NOTED, TO_SEPARATE)]
     if unclear:
         with lock_in(folder, ".vocals.lock",
                      f"another run is preparing vocals in {folder}: waiting for it", wait=True):
             remove_left_parts(folder, rf".+\.flac|{re.escape(SOURCES_FILE)}")
-            states.update(look(unclear))
-            not_noted = {s["id"]: audio_state(s) for s in unclear if states[s["id"]] == NOT_NOTED}
+            # No other run writes the notes meanwhile. Notes that cannot be read are never
+            # replaced by those of this run only.
+            read = read_sources(folder)
+            sources, written = dict(read or {}), read is not None
+
+            def note(notes: dict[str, dict]) -> None:
+                nonlocal written
+                sources.update(notes)
+                written = written and write_sources(folder, sources)
+
+            found, not_noted = look(unclear, sources)
+            states.update(found)
             if not_noted:
-                note_sources(folder, not_noted)
+                note(not_noted)
             missing = [s for s in unclear if states[s["id"]] == TO_SEPARATE]
             if missing:
                 print(f"{len(missing)} of {len(songs)} vocals to separate", flush=True)
-                separate_vocals(missing, folder)
-                states.update(look(missing))
+                separate_vocals(missing, folder, note)
+                states.update(look(missing, sources)[0])
+            if not written and not (read is not None and write_sources(folder, sources)):
+                print(f"Warning: the notes in {folder / SOURCES_FILE} cannot be {'read' if read is None else 'written'}: "
+                      f"which audio the vocals of this run were made from is not noted", flush=True)
     changed = sorted(sid for sid, state in states.items() if state == AUDIO_CHANGED)
     if changed:
         print(f"{len(changed)} songs left out, their audio changed since the extraction: delete their files "
@@ -337,9 +376,9 @@ def prepare_vocals(songs: list[dict], folder: Path) -> list[dict]:
     return [s for s in songs if states[s["id"]] in (GOOD, NOT_NOTED)]
 
 
-def separate_vocals(songs: list[dict], folder: Path) -> None:
-    """Separate the vocals of the songs and store them in ``folder``, each with a
-    note of the audio it was made from."""
+def separate_vocals(songs: list[dict], folder: Path, note: Callable[[dict[str, dict]], None]) -> None:
+    """Separate the vocals of the songs and store them in ``folder``. ``note`` is
+    told for each what it was made from (see ``read_sources``)."""
     import soundfile as sf
     from audio_separator.separator import Separator
 
@@ -358,13 +397,16 @@ def separate_vocals(songs: list[dict], folder: Path) -> None:
             try:
                 for p in tmp.iterdir():
                     p.unlink()
-                audio = audio_state(song)  # (before: one that is replaced meanwhile is another one)
+                audio = content_of(song["audio"])
                 sep.separate(song["audio"], custom_output_names={"Vocals": "vocals", "Instrumental": "no_vocals"})
                 sf.write(str(part), load_vocal(str(next(tmp.glob("vocals*.wav")))), SAMPLE_RATE,
                          format="FLAC", subtype="PCM_16")
+                if content_of(song["audio"]) != audio:
+                    raise RuntimeError("the audio file was replaced meanwhile")
+                vocal = content_of(part)
                 replace_file(part, target)  # (an interrupted run leaves no cut-off vocal behind)
-                if audio is not None:
-                    note_sources(folder, {song["id"]: audio})
+                if audio and vocal:
+                    note({song["id"]: {"audio": audio, "vocal": vocal}})
                 print(f"[{i}/{len(songs)}] {song['id']}: ok", flush=True)
             except Exception as e:  # noqa: BLE001 - one broken song must not stop the run
                 print(f"[{i}/{len(songs)}] {song['id']}: ERROR {e!r}", flush=True)

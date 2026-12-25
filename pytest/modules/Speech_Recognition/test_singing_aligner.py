@@ -79,6 +79,34 @@ class TestModelFiles(Base):
         self.assertWeights(state(net), after, close=True)
         self.assertEqual(sa.model_language(path), "en")
 
+    def test_the_languages_another_folder_changes(self):
+        """What counts is the content of the files, not that there is one of the right name."""
+        old, new = Path(self.folder) / "old", Path(self.folder) / "new"
+        old.mkdir()
+        new.mkdir()
+        trained, _ = write_model(new, "en")
+        write_model(old, "en", amount=0.02)
+        de, new_de = old / sa.file_name("de"), new / sa.file_name("de")
+
+        def changed(current=old):
+            return sa.languages_changed_by(trained, str(current) if current else "")
+
+        self.assertEqual([changed(), changed(""), changed(new), changed(old / "gone")], [[], [], [], []])
+        # the folder set now has a model of another language: the new one lacks it, or has the same or another one
+        write_model(old, "de")
+        self.assertEqual([changed(), changed(de), changed(old / sa.file_name("en"))], [["de"], ["de"], []])
+        new_de.write_bytes(de.read_bytes())
+        self.assertEqual([changed(), changed(de)], [[], []])
+        for content in (lambda: write_model(new, "de", amount=0.02), lambda: new_de.write_bytes(b"no model"),
+                        lambda: new_de.write_bytes(trained.read_bytes())):
+            content()
+            self.assertEqual([changed(), changed(de), changed("")], [["de"], ["de"], ["de"]])
+            self.assertEqual(changed(new), [])
+        # one that is no model now is nothing to lose
+        new_de.unlink()
+        de.write_bytes(b"no model")
+        self.assertEqual([changed(), changed(de)], [[], []])
+
     def test_nothing_changed_is_no_model(self):
         with self.assertRaises(ValueError):
             sa.save_changes(Path(self.folder) / "m.npz", "en", state(Net()), state(Net()))

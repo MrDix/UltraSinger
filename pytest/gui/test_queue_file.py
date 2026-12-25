@@ -532,13 +532,42 @@ class TestImport:
         assert added == [imported[1], imported[2], imported[3], imported[5], imported[6]]
 
     def test_reimporting_an_export_adds_nothing_twice(self, tmp_path):
-        """Also for a song with a setting an imported file does not set."""
-        queue = [_song(settings_overrides={"whisper_model": "medium", "language": "de"})]
+        queue = [_song(settings_overrides={"disable_chart_confidence": True, "language": "de"}), _song("https://x.invalid/")]
         path = tmp_path / "exported.json"
         write_queue_file(path, queue)
         imported, _ = read_queue_file(path, imported=True)
-        assert imported[0].settings_overrides == {"language": "de"}
-        assert without_duplicates(imported, queue) == ([], 1)
+        assert without_duplicates(imported, queue) == ([], 2)
+
+    @pytest.mark.parametrize("own", [
+        {"whisper_model": "medium"}, {"singing_aligner_model": "C:/models"}, {"pitch_context": "strong"},
+        {"disable_singing_aligner": False}, {"pitch_context": "off"}, {"llm_api_key_x": "secret"}])
+    def test_a_song_whose_settings_may_differ_is_added(self, tmp_path, own):
+        """A song too many can be removed, a missing one is not noticed."""
+        def imported(settings):
+            path = tmp_path / "queue.json"
+            write_queue_file(path, [_song(settings_overrides=settings)])
+            return read_queue_file(path, imported=True)[0]
+
+        # the waiting song has a setting of its own that the imported one lacks
+        items = imported({})
+        assert without_duplicates(items, [_song(settings_overrides=own)]) == (items, 0)
+        # the imported one had it: it is no duplicate of a song that never had it, nor of the same song
+        items = imported(own)
+        for waiting in ({}, own):
+            same = items[0].settings_overrides == own == waiting
+            written = "llm_api_key_x" not in own  # (never in a file: nothing was left out in the import)
+            expected = 1 if same or (not written and not waiting) else 0
+            assert without_duplicates(items, [_song(settings_overrides=waiting)])[1] == expected, waiting
+
+    def test_what_the_import_left_out_is_known(self, tmp_path):
+        path = tmp_path / "queue.json"
+        for settings, left_out in (({}, False), (None, False), ({"language": None}, False), ({"language": "de"}, False),
+                                   ({"language": "../x"}, True), ({"unknown": 1}, True), (["language"], True)):
+            path.write_text(json.dumps({"version": queue_file.FORMAT_VERSION, "items": [
+                {"input_type": "url", "input_source": "https://x.invalid/", "title": "t",
+                 "settings_overrides": settings}]}), encoding="utf-8")
+            assert [i.settings_left_out for i in read_queue_file(path, imported=True)[0]] == [left_out], settings
+            assert not read_queue_file(path)[0][0].settings_left_out
 
 
 class TestStepsWithAModelOfTheRepository:
@@ -563,19 +592,6 @@ class TestStepsWithAModelOfTheRepository:
 
     def test_an_import_switches_them_off(self, tmp_path):
         assert self._merged(tmp_path, self.ON, self.OFF, imported=True) == (self.OFF, [])
-
-    def test_a_song_they_are_switched_on_for_is_no_duplicate(self, tmp_path):
-        """The user switched them on for the waiting song only: the imported one is converted
-        without them, so it is another conversion. Compared is what each song runs with."""
-        path = tmp_path / "queue.json"
-        for own, waiting, listed, duplicates in (
-                (self.OFF, self.ON, {}, 0), (self.OFF, self.ON, self.ON, 0),
-                (self.ON, self.ON, {}, 1), (self.ON, self.ON, self.ON, 1), (self.ON, {}, self.OFF, 0),
-                (self.OFF, {}, self.OFF, 1), (self.OFF, self.OFF, {}, 1), (self.ON, self.OFF, {}, 0)):
-            write_queue_file(path, [_song(settings_overrides=listed)])
-            imported, _ = read_queue_file(path, imported=True)
-            _, skipped = without_duplicates(imported, [_song(settings_overrides=waiting)], own)
-            assert skipped == duplicates, (own, waiting, listed)
 
     def test_the_saved_choice_of_the_user_comes_back(self, tmp_path):
         assert self._merged(tmp_path, self.OFF, self.ON, imported=False) == (self.ON, [])

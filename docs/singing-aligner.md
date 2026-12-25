@@ -87,9 +87,10 @@ uv run python tools/train_singing_aligner.py D:/SegTrain --language en --out D:/
 ```
 
 In the GUI: Settings, "Train..." next to "Singing Aligner Models". The folder of the
-finished model is set there. If the folder that was set has models of other languages
-that the new one lacks, it stays set, and the training window says so: put the files of
-all languages in one folder and choose that one.
+finished model is set there, unless that would change the model of another language
+(the new folder lacks the file that is used now, or has another one). The setting stays
+as it is then, and the training window says so: put the files you want for all languages
+in one folder and choose that one.
 
 1. The songs of the language are chosen by the words of their charts. Charts
    that UltraSinger made, and charts that do not fit their vocal, are left out.
@@ -98,7 +99,7 @@ all languages in one folder and choose that one.
    the work folder (about 20-40 s on a GPU and 4 MB per song). This happens once;
    an interrupted run goes on where it stopped. A stored vocal that is damaged, or
    made from another audio file than the song has now, is made again (the file
-   `vocals/.sources.json` notes the size and time of each audio file). A song whose
+   `vocals/.sources.json` notes the content of both, as hashes). A song whose
    audio has another length than in the extraction is left out with a message: delete
    its file in the folder `data` and run the extraction again. Do the same when you
    replace an audio file by another recording of the same length: the tool cannot see

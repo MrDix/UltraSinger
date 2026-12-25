@@ -270,8 +270,10 @@ class TestTraining(unittest.TestCase):
                 self.assertEqual(self._run(root, "--out", str(root / "more"), hits=[50.0, 60.0])[0], 0)
             finally:
                 other.kill()
-                other.wait()
-                other.stdout.close()
+                other.communicate()
+            # (the system may take a moment to end the interpreter and give its lock free)
+            with tool.lock_in(model.parent, f".{model.name}.lock", "", wait=True):
+                pass
             self.assertEqual(self._run(root, hits=[50.0, 60.0])[0], 0)
             self.assertFalse(left.exists())
             self.assertTrue(model.exists())
@@ -450,10 +452,10 @@ class TestVocals(unittest.TestCase):
         held, go, result = threading.Event(), threading.Event(), []
         separate = tool.separate_vocals
 
-        def slowly(songs, folder):
+        def slowly(*args):
             held.set()
             go.wait(20)
-            return separate(songs, folder)
+            return separate(*args)
 
         out = io.StringIO()
         with patch.object(tool, "separate_vocals", slowly), contextlib.redirect_stdout(out):
@@ -523,13 +525,122 @@ class TestVocals(unittest.TestCase):
         self.assertEqual([separated(), separated()], [1, 0])
         audio.write_bytes(b"another recording")
         self.assertEqual([separated(), separated()], [1, 0])
-        # the same file elsewhere, or not there any more
+        # one of the same size and time
+        times = audio.stat()
+        audio.write_bytes(b"ANOTHER recording")
+        os.utime(audio, ns=(times.st_atime_ns, times.st_mtime_ns))
+        self.assertEqual([separated(), separated()], [1, 0])
+        # the same file with another time and place, or not there any more
+        os.utime(audio, (tool.time.time() + 1000,) * 2)
         audio.rename(moved)
         self.assertEqual([separated(moved), separated()], [0, 0])
-        # a damaged list of the sources is made anew, from the vocals that are there
-        (self.folder / tool.SOURCES_FILE).write_text("[", encoding="utf-8")
-        self.assertEqual(separated(moved), 0)
-        self.assertEqual(tool.read_sources(self.folder), {"a": tool.audio_state({"audio": str(moved)})})
+
+    def _noted(self, *names):
+        """Vocals separated from audio files of these names, and their songs."""
+        songs = []
+        for name in names:
+            audio = self.folder.parent / f"{name}.mp3"
+            audio.write_bytes(name.encode())
+            os.utime(audio, (1e9, 1e9))
+            songs.append({"id": name, "audio": str(audio), "duration": 5.0})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tool.prepare_vocals(songs, self.folder), songs)
+        self.assertEqual(self.notes_of(songs), tool.read_sources(self.folder))
+        self.separated.clear()
+        return songs
+
+    def notes_of(self, songs):
+        return {s["id"]: {"audio": tool.content_of(s["audio"]),
+                          "vocal": tool.content_of(self.folder / f"{s['id']}.flac")} for s in songs}
+
+    def test_a_note_belongs_to_its_vocal(self):
+        """A vocal that was put there without a note has none, whatever the old note says."""
+        song, = self._noted("a")
+        vocal, old = self.folder / "a.flac", tool.read_sources(self.folder)
+        sf.write(str(vocal), np.zeros(16000 * 5), 16000)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tool.prepare_vocals([song], self.folder), [song])
+        self.assertEqual(self.separated, [])
+        self.assertEqual(tool.read_sources(self.folder), self.notes_of([song]))
+        self.assertNotEqual(tool.read_sources(self.folder), old)
+
+    def test_the_audio_is_replaced_during_the_separation(self):
+        song, = self._noted("a")
+        before = {p.name: p.read_bytes() for p in self.folder.iterdir() if p.suffix != ".lock"}
+        Path(song["audio"]).write_bytes(b"new")
+        from modules.Segmentation import features
+        load = features.load_vocal
+
+        def replaced(path):
+            Path(song["audio"]).write_bytes(b"newer")
+            return load(path)
+        out = io.StringIO()
+        with patch.object(features, "load_vocal", replaced), contextlib.redirect_stdout(out):
+            self.assertEqual(tool.prepare_vocals([song], self.folder), [])
+        self.assertIn("was replaced meanwhile", out.getvalue())
+        self.assertEqual({p.name: p.read_bytes() for p in self.folder.iterdir() if p.suffix != ".lock"}, before)
+
+    def test_notes_that_cannot_be_read_are_not_replaced(self):
+        songs = self._noted("a", "b")
+        new = self.folder.parent / "c.mp3"
+        new.write_bytes(b"c")
+        everything = [*songs, {"id": "c", "audio": str(new), "duration": 5.0}]
+        file = self.folder / tool.SOURCES_FILE
+        before, read = file.read_bytes(), Path.read_bytes
+
+        def locked(path):
+            if path.name == tool.SOURCES_FILE:
+                raise PermissionError(13, "in use")
+            return read(path)
+        out = io.StringIO()
+        with patch.object(Path, "read_bytes", locked), contextlib.redirect_stdout(out):
+            self.assertEqual(tool.prepare_vocals(everything, self.folder), everything)
+        self.assertEqual(out.getvalue().count("cannot be read"), 1)
+        self.assertEqual(self.separated, [str(new)])
+        self.assertEqual(file.read_bytes(), before)
+        # the next run makes up for the note
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tool.prepare_vocals(everything, self.folder), everything)
+        self.assertEqual(self.separated, [str(new)])
+        self.assertEqual(tool.read_sources(self.folder), self.notes_of(everything))
+
+    def test_notes_that_cannot_be_written(self):
+        songs = self._noted("a")
+        file = self.folder / tool.SOURCES_FILE
+        before, replace = file.read_bytes(), os.replace
+        for name in ("b", "c"):
+            audio = self.folder.parent / f"{name}.mp3"
+            audio.write_bytes(name.encode())
+            songs.append({"id": name, "audio": str(audio), "duration": 5.0})
+
+        def locked(source, target):
+            if Path(target) == file:
+                raise PermissionError(13, "in use")
+            replace(source, target)
+        out = io.StringIO()
+        with patch.object(tool, "REPLACE_TRIES", 1), patch.object(tool.os, "replace", locked), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(tool.prepare_vocals(songs, self.folder), songs)
+        self.assertEqual(out.getvalue().count("cannot be written"), 1)
+        self.assertEqual(file.read_bytes(), before)
+        self.assertEqual(list(self.folder.glob("*.part")), [])
+
+    def test_damaged_notes_are_kept_aside(self):
+        """And made anew, from the vocals that are there."""
+        songs = self._noted("a", "b")
+        file = self.folder / tool.SOURCES_FILE
+        for content in (b'{"a": ', b"[]", b"\xff\xfe"):
+            with self.subTest(content=content), contextlib.redirect_stdout(io.StringIO()):
+                file.write_bytes(content)
+                self.assertEqual(tool.prepare_vocals(songs, self.folder), songs)
+                self.assertEqual(self.separated, [])
+                self.assertEqual(tool.read_sources(self.folder), self.notes_of(songs))
+                self.assertIn(content, [p.read_bytes() for p in self.folder.glob("*.damaged")])
+        # a single one that is none
+        file.write_text(json.dumps({**self.notes_of(songs), "a": [1, 2]}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tool.prepare_vocals(songs, self.folder), songs)
+        self.assertEqual(tool.read_sources(self.folder), self.notes_of(songs))
 
     def test_vocals_of_a_version_without_notes(self):
         """They are taken once by their length and noted then, not separated again."""
@@ -545,14 +656,14 @@ class TestVocals(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(tool.prepare_vocals(songs[:2], self.folder), songs[:2])
             self.assertEqual(self.separated, [])
-            self.assertEqual(tool.read_sources(self.folder), {s["id"]: tool.audio_state(s) for s in songs[:2]})
+            self.assertEqual(tool.read_sources(self.folder), self.notes_of(songs[:2]))
             # from now on the audio counts, also when it looks older than the vocal
             Path(songs[0]["audio"]).write_bytes(b"another one")
             os.utime(songs[0]["audio"], (old, old))
             # and an audio that is newer than its vocal was replaced
             self.assertEqual(tool.prepare_vocals(songs, self.folder), songs)
         self.assertEqual(self.separated, [songs[0]["audio"], songs[2]["audio"]])
-        self.assertEqual(tool.read_sources(self.folder), {s["id"]: tool.audio_state(s) for s in songs})
+        self.assertEqual(tool.read_sources(self.folder), self.notes_of(songs))
 
     def test_the_other_run_never_ends(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(tool, "LOCK_WAIT_S", 0.05), \

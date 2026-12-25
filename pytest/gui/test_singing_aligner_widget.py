@@ -198,7 +198,7 @@ class TestTrainingWindow(unittest.TestCase):
                 if exists:
                     Path(dialog._model_in_training).touch()
                 dialog._on_finished(0)
-                self.assertEqual(ready, [folder] if exists else [])
+                self.assertEqual(ready, [dialog._model_in_training] if exists else [])
         form = ConversionSettingsForm({}, allow_training=True)
         form.set_singing_aligner_model("D:/Models")
         self.assertEqual(form.collect_config()["singing_aligner_model"], "D:/Models")
@@ -215,40 +215,40 @@ class TestTrainingWindow(unittest.TestCase):
             dialog._model_in_training = os.path.join(folder, file_name("en"))
             Path(dialog._model_in_training).touch()
             dialog._on_finished(ALIGNER_KEPT)
-            self.assertEqual((ready, kept), ([], [folder]))
+            self.assertEqual((ready, kept), ([], [dialog._model_in_training]))
             self.assertIn("was kept", dialog._status.text())
             self.assertNotIn("failed", dialog._status.text())
             dialog._on_finished(1)
             self.assertIn("Training failed", dialog._status.text())
-            self.assertEqual(kept, [folder])
+            self.assertEqual(len(kept), 1)
 
     def test_the_folder_of_a_kept_model_fills_an_empty_field(self):
-        for before, after in (("", "D:/New"), ("D:/Mine", "D:/Mine")):
+        for before, changed, after in (("", [], "D:/New"), ("D:/Mine", [], "D:/Mine"), ("", ["de"], "")):
             form = ConversionSettingsForm({"singing_aligner_model": before})
             tab = Mock(_conversion_form=form)
-            tab.set_singing_aligner_model.side_effect = form.set_singing_aligner_model
-            PreferencesTab.offer_singing_aligner_model(tab, "D:/New")
+            tab._languages_changed_by.return_value = changed
+            tab.set_singing_aligner_model.side_effect = lambda model: form.set_singing_aligner_model(
+                os.path.dirname(model))
+            PreferencesTab.offer_singing_aligner_model(tab, "D:/New/" + file_name("en"))
             self.assertEqual(form.collect_config()["singing_aligner_model"], after)
 
-    def test_a_folder_with_other_languages_stays_set(self):
-        """Setting the new folder would switch the models of the other languages off."""
+    def test_a_folder_that_changes_another_language_is_not_set(self):
         with tempfile.TemporaryDirectory() as folder:
             mine, new = Path(folder) / "mine", Path(folder) / "new"
             for path in (mine, new):
                 path.mkdir()
-            en, de = file_name("en"), file_name("de")
-            (mine / en).touch()
-            (mine / de).touch()
-            (mine / "own.npz").touch()
-            (new / en).touch()
-            for current, missing in ((mine, [de]), (mine / de, [de]), (mine / en, []), (mine / "own.npz", ["own.npz"]),
-                                     (new, []), (Path(folder) / "gone", []), ("", [])):
-                with self.subTest(current=current):
+                (path / file_name("en")).touch()
+            for current, other, is_set in ((mine, None, True), ("", None, True), (mine, b"other", False),
+                                           ("", b"other", False), (new, b"other", True)):
+                with self.subTest(current=current, other=other):
+                    if other:
+                        (new / file_name("de")).write_bytes(other)
                     form = ConversionSettingsForm({"singing_aligner_model": str(current)})
                     tab = Mock(_conversion_form=form)
-                    PreferencesTab.set_singing_aligner_model(tab, str(new))
+                    tab._languages_changed_by = lambda model: PreferencesTab._languages_changed_by(tab, model)
+                    PreferencesTab.set_singing_aligner_model(tab, str(new / file_name("en")))
                     value = form.collect_config()["singing_aligner_model"]
-                    if not missing:
+                    if is_set:
                         self.assertEqual(value, str(new))
                         tab._save.assert_called_once_with()
                         tab.singing_aligner_not_set.emit.assert_not_called()
@@ -256,7 +256,7 @@ class TestTrainingWindow(unittest.TestCase):
                     self.assertEqual(value, str(current))
                     tab._save.assert_not_called()
                     message = tab.singing_aligner_not_set.emit.call_args.args[0]
-                    for text in (str(new), str(current), *missing, "not in use yet"):
+                    for text in (str(new), f"stays {current or 'empty'}", "(de)", "not in use yet"):
                         self.assertIn(text, message)
 
     def test_the_window_tells_that_it_was_not_set(self):

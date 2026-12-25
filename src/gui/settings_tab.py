@@ -2121,9 +2121,9 @@ class ConversionSettingsForm(QWidget):
                          "as Pitch Context Model automatically.",
         "singing_aligner": "Train a word alignment model for singing from the songs a segmentation "
                            "model training has extracted to its work folder. The folder of the "
-                           "finished model is set here automatically, unless the one set now has "
-                           "models of other languages that it lacks. A model that is already "
-                           "there is only replaced by a better one.",
+                           "finished model is set here automatically, unless that would "
+                           "change the model of another language. A model that is already there "
+                           "is only replaced by a better one.",
         "chart_confidence": "How a chart confidence model is trained, and why the app has no "
                             "training for it.",
     }

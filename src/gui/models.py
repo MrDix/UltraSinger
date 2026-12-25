@@ -55,6 +55,8 @@ class QueueItem:
     title: str  # display title (from browser or filename)
     status: str = "pending"  # pending | running | done | failed | cancelled
     settings_overrides: dict = field(default_factory=dict)
+    # The imported file it is from had more settings for it, which an import does not take
+    settings_left_out: bool = False
     resolved_config: dict = field(default_factory=dict)  # filled at run time
     video_id: str = ""  # Video ID (for interceptor lookup)
     exit_code: int | None = None
