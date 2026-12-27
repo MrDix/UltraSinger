@@ -120,6 +120,24 @@ def test_a_failure_keeps_the_pitches(convert, problem):
     assert "SheetSage2: not applied, SheetSage2 could not be used\n" in info and "credits" not in info
 
 
+@pytest.mark.parametrize("melody", [[[0.0, 0.3]], [[0.0, 0.3, 60, 1]], [[float("nan"), 0.3, 60]], [[0.0, 1e300, 60]]])
+def test_a_failure_while_it_is_applied_keeps_the_pitches(convert, melody):
+    notes, printed, info, _ = convert(store.READY, melody=melody, segmentation_model=MODEL_FILE)
+    assert notes == ["C4", "F4"]
+    assert "second opinion on the note pitches failed" in printed and "stay as they are" in printed
+    assert "SheetSage2: not applied, it failed (" in info and "credits" not in info
+
+
+def test_a_failure_half_way_takes_the_moved_notes_back(convert):
+    def half(segments, measured, melody):
+        segments[0].note = "A7"
+        raise MemoryError("745 GiB")
+
+    with patch("modules.note_models.second_pitch.apply_second_pitch", side_effect=half):
+        notes, _, info, _ = convert(store.READY, segmentation_model=MODEL_FILE)
+    assert notes == ["C4", "F4"] and "not applied, it failed (MemoryError)" in info
+
+
 def test_not_when_the_segmentation_model_found_nothing(convert):
     _, _, info, asked = convert(store.READY, segmentation_model=MODEL_FILE, segment_fails=True)
     assert asked.melody == [] and "SheetSage2" not in info

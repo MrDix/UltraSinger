@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import importlib.abc
 import importlib.util
+import math
 import os
 import sys
 import time
@@ -32,6 +33,7 @@ PACKAGE = "ultrasinger_sheetsage2"  # the name the model's code is imported unde
 MIN_FREE_GPU_BYTES = 4 * 2 ** 30
 VOCAL_TRACK = 0  # the model also writes down instrumental melodies
 MIN_NOTE_S = 0.03
+MAX_PAST_END_S = 1.0  # a note may end this much after the audio (measured on 100 songs: not at all)
 # Part of the name of the cached notes: raised when the notes are made another way
 CACHE_VERSION = 1
 
@@ -59,9 +61,13 @@ def melody_notes(vocals_path: str, instrumental_path: str, cache_folder: str,
         conversion_cache.content_key(vocals_path), conversion_cache.content_key(instrumental_path),
         entry.REVISION, str(CACHE_VERSION))).encode("ascii")).hexdigest()[:conversion_cache.KEY_CHARS]
     cache_file = os.path.join(cache_folder, f"{entry.MODEL_ID}_{key}.json")
+    length = _length(vocals_path, instrumental_path)
     if os.path.isfile(cache_file):
         cached = conversion_cache.read_result(cache_file, MelodyNotes)
-        if cached is not None:
+        if cached is not None and not _is_melody(cached.notes, length):
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the cache file {os.path.basename(cache_file)} "
+                  f"holds impossible notes: this step is done again")
+        elif cached is not None:
             print(f"{ULTRASINGER_HEAD} {entry.TITLE}: notes of the song from the cache")
             return cached.notes
     code = store.read_checked()
@@ -70,9 +76,32 @@ def melody_notes(vocals_path: str, instrumental_path: str, cache_folder: str,
     print(f"{ULTRASINGER_HEAD} Writing down the melody of the song with {blue_highlighted(entry.TITLE)}")
     started = time.monotonic()
     notes, device = _transcribe(code, _mix(vocals_path, instrumental_path), force_cpu)
+    if not _is_melody(notes, length):
+        raise ValueError("it wrote down impossible notes")
     print(f"{ULTRASINGER_HEAD} {entry.TITLE}: {len(notes)} notes in {time.monotonic() - started:.0f} s ({device})")
     conversion_cache.write_result(cache_file, MelodyNotes(notes))
     return notes
+
+
+def _length(vocals_path: str, instrumental_path: str) -> float:
+    """The seconds of audio the model hears (see ``_mix``)."""
+    import soundfile
+
+    return min(soundfile.info(path).duration for path in (vocals_path, instrumental_path))
+
+
+def _is_melody(notes, length: float) -> bool:
+    """Whether ``notes`` are [start s, end s, MIDI pitch] each, within ``length`` seconds of
+    audio. The one check of what comes from the model or a cache file: the
+    steps that use the notes rely on it."""
+    def is_note(note) -> bool:
+        if not isinstance(note, (list, tuple)) or len(note) != 3 or not all(
+                type(value) in (int, float) and math.isfinite(value) for value in note):
+            return False
+        start, end, pitch = note
+        return 0 <= start < end <= length + MAX_PAST_END_S and 0 <= pitch <= 127
+
+    return isinstance(notes, list) and all(map(is_note, notes))
 
 
 def _mix(vocals_path: str, instrumental_path: str):

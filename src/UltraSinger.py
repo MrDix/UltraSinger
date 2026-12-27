@@ -1489,9 +1489,17 @@ def _second_opinion_on_pitches(process_data: ProcessData, midis_before_context: 
     melody = _melody_of_song(process_data, "the note pitches stay as they are")
     if melody is None:
         return f"not applied, {note_model_entry.TITLE} could not be used"
-    from modules.note_models.second_pitch import apply_second_pitch
+    notes_before = [segment.note for segment in process_data.midi_segments]
+    try:
+        from modules.note_models.second_pitch import apply_second_pitch
 
-    result = apply_second_pitch(process_data.midi_segments, midis_before_context, melody)
+        result = apply_second_pitch(process_data.midi_segments, midis_before_context, melody)
+    except Exception as e:  # noqa: BLE001 - fail open, never lose the chart
+        for segment, note in zip(process_data.midi_segments, notes_before, strict=True):
+            segment.note = note
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the second opinion on the note pitches failed: "
+              f"{e!r} - the note pitches stay as they are")
+        return f"not applied, it failed ({type(e).__name__})"
     print(f"{ULTRASINGER_HEAD} Second opinion on the note pitches ({note_model_entry.TITLE}): {result}")
     return result
 

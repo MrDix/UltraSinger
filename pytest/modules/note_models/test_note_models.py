@@ -1,5 +1,6 @@
 """Which model makes the notes, the second opinion on their pitch, and the run of SheetSage2 (without its weights)."""
 
+import json
 import subprocess
 import sys
 import wave
@@ -312,6 +313,34 @@ def test_another_error_is_raised_and_nothing_is_cached(model, stems, tmp_path):
     model.fail = {"cuda": ValueError("broken")}
     (tmp_path / "cache").mkdir()
     with pytest.raises(ValueError, match="broken"):
+        sheetsage2.melody_notes(*stems, str(tmp_path / "cache"))
+    assert not list((tmp_path / "cache").iterdir())
+
+
+# (the audio has 0.1 s; a note may end a second later)
+IMPOSSIBLE = [[0.0, 0.5], [0.0, 0.5, 60, 1], [float("nan"), 0.5, 60], [0.0, float("nan"), 60], [0.0, 0.5, float("nan")],
+              [0.0, float("inf"), 60], [0.0, 1e9, 60], [0.0, 1.2, 60], [-0.1, 0.5, 60], [0.5, 0.5, 60], [0.5, 0.2, 60],
+              [0.0, 0.5, 128], [0.0, 0.5, -1], [0.0, 0.5, None], [0.0, 0.5, "x"], 7, None]
+
+
+@pytest.mark.parametrize("bad", IMPOSSIBLE, ids=str)
+def test_a_cache_file_with_impossible_notes_is_a_miss(model, stems, tmp_path, bad):
+    (tmp_path / "cache").mkdir()
+    notes = sheetsage2.melody_notes(*stems, str(tmp_path / "cache"))
+    file, = (tmp_path / "cache").iterdir()
+    good = file.read_text(encoding="utf-8")
+    for content in ([[0.0, 0.5, 60], bad], bad):
+        file.write_text(json.dumps({"notes": content}), encoding="utf-8")
+        assert sheetsage2.melody_notes(*stems, str(tmp_path / "cache")) == notes
+        assert file.read_text(encoding="utf-8") == good
+    assert len(model.heard) == 3
+
+
+@pytest.mark.parametrize("bad", IMPOSSIBLE, ids=str)
+def test_impossible_notes_of_the_model_are_a_failure(model, stems, tmp_path, monkeypatch, bad):
+    monkeypatch.setattr(sheetsage2, "vocal_notes", lambda events: [[0.0, 0.5, 60], bad])
+    (tmp_path / "cache").mkdir()
+    with pytest.raises(ValueError, match="impossible notes"):
         sheetsage2.melody_notes(*stems, str(tmp_path / "cache"))
     assert not list((tmp_path / "cache").iterdir())
 
