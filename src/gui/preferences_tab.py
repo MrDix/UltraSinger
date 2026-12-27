@@ -83,6 +83,8 @@ class PreferencesTab(QWidget):
     log_message = Signal(str)
     # "Train..." next to a model setting, with what to train; MainWindow opens its window.
     training_requested = Signal(str)
+    # "Manage..." in the Note Models card; MainWindow opens the window of the note model.
+    note_models_requested = Signal()
     # "Allow signing in to the video platform" was switched (and saved); MainWindow applies it
     signin_allowed_changed = Signal(bool)
     # A trained singing aligner was not set as the one to use: why, and what to do.
@@ -138,6 +140,7 @@ class PreferencesTab(QWidget):
 
         self._conversion_form = ConversionSettingsForm(config, allow_training=True)
         self._conversion_form.training_requested.connect(self.training_requested.emit)
+        self._conversion_form.note_models_requested.connect(self.note_models_requested.emit)
         main_layout.addWidget(self._conversion_form)
 
         # ── LLM Providers ────────────────────────────────────────────────
@@ -438,6 +441,15 @@ class PreferencesTab(QWidget):
         selected = (self._conversion_form.get_selected_provider_id()
                     or self._config.get("llm_provider_id", ""))
         self._conversion_form.set_llm_providers(providers, selected_id=selected)
+
+    def refresh_note_models(self):
+        """Show what there is of the downloadable note model (it was downloaded or deleted)."""
+        self._conversion_form.refresh_note_models()
+
+    def proxy_config(self) -> dict:
+        """The proxy settings as they are shown, also before they are saved."""
+        return {"proxy_mode": self._proxy_mode.currentData() or "system", "proxy_url": self._proxy_url.text().strip(),
+                "proxy_no_proxy": self._proxy_no_proxy.text().strip()}
 
     def get_llm_providers(self) -> list[LLMProvider]:
         """Return current LLM providers from the widget."""

@@ -90,6 +90,7 @@ _IMPORTED_OFF_ONLY = {
     "disable_singing_aligner": True,
     "disable_chart_confidence": True,
     "pitch_context": "off",
+    "note_model": "none",
 }
 
 # What an imported file may set for the other per-song text settings: the values
@@ -102,6 +103,7 @@ _IMPORT_VALUES = {
     "language": re.compile(r"[a-z]{2,3}"),
     "octave_consistency": ("model", "all", "off"),
     "pitch_context": ("off", "balanced", "strong"),  # (see _IMPORTED_OFF_ONLY)
+    "note_model": ("auto", "own", "repository", "sheetsage2", "none"),  # (likewise)
     "format_version": ("0.3.0", "1.0.0", "1.1.0", "1.2.0"),
     "linebreak_timing": ("yass", "usdx", "after_last_note"),
     "pitcher": ("swiftf0", "fcpe"),

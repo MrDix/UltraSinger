@@ -68,6 +68,10 @@ _DEFAULTS = {
     "vocal_runs_threshold": 1.0,
     "pitch_change_split": True,
     "pitch_notes": False,
+    # Where the notes come from: "auto", "own" (segmentation_model), "repository",
+    # "sheetsage2" (the downloadable note model) or "none" (the word timing)
+    "note_model": "auto",
+    "disable_second_pitch": False,  # no second opinion of the downloaded note model on the pitches
     "segmentation_model": "",
     "segmentation_model_repo": "",
     "segmentation_model_token": "",  # stored in system keyring, never written to config.json

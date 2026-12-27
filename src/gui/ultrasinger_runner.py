@@ -20,6 +20,9 @@ from .venv_python import venv_python, with_venv
 logger = logging.getLogger(__name__)
 
 PITCH_CONTEXT_DEFAULT = _DEFAULTS["pitch_context"]
+# (as modules.note_models.choice.NOTE_MODEL_CHOICES)
+NOTE_MODEL_DEFAULT = _DEFAULTS["note_model"]
+NOTE_MODEL_CHOICES = ("auto", "own", "repository", "sheetsage2", "none")
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -400,7 +403,8 @@ class UltraSingerRunner(QObject):
     @classmethod
     def _repository_used(cls, config: dict) -> bool:
         """Whether the conversion takes something from the model repository:
-        the segmentation model (no local file is set), the pitch context
+        the segmentation model (no local file is set, or the repository's is
+        chosen, and the notes do not follow the words), the pitch context
         model or the chart confidence model (the step is on and no local
         file is set), the alignment models for singing (switched on; a local
         folder need not have every language) or the plugins."""
@@ -411,9 +415,18 @@ class UltraSingerRunner(QObject):
                        and not (isinstance(local_pitch_model, str) and local_pitch_model.strip()))
         confidence_model = (not config.get("disable_chart_confidence")
                             and not cls._chart_confidence_model(config))
-        return bool(not config.get("segmentation_model") or pitch_model or confidence_model
+        note_model = cls._note_model(config)
+        segmentation = (note_model != "none"
+                        and (note_model == "repository" or not config.get("segmentation_model")))
+        return bool(segmentation or pitch_model or confidence_model
                     or config.get("repository_plugins")
                     or not (config.get("disable_singing_aligner") or config.get("whisper_align_model")))
+
+    @staticmethod
+    def _note_model(config: dict) -> str:
+        """The chosen source of the notes ("auto" for a value that is none)."""
+        choice = config.get("note_model")
+        return choice if choice in NOTE_MODEL_CHOICES else NOTE_MODEL_DEFAULT
 
     @staticmethod
     def _chart_confidence_model(config: dict) -> str:
@@ -654,6 +667,10 @@ class UltraSingerRunner(QObject):
             args.append("--no_pitch_change_split")
         if config.get("pitch_notes"):
             args.append("--pitch_notes")
+        if self._note_model(config) != NOTE_MODEL_DEFAULT:
+            args.extend(["--note_model", self._note_model(config)])
+        if config.get("disable_second_pitch"):
+            args.append("--disable_second_pitch")
         if config.get("segmentation_model"):
             args.extend(["--segmentation_model", config["segmentation_model"]])
         if self._repository_used(config):
