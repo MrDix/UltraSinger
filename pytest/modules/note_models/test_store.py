@@ -352,6 +352,79 @@ def test_a_new_revision_replaces_the_old_one(server, consent, monkeypatch, tmp_p
     assert (elsewhere / "file").read_bytes() == b"x" and link.exists()
 
 
+# ── Conversions of users without the model ───────────────────────────────
+
+
+def _raises(error):
+    def fail(*args, **kwargs):
+        raise error
+    return fail
+
+
+@pytest.mark.parametrize("error", [PermissionError("denied"), OSError("no such device"),
+                                   RuntimeError("Could not determine home directory."), ValueError("null byte")])
+def test_a_folder_that_cannot_be_used_holds_no_model(monkeypatch, error):
+    from modules.note_models import choice
+    monkeypatch.setattr(store, "cache_root", _raises(error))
+    assert store.state() == store.MISSING
+    assert choice.choose("auto", None, None) == (choice.NONE, "")
+    monkeypatch.undo()
+    for name in ("is_file", "is_dir"):  # a folder that cannot be searched
+        with monkeypatch.context() as patched:
+            patched.setattr(Path, name, _raises(error))
+            assert store.state() == store.MISSING
+
+
+def test_without_the_model_the_consent_is_not_even_read(monkeypatch):
+    monkeypatch.setattr(store, "settings_dir", lambda: pytest.fail("asked"))
+    assert store.state() == store.MISSING
+
+
+@pytest.mark.parametrize("error", [PermissionError("denied"), RuntimeError("no home")])
+def test_a_consent_that_cannot_be_read_is_none(server, consent, monkeypatch, error):
+    store.download()
+    monkeypatch.setattr(store, "settings_dir", _raises(error))
+    assert store.state() == store.NO_CONSENT
+
+
+# ── Proxies ──────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def proxy():
+    """A server that notes which addresses it is asked to fetch, and refuses."""
+    asked = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path, self.headers.get("Proxy-Authorization")))
+            self.send_error(403)
+
+        def log_message(self, *args):
+            pass
+
+    listening = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    yield listening.server_port, asked
+    listening.shutdown()
+    listening.server_close()
+
+
+def test_the_given_proxy_and_its_exceptions_are_used_not_those_of_the_environment(server, consent, proxy, monkeypatch):
+    port, asked = proxy
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    address = f"http://user:pa%20ss@127.0.0.1:{port}"
+    with pytest.raises(store.StoreError, match="HTTP 403"):
+        store.download(proxies={"http": address, "https": address, "no": "other.host"})
+    assert asked[0][0].startswith(store.HUB_URL) and server.asked == []
+    assert asked[0][1] == "Basic dXNlcjpwYSBzcw=="
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setenv("no_proxy", "")
+    store.download(proxies={"http": address, "https": address, "no": "other.host,127.0.0.1"})
+    assert len(asked) == 1 and _downloaded()
+
+
 # ── The list of files ────────────────────────────────────────────────────
 
 

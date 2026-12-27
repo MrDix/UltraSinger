@@ -8,6 +8,9 @@ agreeing to its licence (``entry``, ``store``). It then has two uses:
   model makes (``second_pitch``), and
 * the notes themselves, for users without a segmentation model (``choice``).
 
+``melody`` gives the melody of a song; it runs the model in a process of its
+own, the program ``sheetsage2``.
+
 ``entry``, ``store`` and ``choice`` need nothing but the standard library: the
 GUI uses them without loading PyTorch.
 """

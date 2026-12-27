@@ -2179,7 +2179,7 @@ class TestNotesComparedWithTheVocalStem(unittest.TestCase):
         out = io.StringIO()
         with patch.object(us.settings, "ptakf_refit", True), patch.object(us.settings, "chart_style", "singable"), \
                 patch.object(us.settings, "pitch_context", "strong"), contextlib.redirect_stdout(out):
-            result = us._note_pitches_from_context(_process_data(), "lead.wav", True, notes_refit=True)
+            result = us._note_pitches_from_context(_process_data(), "lead.wav", "own", notes_refit=True)
         self.assertFalse(result.applied)
         self.assertEqual(result.reason, "the notes are refit to the games' pitch detection (ptAKF refit)")
         self.assertIn(f"pitch context not applied: {result.reason}", out.getvalue())
@@ -2189,7 +2189,7 @@ class TestNotesComparedWithTheVocalStem(unittest.TestCase):
         out = io.StringIO()
         with patch.object(us.settings, "ptakf_refit", True), patch.object(us.settings, "pitch_context", "strong"), \
                 patch.object(us.settings, "pitch_context_model", None), contextlib.redirect_stdout(out):
-            result = us._note_pitches_from_context(_process_data(), "lead.wav", True, notes_refit=False)
+            result = us._note_pitches_from_context(_process_data(), "lead.wav", "own", notes_refit=False)
         self.assertEqual(result.reason, "no model file is set (--pitch_context_model)")
         self.assertNotIn("refit", out.getvalue())
 
@@ -2361,13 +2361,13 @@ class TestNotePitchesFromContext(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as out, \
                     patch.object(us.settings, "segmentation_model_repo", "owner/repo"):
                 for _ in range(2):  # the answer is remembered: the repository is asked once
-                    result = us._note_pitches_from_context(_process_data(), "lead.wav", True)
+                    result = us._note_pitches_from_context(_process_data(), "lead.wav", "own")
                 self.assertFalse(result.applied)
                 self.assertEqual(out.getvalue(), "")
                 asked.assert_called_once()
                 # asked for, the step tells
                 with patch.object(us.settings, "pitch_context_asked", True):
-                    us._note_pitches_from_context(_process_data(), "lead.wav", True)
+                    us._note_pitches_from_context(_process_data(), "lead.wav", "own")
                 self.assertIn("pitch context not applied: no model could be had from the repository "
                               "owner/repo/pitch_context.npz", out.getvalue())
 
@@ -2391,7 +2391,7 @@ class TestNotePitchesFromContext(unittest.TestCase):
         settings = us.init_settings(["-i", "test.mp3", "--pitch_context", "balanced"])
         self.assertTrue(settings.pitch_context_asked)
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            us._note_pitches_from_context(_process_data(), "lead.wav", True)
+            us._note_pitches_from_context(_process_data(), "lead.wav", "own")
         self.assertIn("pitch context not applied: no model file is set", out.getvalue())
         self.assertFalse(us.init_settings(["-i", "test.mp3"]).pitch_context_asked)
 

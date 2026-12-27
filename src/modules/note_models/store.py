@@ -12,10 +12,12 @@ never calls it.
 
 from __future__ import annotations
 
+import base64
 import errno
 import hashlib
 import http.client
 import json
+import logging
 import os
 import re
 import shutil
@@ -33,6 +35,8 @@ from modules.file_lock import LockTimeout, locked_file
 from modules.note_models import entry
 from modules.repository import cache_root
 from modules.song_database_limit import settings_dir
+
+logger = logging.getLogger(__name__)
 
 HUB_URL = "https://huggingface.co"
 TIMEOUT_S = 60
@@ -65,7 +69,7 @@ class Cancelled(StoreError):
 def _read_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -84,7 +88,10 @@ def _write_json(path: Path, data: dict) -> None:
 
 def has_consent() -> bool:
     """Whether the user agreed to the licence as it is now."""
-    given = _read_json(settings_dir() / CONSENT_FILE_NAME).get(entry.MODEL_ID)
+    try:
+        given = _read_json(settings_dir() / CONSENT_FILE_NAME).get(entry.MODEL_ID)
+    except (OSError, RuntimeError):  # (no home folder, or one that cannot be used)
+        return False
     return (isinstance(given, dict) and given.get("licence_sha256") == entry.LICENCE_SHA256
             and given.get("version") == entry.CONSENT_VERSION)
 
@@ -126,7 +133,19 @@ def _has_size(path: Path, size: int) -> bool:
 
 def state() -> str:
     """What there is: ``MISSING``, ``UNFINISHED`` (a part of the download, or files are gone),
-    ``NO_CONSENT`` or ``READY``. Looks at the sizes only; ``read_checked`` checks the contents."""
+    ``NO_CONSENT`` or ``READY``. Looks at the sizes only; ``read_checked`` checks the contents.
+
+    The one question a conversion asks when nobody downloaded the model. So it
+    never raises: a folder that cannot be found or searched holds no model.
+    """
+    try:
+        return _state()
+    except Exception as e:  # noqa: BLE001 - see above
+        logger.info("No downloadable note model: its folder cannot be used (%r)", e)
+        return MISSING
+
+
+def _state() -> str:
     folder = model_dir()
     if not (folder / INSTALLED_FILE_NAME).is_file() or not all(
             _has_size(folder / file.target, file.size) for file in entry.FILES):
@@ -198,7 +217,8 @@ def download(progress: Callable[[int], None] = lambda done: None, cancelled: Cal
     Args:
         progress: Told the bytes that are there so far, of ``entry.TOTAL_BYTES``.
         cancelled: Asked often; True stops the download and keeps what arrived.
-        proxies: Proxies by scheme; None takes those of the environment.
+        proxies: Proxies by scheme, and under "no" the hosts to reach without them (separated
+            by commas); None takes those of the environment.
 
     Raises:
         NoConsent: The user has not agreed to the licence (nothing was requested then).
@@ -207,7 +227,7 @@ def download(progress: Callable[[int], None] = lambda done: None, cancelled: Cal
     """
     if not has_consent():
         raise NoConsent(f"{entry.TITLE} is only downloaded after agreeing to its licence ({entry.LICENCE})")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+    opener = urllib.request.build_opener(_Proxies(proxies) if proxies else urllib.request.ProxyHandler(proxies))
     folder = model_dir()
     try:
         with _lock():
@@ -236,6 +256,22 @@ def download(progress: Callable[[int], None] = lambda done: None, cancelled: Cal
         if e.errno in (errno.ENOSPC, errno.EDQUOT):
             raise StoreError(f"the disk of {folder} is full; what arrived is kept") from e
         raise StoreError(f"the files could not be written to {folder} ({e})") from e
+
+
+class _Proxies(urllib.request.ProxyHandler):
+    """Exactly the given proxies and exceptions. (The handler of the standard library
+    takes the exceptions of the environment, which the GUI only sets when it starts.)"""
+
+    def proxy_open(self, req, proxy, type):  # noqa: A002 - the name of the standard library
+        if urllib.request.proxy_bypass_environment(req.host, self.proxies):
+            return None
+        parts = urllib.parse.urlsplit(proxy if "://" in proxy else f"http://{proxy}")
+        user, _, host = parts.netloc.rpartition("@")
+        if user:
+            login = base64.b64encode(urllib.parse.unquote(user).encode()).decode("ascii")
+            req.add_header("Proxy-authorization", f"Basic {login}")
+        req.set_proxy(host, parts.scheme)
+        return None  # (the next handler makes the connection)
 
 
 def _part(target: Path) -> Path:

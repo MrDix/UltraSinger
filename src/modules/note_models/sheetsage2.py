@@ -1,30 +1,24 @@
-"""Run SheetSage2 on a song: the notes of its vocal melody.
+"""Run SheetSage2 on a song: the notes of its vocal melody. A program of its own, started by ``melody``.
 
 The model's Python code is third-party code that comes with the download. It
 is imported from the very bytes that ``store.read_checked`` compared with the
 listed checksums, under a package name of its own: no copy of it is made
 anywhere, a changed file never runs, and transformers' ``trust_remote_code``
-(which would copy the files to a cache and run that copy) is not needed. The
-hub is switched off meanwhile; everything is read from the model's folder.
+(which would copy the files to a cache and run that copy) is not needed.
+Everything is read from the model's folder; ``melody`` starts this process with
+the model hub switched off.
 """
 
 from __future__ import annotations
 
-import hashlib
 import importlib.abc
 import importlib.util
-import math
+import json
 import os
 import sys
-import time
-from contextlib import contextmanager
-from dataclasses import dataclass
-from unittest.mock import patch
+import threading
 
-from dataclasses_json import dataclass_json
-
-from modules import conversion_cache
-from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted, gold_highlighted
+from modules.console_colors import ULTRASINGER_HEAD, gold_highlighted
 from modules.note_models import entry, store
 
 PACKAGE = "ultrasinger_sheetsage2"  # the name the model's code is imported under
@@ -33,75 +27,38 @@ PACKAGE = "ultrasinger_sheetsage2"  # the name the model's code is imported unde
 MIN_FREE_GPU_BYTES = 4 * 2 ** 30
 VOCAL_TRACK = 0  # the model also writes down instrumental melodies
 MIN_NOTE_S = 0.03
-MAX_PAST_END_S = 1.0  # a note may end this much after the audio (measured on 100 songs: not at all)
-# Part of the name of the cached notes: raised when the notes are made another way
-CACHE_VERSION = 1
 
 
-@dataclass_json
-@dataclass
-class MelodyNotes:
-    """The notes of the vocal melody: [start s, end s, MIDI pitch], one after the other."""
-    notes: list[list[float]]
+def main(vocals_path: str, instrumental_path: str, device: str, answer_file: str) -> None:
+    """Write the notes, or why there are none, to ``answer_file`` (see ``melody``)."""
+    _end_with_parent()
+    try:
+        code = store.read_checked()
+        if importlib.util.find_spec("mir_eval") is None:
+            raise store.StoreError("the Python package mir_eval is missing: run the update script (install/update)")
+        sys.meta_path.insert(0, _CheckedCode(code))
+        answer = {"notes": _transcribe(_mix(vocals_path, instrumental_path), device)}
+    except Exception as e:  # noqa: BLE001 - told by the conversion, which goes on without the model
+        answer = {"error": str(e) if type(e) in (ValueError, store.StoreError, store.NoConsent) else repr(e)}
+    with open(answer_file + ".part", "w", encoding="utf-8") as file:
+        json.dump(answer, file)
+    os.replace(answer_file + ".part", answer_file)
 
 
-def melody_notes(vocals_path: str, instrumental_path: str, cache_folder: str,
-                 force_cpu: bool = False) -> list[list[float]]:
-    """The vocal melody of the song whose two stems are given, as [start s, end s, MIDI pitch].
+def _end_with_parent() -> None:
+    """End this process when the conversion ends, also when it is killed: the
+    standard input is a pipe from it that closes then. (It is moved away
+    first: on Windows, libraries that look at the standard input would wait
+    for the thread that reads it.)"""
+    pipe, nothing = os.dup(0), os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, 0)
 
-    The model hears the whole song (the sum of the stems): measured, it writes
-    down the vocal melody better with the accompaniment than from the vocal
-    alone. The notes are kept in the cache folder of the song, by the content
-    of the stems and the revision of the model.
+    def wait() -> None:
+        while os.read(pipe, 1):
+            pass
+        os._exit(1)
 
-    Raises an exception when the model cannot be used or fails; the callers go
-    on without it.
-    """
-    key = hashlib.sha256("|".join((
-        conversion_cache.content_key(vocals_path), conversion_cache.content_key(instrumental_path),
-        entry.REVISION, str(CACHE_VERSION))).encode("ascii")).hexdigest()[:conversion_cache.KEY_CHARS]
-    cache_file = os.path.join(cache_folder, f"{entry.MODEL_ID}_{key}.json")
-    length = _length(vocals_path, instrumental_path)
-    if os.path.isfile(cache_file):
-        cached = conversion_cache.read_result(cache_file, MelodyNotes)
-        if cached is not None and not _is_melody(cached.notes, length):
-            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the cache file {os.path.basename(cache_file)} "
-                  f"holds impossible notes: this step is done again")
-        elif cached is not None:
-            print(f"{ULTRASINGER_HEAD} {entry.TITLE}: notes of the song from the cache")
-            return cached.notes
-    code = store.read_checked()
-    if importlib.util.find_spec("mir_eval") is None:
-        raise store.StoreError("the Python package mir_eval is missing: run the update script (install/update)")
-    print(f"{ULTRASINGER_HEAD} Writing down the melody of the song with {blue_highlighted(entry.TITLE)}")
-    started = time.monotonic()
-    notes, device = _transcribe(code, _mix(vocals_path, instrumental_path), force_cpu)
-    if not _is_melody(notes, length):
-        raise ValueError("it wrote down impossible notes")
-    print(f"{ULTRASINGER_HEAD} {entry.TITLE}: {len(notes)} notes in {time.monotonic() - started:.0f} s ({device})")
-    conversion_cache.write_result(cache_file, MelodyNotes(notes))
-    return notes
-
-
-def _length(vocals_path: str, instrumental_path: str) -> float:
-    """The seconds of audio the model hears (see ``_mix``)."""
-    import soundfile
-
-    return min(soundfile.info(path).duration for path in (vocals_path, instrumental_path))
-
-
-def _is_melody(notes, length: float) -> bool:
-    """Whether ``notes`` are [start s, end s, MIDI pitch] each, within ``length`` seconds of
-    audio. The one check of what comes from the model or a cache file: the
-    steps that use the notes rely on it."""
-    def is_note(note) -> bool:
-        if not isinstance(note, (list, tuple)) or len(note) != 3 or not all(
-                type(value) in (int, float) and math.isfinite(value) for value in note):
-            return False
-        start, end, pitch = note
-        return 0 <= start < end <= length + MAX_PAST_END_S and 0 <= pitch <= 127
-
-    return isinstance(notes, list) and all(map(is_note, notes))
+    threading.Thread(target=wait, daemon=True).start()
 
 
 def _mix(vocals_path: str, instrumental_path: str):
@@ -116,37 +73,29 @@ def _mix(vocals_path: str, instrumental_path: str):
     return (vocals[:length] + instrumental[:length]).T.copy(), rate
 
 
-def _transcribe(code: dict[str, bytes], audio, force_cpu: bool) -> tuple[list[list[float]], str]:
-    """The notes and the device they were made on: the GPU when it has the memory, else the CPU."""
-    from modules.DeviceDetection.device_detection import (
-        best_device, free_gpu_memory, is_out_of_memory, release_gpu_memory,
-    )
+def _transcribe(audio, device: str) -> list[list[float]]:
+    """The notes, made on ``device``: on the CPU when the GPU lacks the memory."""
+    from modules.DeviceDetection.device_detection import free_gpu_memory, is_out_of_memory
 
-    device = "cpu" if force_cpu else best_device()
     if device != "cpu":
-        release_gpu_memory()
-        free = free_gpu_memory() or 0
+        try:
+            free = free_gpu_memory() or 0
+            there = f"only {free / 2 ** 30:.1f} GB of GPU memory free"
+        except RuntimeError as e:
+            free, there = 0, f"the free GPU memory cannot be read ({e})"
         if free < MIN_FREE_GPU_BYTES:
-            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} only {free / 2 ** 30:.1f} GB of GPU memory "
-                  f"free, {entry.TITLE} needs about {MIN_FREE_GPU_BYTES / 2 ** 30:.0f} GB: it runs on the CPU")
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} {there}, "
+                  f"{entry.TITLE} needs about {MIN_FREE_GPU_BYTES / 2 ** 30:.0f} GB: it runs on the CPU")
             device = "cpu"
-    model = None
+    print(f"{ULTRASINGER_HEAD} {entry.TITLE} runs on the {'CPU' if device == 'cpu' else 'GPU'}")
+    model = _load()
     try:
-        with _importable(code), _hub_offline():
-            model = _load()
-            try:
-                return _run(model.to(device), audio), device
-            except Exception as e:  # noqa: BLE001 - only the lack of memory is handled here
-                if device == "cpu" or not is_out_of_memory(e):
-                    raise
-            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the GPU memory ran out, {entry.TITLE} runs "
-                  f"on the CPU")
-            model = model.to("cpu")
-            release_gpu_memory()
-            return _run(model, audio), "cpu"
-    finally:
-        del model
-        release_gpu_memory()
+        return _run(model.to(device), audio)
+    except Exception as e:  # noqa: BLE001 - only the lack of memory is handled here
+        if device == "cpu" or not is_out_of_memory(e):
+            raise
+    print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} the GPU memory ran out, {entry.TITLE} runs on the CPU")
+    return _run(model.to("cpu"), audio)
 
 
 def _load():
@@ -240,26 +189,5 @@ class _CheckedCode(importlib.abc.MetaPathFinder, importlib.abc.Loader):
             exec(compile(self._code[name], f"<{module.__name__}>", "exec"), module.__dict__)  # noqa: S102
 
 
-@contextmanager
-def _importable(code: dict[str, bytes]):
-    """The model's code can be imported (also by itself, later on) in this context."""
-    finder = _CheckedCode(code)
-    sys.meta_path.insert(0, finder)
-    try:
-        yield
-    finally:
-        sys.meta_path.remove(finder)
-        for name in [name for name in sys.modules if name.partition(".")[0] == PACKAGE]:
-            del sys.modules[name]
-
-
-@contextmanager
-def _hub_offline():
-    """No library asks the model hub in this context (the model is local; this makes sure)."""
-    import huggingface_hub.constants as hub
-    import transformers.utils.hub as transformers_hub
-
-    # (each library read the switch once, when it was imported)
-    with patch.object(hub, "HF_HUB_OFFLINE", True), \
-            patch.object(transformers_hub, "_is_offline_mode", True, create=True):
-        yield
+if __name__ == "__main__":
+    main(*sys.argv[1:])

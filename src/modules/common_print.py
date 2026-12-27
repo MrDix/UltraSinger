@@ -165,11 +165,15 @@ def print_help() -> None:
     --note_model            auto|own|repository|sheetsage2|none, default auto. Which model makes the notes. auto takes
                             the --segmentation_model file, else the model of --segmentation_model_repo, else
                             SheetSage2 once it is downloaded (see --download_note_model), else none: the notes
-                            follow the word timing. Another choice wins over that order; when it is not there,
-                            the conversion says so and goes on as with auto.
+                            follow the word timing. Another choice wins over that order; when it is not set or
+                            not downloaded, the conversion says so and goes on as with auto. A model that is set
+                            but cannot be loaded (e.g. a repository without one) is not replaced by another: the
+                            notes then follow the word timing.
     --disable_second_pitch  Do not ask SheetSage2 for a second opinion on the note pitches. Enabled by default, but
-                            only runs once SheetSage2 is downloaded: with a segmentation model, each note takes
-                            the pitch that the melody SheetSage2 writes down has there, in the octave of the note
+                            only runs once SheetSage2 is downloaded, and with a segmentation model: a note takes
+                            the pitch that the melody SheetSage2 writes down has there, in the octave of the
+                            note. Not freestyle notes, notes the melody hardly covers, songs in which the two
+                            agree for less than half of the note time, and charts with the ptAKF refit
                             (see docs/note-models.md).
     --download_note_model   Download SheetSage2, a third-party model that writes down the melody of a song (2.8 GB),
                             and exit. It is licensed CC BY-NC 4.0 (non-commercial use, with attribution): the

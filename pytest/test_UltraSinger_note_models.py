@@ -24,13 +24,16 @@ MODEL_FILE = __file__  # (the segmentation itself is replaced)
 def convert(monkeypatch):
     """Runs a conversion; returns (notes, printed text, info file, what was asked for)."""
 
-    def run(state=store.MISSING, melody=MELODY, context=None, segment_fails=False, **settings):
+    def run(state=store.MISSING, melody=MELODY, context=None, segment_fails=False, then=None, **settings):
+        """``then``: the state of the installation once the model has run."""
         asked = SimpleNamespace(melody=[], segment=[], order=[])
         monkeypatch.setattr(store, "state", lambda: state)
 
         def melody_notes(vocals, instrumental, cache, force_cpu=False):
             asked.melody.append((vocals, instrumental, force_cpu))
             asked.order.append("melody")
+            if then:
+                monkeypatch.setattr(store, "state", lambda: then)
             if isinstance(melody, Exception):
                 raise melody
             return melody
@@ -52,7 +55,7 @@ def convert(monkeypatch):
         data.process_data_paths.vocals_audio_file_path = "stem.wav"
         data.process_data_paths.instrumental_audio_file_path = "rest.wav"
         with patch.object(us, "_stem_pitch_track", return_value=None), \
-                patch("modules.note_models.sheetsage2.melody_notes", side_effect=melody_notes), \
+                patch("modules.note_models.melody.melody_notes", side_effect=melody_notes), \
                 patch("modules.Segmentation.segmenter.segment_with_model", side_effect=segment), \
                 patch("modules.Pitcher.pitch_context.correct_note_pitches", side_effect=pitch_context), \
                 patch("ultrastar_score.detect_pitch_frames", return_value=[]):
@@ -161,6 +164,37 @@ def test_without_an_own_model_the_notes_are_those_of_the_melody(convert):
     assert "  Segmentation model:       SheetSage2 (applied)\n" in info
     assert info.count("Note model credits:") == 2
     assert "Second pitch" not in info
+
+
+@pytest.mark.parametrize("then", [store.MISSING, store.NO_CONSENT])
+@pytest.mark.parametrize("settings", [{}, {"segmentation_model": MODEL_FILE, "note_model": "sheetsage2"}])
+def test_the_source_stays_what_it_was_when_the_model_is_deleted_meanwhile(convert, then, settings):
+    _, printed, info, asked = convert(store.READY, then=then, pitch_context_model=MODEL_FILE,
+                                      pitch_context_asked=True, chart_confidence_model=MODEL_FILE, **settings)
+    assert asked.order == ["melody"]  # no pitch context, no second opinion on its own notes
+    assert "  Segmentation model:       SheetSage2 (applied)\n" in info
+    assert info.count("Note model credits:") == 2
+    assert "not estimated - it rates the notes of a segmentation model, these are from SheetSage2" in info
+    assert "is not downloaded" not in printed + info
+
+
+def test_the_credits_of_a_second_opinion_stay_when_the_model_is_deleted_meanwhile(convert):
+    notes, _, info, _ = convert(store.READY, then=store.MISSING, segmentation_model=MODEL_FILE)
+    assert notes == ["C4", "F#4"] and info.count("Note model credits:") == 2
+    assert f"  Segmentation model:       {Path(MODEL_FILE).name} (applied)\n" in info
+
+
+def test_a_model_that_comes_meanwhile_does_not_change_the_source(convert, monkeypatch):
+    states = iter([store.MISSING])
+    monkeypatch.setattr(us, "print_support", lambda: None)
+    choose = us.note_model_choice.choose
+
+    def once(*args):
+        next(states)  # (asked a second time, this ends the test)
+        return choose(*args)
+    monkeypatch.setattr(us.note_model_choice, "choose", once)
+    _, _, info, _ = convert(store.MISSING)
+    assert "  Segmentation model:       (none, word-based notes)\n" in info
 
 
 def test_the_pitch_context_does_not_run_on_its_notes(convert):

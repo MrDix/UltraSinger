@@ -379,11 +379,15 @@ _Not all options working now!_
     --note_model            auto|own|repository|sheetsage2|none, default auto. Which model makes the notes. auto takes
                             the --segmentation_model file, else the model of --segmentation_model_repo, else
                             SheetSage2 once it is downloaded (see --download_note_model), else none: the notes
-                            follow the word timing. Another choice wins over that order; when it is not there,
-                            the conversion says so and goes on as with auto.
+                            follow the word timing. Another choice wins over that order; when it is not set or
+                            not downloaded, the conversion says so and goes on as with auto. A model that is set
+                            but cannot be loaded (e.g. a repository without one) is not replaced by another: the
+                            notes then follow the word timing.
     --disable_second_pitch  Do not ask SheetSage2 for a second opinion on the note pitches. Enabled by default, but
-                            only runs once SheetSage2 is downloaded: with a segmentation model, each note takes
-                            the pitch that the melody SheetSage2 writes down has there, in the octave of the note
+                            only runs once SheetSage2 is downloaded, and with a segmentation model: a note takes
+                            the pitch that the melody SheetSage2 writes down has there, in the octave of the
+                            note. Not freestyle notes, notes the melody hardly covers, songs in which the two
+                            agree for less than half of the note time, and charts with the ptAKF refit
                             (see docs/note-models.md).
     --download_note_model   Download SheetSage2, a third-party model that writes down the melody of a song (2.8 GB),
                             and exit. It is licensed CC BY-NC 4.0 (non-commercial use, with attribution): the
@@ -1338,7 +1342,7 @@ GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Con
 Without a segmentation model of your own you can download one that others trained: [SheetSage2](https://huggingface.co/m-a-p/SheetSage2), which listens to the whole song with the music encoder [MERT-v2](https://huggingface.co/m-a-p/MERT-v2-FullSong) and writes down its vocal melody. It has two uses:
 
 - **The notes themselves**, for users without a segmentation model: the lyrics are placed onto its notes as onto those of a [segmentation model](#model-based-note-segmentation---segmentation_model).
-- **A second opinion on the pitch**, for users with a segmentation model: that model finds the notes better, SheetSage2 knows more often which pitch a chart gives them. Each note takes the pitch SheetSage2 hears there, in its own octave, unless the two melodies disagree for most of the song. Switch it off with `--disable_second_pitch`.
+- **A second opinion on the pitch**, for users with a segmentation model: that model finds the notes better, SheetSage2 knows more often which pitch a chart gives them. A note takes the pitch SheetSage2 hears there, in its own octave. Freestyle notes and notes the melody hardly covers stay as they are, and all notes do when the two melodies agree for less than half of the note time or the chart is made with the ptAKF refit (see the [detailed rules](docs/note-models.md#what-it-is-used-for)). Switch it off with `--disable_second_pitch`.
 
 On 100 songs with hand-made charts (share of the charted time):
 

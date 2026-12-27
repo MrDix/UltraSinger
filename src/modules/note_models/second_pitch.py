@@ -51,8 +51,9 @@ def apply_second_pitch(segments: list[MidiSegment], measured: list[int | None],
     ``measured`` are the pitches the notes had before the pitch context step.
     The melody is compared with them, and where it confirms one, the note
     returns to it: the melody is the better judge of what the context step
-    guessed from the neighbour notes. A note stays in its octave (it moves
-    by up to six semitones, to the nearest octave of the melody's pitch).
+    guessed from the neighbour notes. A note stays in its octave (from the
+    pitch it has now, it moves by up to six semitones, to the nearest octave
+    of the melody's pitch).
     Notes the melody says nothing about and notes without a pitch are not touched.
     """
     pitched = [(seg, midi) for seg, midi in zip(segments, measured, strict=True)
@@ -70,14 +71,14 @@ def apply_second_pitch(segments: list[MidiSegment], measured: list[int | None],
     if fit < MIN_FIT:
         return SecondPitchResult(fit, 0, len(pitched))
     moved = 0
-    for (seg, midi), now in zip(pitched, segment_midis([seg for seg, _ in pitched]), strict=True):
+    for (seg, _), now in zip(pitched, segment_midis([seg for seg, _ in pitched]), strict=True):
         start, end = int(seg.start * FRAMES_PER_S), int(seg.end * FRAMES_PER_S)
         there = heard[max(start - MARGIN, 0):end + MARGIN]
         there = there[~np.isnan(there)]
         if not len(there) or len(there) < MIN_COVERED * (end - start):
             continue
         pitches, frames = np.unique(there, return_counts=True)
-        pitch = midi + int(_nearest_octave(pitches[frames.argmax()] - midi))
+        pitch = now + int(_nearest_octave(pitches[frames.argmax()] - now))
         if pitch != now:
             seg.note = librosa.midi_to_note(pitch, unicode=False)
             moved += 1

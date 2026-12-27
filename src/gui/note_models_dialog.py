@@ -56,11 +56,14 @@ def _add_parts(layout) -> None:
 
 
 def proxies_of(config: dict) -> dict[str, str] | None:
-    """The proxies of a download for the proxy settings; None takes the system's."""
+    """The proxies of a download for the proxy settings and, under "no", the
+    exceptions from them; None takes the system's."""
     mode, url = config.get("proxy_mode"), config.get("proxy_url")
     if mode == "none":
         return {}
-    return {"http": url, "https": url} if mode == "manual" and url else None
+    if mode != "manual" or not url:
+        return None
+    return {"http": url, "https": url, "no": f"localhost,127.0.0.1,{config.get('proxy_no_proxy') or ''}"}
 
 
 class ConsentDialog(QDialog):

@@ -19,7 +19,11 @@ off, to compare charts with and without it.
 > repository. The training tool refuses to write into the repository.
 
 When the [downloadable note model](note-models.md) is installed, it gives a second
-opinion on the pitches after this step.
+opinion on the pitches after this step, unless `--disable_second_pitch` is given. It
+only changes notes where its melody covers them, none when the two melodies
+agree for less than half of the note time, and like this step it leaves freestyle
+notes and charts with the ptAKF refit alone
+([the rules](note-models.md#what-it-is-used-for)).
 
 ---
 

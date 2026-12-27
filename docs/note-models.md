@@ -47,8 +47,10 @@ that is there:
 3. SheetSage2, once it is downloaded,
 4. none: the notes follow the word timing.
 
-`own`, `repository`, `sheetsage2` and `none` choose one of them. When it is not there, the
-conversion says so and goes on as with `auto`. The lyrics are placed onto SheetSage2's notes as onto
+`own`, `repository`, `sheetsage2` and `none` choose one of them. When it is not set or not
+downloaded, the conversion says so and goes on as with `auto`. A model that is set but cannot be
+loaded (a repository without one, a damaged file) is not replaced by another: the notes then
+follow the word timing. The lyrics are placed onto SheetSage2's notes as onto
 those of a segmentation model. SheetSage2 already writes the pitches of a chart, so the
 [pitch context](pitch-context-model.md) step does not run on its notes, and the
 [chart confidence](chart-confidence.md) is not estimated: its estimator knows the notes of a
@@ -60,8 +62,8 @@ melody has there. The step runs after the pitch context step:
 
 - The melody must cover at least 40 % of a note to judge it; where it has several pitches there, the
   longest one counts.
-- A note stays in its octave: it goes to the nearest octave of the melody's pitch, so it moves by at
-  most six semitones.
+- A note stays in its octave: it goes to the octave of the melody's pitch that is nearest to the pitch
+  it has after the pitch context step, so it moves by at most six semitones.
 - Where the melody confirms the pitch a note had before the pitch context step, the note returns
   to it.
 - When less than half of the note time agrees with the melody (within one semitone, in any octave),
@@ -90,7 +92,7 @@ Whether SheetSage2 was trained on some of these songs is not known; the figures 
   out on the way. On a current GPU it takes about half a minute per song, on a CPU one to two minutes.
 - The notes are kept in the cache folder of the song, by the content of the stems and the revision of the
   model.
-- When anything goes wrong, the conversion says so and goes on with the notes it has.
+- When anything goes wrong, also when the model crashes, the conversion says so and goes on with the notes it has.
 - The settings info file (`--write_settings_info`) tells what the model did and names its authors
   when it had a part in the notes.
 
@@ -102,8 +104,13 @@ repository. To keep anything unexpected from running:
 - Every file of the download is listed in `src/modules/note_models/entry.py` with the revision of its
   repository, its size and its SHA-256. A file that differs is refused and deleted while downloading.
 - Before every use, all files are checked against that list again. The Python code is run from exactly the
-  bytes that were checked, without a copy in any other folder. The model libraries are switched to
-  offline meanwhile.
+  bytes that were checked, without a copy in any other folder.
+- The model runs in a process of its own, with the model libraries switched to offline. That process is
+  started without the access tokens, API keys and passwords in the environment of the conversion (all
+  variables with a telling name, such as `..._TOKEN` or `..._KEY`, are left out), and ends with the
+  conversion.
+- **This is no sandbox.** The code still runs with your rights: it could read your files and use the
+  network. What protects you is that only the listed files run.
 - The weights and the configuration are checked in the same way before they are loaded, and hold no
   code: the weights are safetensors files (numbers only), the configuration is JSON (names and numbers).
 - A newer version of the model is not picked up by itself; it takes a new version of UltraSinger, whose

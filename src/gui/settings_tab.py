@@ -2129,7 +2129,7 @@ class ConversionSettingsForm(QWidget):
             "Which model finds the notes in the separated vocal. 'Automatic' (default) takes your own "
             "Segmentation Model file, else the model of the Model Repository, else SheetSage2 once it is "
             "downloaded, else none: the notes then follow the word timing. Another choice wins over that "
-            "order; when it is not there, the conversion says so and goes on as with 'Automatic'. "
+            "order; when it is not set or not downloaded, the conversion says so and goes on as with 'Automatic'. "
             "SheetSage2 is a third-party model that writes down the melody of the whole song; a model "
             "trained on your own library finds the note starts better.",
             reset_callback=lambda: self._set_note_model(_DEFAULTS["note_model"]))

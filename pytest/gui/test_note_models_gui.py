@@ -210,7 +210,8 @@ def test_a_download_with_progress(window, state):
         go.wait(10)
         state(store.READY)
 
-    shown = window(answer=True, download=download, config={"proxy_mode": "manual", "proxy_url": "http://p:1"})
+    shown = window(answer=True, download=download, config={"proxy_mode": "manual", "proxy_url": "http://p:1",
+                                                                "proxy_no_proxy": ".hub"})
     changed, ended = [], []
     shown.changed.connect(lambda: changed.append(True))
     shown.ended.connect(ended.append)
@@ -224,7 +225,7 @@ def test_a_download_with_progress(window, state):
     assert shown.is_running
     go.set()
     _until(lambda: not shown.is_running)
-    assert called == [{"http": "http://p:1", "https": "http://p:1"}]
+    assert called == [{"http": "http://p:1", "https": "http://p:1", "no": "localhost,127.0.0.1,.hub"}]
     assert changed == [True] and ended == ["SheetSage2 is downloaded."]
     assert shown._status.text().startswith("Downloaded and ready")
 

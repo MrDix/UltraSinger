@@ -200,7 +200,7 @@ class TestConversionTakesTheModelOfTheRepository(unittest.TestCase):
                       return_value=fetched) as fetch, \
                 patch("modules.Pitcher.pitch_context.correct_note_pitches", return_value="result") as correct, \
                 patch.object(us, "_stem_pitch_track", return_value="track"):
-            result = us._note_pitches_from_context(data, "lead.wav", True)
+            result = us._note_pitches_from_context(data, "lead.wav", "own")
         model = correct.call_args.args[2] if correct.called else None
         return result, model, fetch, out.getvalue()
 
@@ -246,7 +246,7 @@ class TestConversionTakesTheModelOfTheRepository(unittest.TestCase):
                 patch("modules.Pitcher.pitch_context_source.fetch_pitch_context_model",
                       side_effect=PermissionError("the cache cannot be read")), \
                 patch("modules.Pitcher.pitch_context.correct_note_pitches") as correct:
-            result = us._note_pitches_from_context(SimpleNamespace(midi_segments=[]), "lead.wav", True)
+            result = us._note_pitches_from_context(SimpleNamespace(midi_segments=[]), "lead.wav", "own")
         correct.assert_not_called()
         self.assertFalse(result.applied)
         self.assertEqual(result.reason, "no model could be had from the repository owner/repo/pitch_context.npz")
@@ -256,7 +256,7 @@ class TestConversionTakesTheModelOfTheRepository(unittest.TestCase):
         out = io.StringIO()
         with _settings(segmentation_model_repo="owner/repo"), contextlib.redirect_stdout(out), \
                 patch("modules.Pitcher.pitch_context_source.fetch_pitch_context_model") as fetch:
-            result = us._note_pitches_from_context(SimpleNamespace(midi_segments=[]), "lead.wav", False)
+            result = us._note_pitches_from_context(SimpleNamespace(midi_segments=[]), "lead.wav", "none")
         self.assertFalse(result.applied)
         fetch.assert_not_called()
 

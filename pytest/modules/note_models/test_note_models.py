@@ -1,8 +1,11 @@
 """Which model makes the notes, the second opinion on their pitch, and the run of SheetSage2 (without its weights)."""
 
+import importlib
 import json
+import re
 import subprocess
 import sys
+import time
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +14,7 @@ import numpy as np
 import pytest
 
 from modules.Midi.MidiSegment import MidiSegment
-from modules.note_models import choice, entry, sheetsage2, store
+from modules.note_models import choice, entry, melody, sheetsage2, store
 from modules.note_models.second_pitch import apply_second_pitch
 
 SRC = Path(__file__).resolve().parents[3] / "src"
@@ -99,6 +102,15 @@ def test_moves_of_more_than_a_semitone_go_to_the_nearest_octave():
     for away, moved in ((3, 3), (5, 5), (6, -6), (7, -5), (11, -1), (-6, -6), (-7, 5), (12, 0)):
         _, midis = _apply(_notes("C4", "C4", "C4", "C4"), _melody(60, 60, 60, 60 + away))
         assert midis == [60, 60, 60, 60 + moved]
+
+
+def test_the_octave_is_the_nearest_to_the_pitch_after_the_context_step():
+    # the context step moved the last note up by two: 66 is four semitones away from 62, 54 were eight
+    _, midis = _apply(_notes("C4", "C4", "D4"), _melody(60, 60, 66), measured=[60, 60, 60])
+    assert midis == [60, 60, 66]
+    for now in ("A#3", "B3", "C4", "C#4", "D4"):  # a confirmed pitch comes back, in any octave of the melody
+        for octave in (48, 60, 72):
+            assert _apply(_notes("C4", "C4", now), _melody(60, 60, octave), measured=[60, 60, 60])[1] == [60, 60, 60]
 
 
 def test_nothing_changes_when_the_melodies_disagree_for_most_of_the_time():
@@ -207,30 +219,22 @@ def test_the_table_is_kept_and_cut_to_the_length(monkeypatch):
     assert made == [50, 60]
 
 
-def test_the_model_code_runs_from_the_checked_bytes_and_is_gone_afterwards():
+def test_the_model_code_runs_from_the_checked_bytes():
     code = {"alpha": b"from .beta import number\nfrom dataclasses import dataclass\n"
                      b"@dataclass\nclass Box:\n    value: int = number\n",
             "beta": b"number = 7\n"}
-    with sheetsage2._importable(code):
-        import importlib
+    finder = sheetsage2._CheckedCode(code)
+    sys.meta_path.insert(0, finder)
+    try:
         alpha = importlib.import_module(f"{sheetsage2.PACKAGE}.alpha")
         assert alpha.Box().value == 7
         # a module that is not among the checked ones is not looked for anywhere else
         with pytest.raises(ModuleNotFoundError):
             importlib.import_module(f"{sheetsage2.PACKAGE}.rendering")
-    assert not [name for name in sys.modules if name.startswith(sheetsage2.PACKAGE)]
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module(f"{sheetsage2.PACKAGE}.alpha")
-
-
-def test_the_hub_is_offline_only_meanwhile():
-    import huggingface_hub.constants as hub
-    from transformers.utils.hub import is_offline_mode
-
-    before = hub.HF_HUB_OFFLINE, is_offline_mode()
-    with sheetsage2._hub_offline():
-        assert hub.HF_HUB_OFFLINE and is_offline_mode()
-    assert (hub.HF_HUB_OFFLINE, is_offline_mode()) == before
+    finally:
+        sys.meta_path.remove(finder)
+        for name in [name for name in sys.modules if name.startswith(sheetsage2.PACKAGE)]:
+            del sys.modules[name]
 
 
 def _wav(path, value, seconds=0.1):
@@ -266,55 +270,72 @@ class _Model:
 
 @pytest.fixture
 def model(monkeypatch):
-    model = _Model()
     from modules.DeviceDetection import device_detection
+    model = _Model()
     monkeypatch.setattr(sheetsage2, "_load", lambda: model)
-    monkeypatch.setattr(store, "read_checked", lambda: {})
-    monkeypatch.setattr(sheetsage2.importlib.util, "find_spec", lambda name: object())
-    monkeypatch.setattr(device_detection, "best_device", lambda: "cuda")
     monkeypatch.setattr(device_detection, "free_gpu_memory", lambda: 8 * 2 ** 30)
     return model
 
 
-def test_it_hears_the_whole_song_and_the_notes_are_cached(model, stems, tmp_path, monkeypatch):
-    (tmp_path / "cache").mkdir()
-    notes = sheetsage2.melody_notes(*stems, str(tmp_path / "cache"))
-    assert notes == [[0.5, 1.0, 60]]
+def test_it_hears_the_whole_song(model, stems):
+    assert sheetsage2._transcribe(sheetsage2._mix(*stems), "cuda") == [[0.5, 1.0, 60]]
     (device, samples, rate, dtype), = model.heard
     assert (device, rate, dtype) == ("cuda", 8000, "bf16")
     assert samples.shape == (2, 800) and np.allclose(samples, 0.375)  # the sum, as long as the shorter stem
-    assert sheetsage2.melody_notes(*stems, str(tmp_path / "cache")) == notes
-    assert len(model.heard) == 1
-    # other audio and another revision of the model are other notes
-    _wav(tmp_path / "no_vocals.wav", 100)
-    sheetsage2.melody_notes(*stems, str(tmp_path / "cache"))
-    assert len(model.heard) == 2
-    monkeypatch.setattr(entry, "REVISION", "next")
-    sheetsage2.melody_notes(*stems, str(tmp_path / "cache"))
-    assert len(model.heard) == 3
 
 
-@pytest.mark.parametrize("force_cpu, free", [(True, 8 * 2 ** 30), (False, 3 * 2 ** 30), (False, None)])
-def test_on_the_cpu_when_asked_or_without_the_memory(model, stems, tmp_path, monkeypatch, force_cpu, free):
+@pytest.mark.parametrize("free, told", [(3 * 2 ** 30, "only 3.0 GB"), (None, "only 0.0 GB"),
+                                        (RuntimeError("driver"), "cannot be read (driver)")])
+def test_on_the_cpu_without_the_memory(model, stems, monkeypatch, capsys, free, told):
     from modules.DeviceDetection import device_detection
-    monkeypatch.setattr(device_detection, "free_gpu_memory", lambda: free)
-    sheetsage2.melody_notes(*stems, str(tmp_path), force_cpu=force_cpu)
+
+    def free_gpu_memory():
+        if isinstance(free, Exception):
+            raise free
+        return free
+    monkeypatch.setattr(device_detection, "free_gpu_memory", free_gpu_memory)
+    assert sheetsage2._transcribe(sheetsage2._mix(*stems), "cuda") == [[0.5, 1.0, 60]]
     assert [heard[0] for heard in model.heard] == ["cpu"]
+    assert told in capsys.readouterr().out
 
 
-def test_on_the_cpu_when_the_gpu_memory_runs_out(model, stems, tmp_path):
+def test_on_the_cpu_when_the_gpu_memory_runs_out(model, stems):
     import torch
     model.fail = {"cuda": torch.cuda.OutOfMemoryError("CUDA out of memory")}
-    assert sheetsage2.melody_notes(*stems, str(tmp_path)) == [[0.5, 1.0, 60]]
+    assert sheetsage2._transcribe(sheetsage2._mix(*stems), "cuda") == [[0.5, 1.0, 60]]
     assert [heard[0] for heard in model.heard] == ["cuda", "cpu"]
-
-
-def test_another_error_is_raised_and_nothing_is_cached(model, stems, tmp_path):
     model.fail = {"cuda": ValueError("broken")}
-    (tmp_path / "cache").mkdir()
     with pytest.raises(ValueError, match="broken"):
-        sheetsage2.melody_notes(*stems, str(tmp_path / "cache"))
-    assert not list((tmp_path / "cache").iterdir())
+        sheetsage2._transcribe(sheetsage2._mix(*stems), "cuda")
+
+
+# ── The melody of a song: the cache and the check ────────────────────────
+
+
+@pytest.fixture
+def answers(monkeypatch, tmp_path):
+    """Stands in for the model's process: its answer, and the devices it was started for."""
+    from modules.DeviceDetection import device_detection
+    (tmp_path / "cache").mkdir()
+    process = SimpleNamespace(notes=[[0.5, 1.0, 60]], devices=[])
+    monkeypatch.setattr(melody, "_run_model",
+                        lambda vocals, instrumental, device: process.devices.append(device) or process.notes)
+    monkeypatch.setattr(device_detection, "best_device", lambda: "cuda")
+    return process
+
+
+def test_the_notes_are_cached(answers, stems, tmp_path, monkeypatch):
+    cache = str(tmp_path / "cache")
+    assert melody.melody_notes(*stems, cache) == [[0.5, 1.0, 60]]
+    assert melody.melody_notes(*stems, cache) == [[0.5, 1.0, 60]]
+    assert answers.devices == ["cuda"]
+    # other audio and another revision of the model are other notes
+    _wav(tmp_path / "no_vocals.wav", 100)
+    melody.melody_notes(*stems, cache, force_cpu=True)
+    assert answers.devices == ["cuda", "cpu"]
+    monkeypatch.setattr(entry, "REVISION", "next")
+    melody.melody_notes(*stems, cache)
+    assert len(answers.devices) == 3
 
 
 # (the audio has 0.1 s; a note may end a second later)
@@ -324,32 +345,137 @@ IMPOSSIBLE = [[0.0, 0.5], [0.0, 0.5, 60, 1], [float("nan"), 0.5, 60], [0.0, floa
 
 
 @pytest.mark.parametrize("bad", IMPOSSIBLE, ids=str)
-def test_a_cache_file_with_impossible_notes_is_a_miss(model, stems, tmp_path, bad):
-    (tmp_path / "cache").mkdir()
-    notes = sheetsage2.melody_notes(*stems, str(tmp_path / "cache"))
+def test_a_cache_file_with_impossible_notes_is_a_miss(answers, stems, tmp_path, bad):
+    notes = melody.melody_notes(*stems, str(tmp_path / "cache"))
     file, = (tmp_path / "cache").iterdir()
     good = file.read_text(encoding="utf-8")
     for content in ([[0.0, 0.5, 60], bad], bad):
         file.write_text(json.dumps({"notes": content}), encoding="utf-8")
-        assert sheetsage2.melody_notes(*stems, str(tmp_path / "cache")) == notes
+        assert melody.melody_notes(*stems, str(tmp_path / "cache")) == notes
         assert file.read_text(encoding="utf-8") == good
-    assert len(model.heard) == 3
+    assert len(answers.devices) == 3
 
 
 @pytest.mark.parametrize("bad", IMPOSSIBLE, ids=str)
-def test_impossible_notes_of_the_model_are_a_failure(model, stems, tmp_path, monkeypatch, bad):
-    monkeypatch.setattr(sheetsage2, "vocal_notes", lambda events: [[0.0, 0.5, 60], bad])
-    (tmp_path / "cache").mkdir()
-    with pytest.raises(ValueError, match="impossible notes"):
-        sheetsage2.melody_notes(*stems, str(tmp_path / "cache"))
+def test_impossible_notes_of_the_model_are_a_failure(answers, stems, tmp_path, bad):
+    answers.notes = [[0.0, 0.5, 60], bad]
+    with pytest.raises(store.StoreError, match="impossible notes"):
+        melody.melody_notes(*stems, str(tmp_path / "cache"))
     assert not list((tmp_path / "cache").iterdir())
 
 
-def test_a_missing_package_is_told_with_the_way_out(model, stems, tmp_path, monkeypatch):
-    monkeypatch.setattr(sheetsage2.importlib.util, "find_spec", lambda name: None)
-    with pytest.raises(store.StoreError, match="mir_eval.*update script"):
-        sheetsage2.melody_notes(*stems, str(tmp_path))
-    assert model.heard == []
+# ── The model's process ──────────────────────────────────────────────────
+
+
+# The real program with a stand-in for the model
+WORKER = """
+import sys
+from types import SimpleNamespace
+from modules.note_models import sheetsage2, store
+store.read_checked = lambda: {}
+sheetsage2.importlib.util.find_spec = lambda name: %(package)s
+def transcribe(samples, sampling_rate, dtype):
+    print("heard", samples.shape, "\u266a")
+    %(does)s
+    return {"events": [{"time": 0.5, "values": {"melody": [{"end_time": 1.0, "pitch": 60, "track": 0}]}}]}
+model = SimpleNamespace(transcribe=transcribe)
+model.to = lambda device: model
+sheetsage2._load = lambda: model
+sheetsage2.main(*sys.argv[1:])
+"""
+
+
+@pytest.fixture
+def worker(monkeypatch):
+    def use(does="pass", package="True"):
+        monkeypatch.setattr(melody, "WORKER", ("-c", WORKER % {"does": does, "package": package}))
+    use()
+    return use
+
+
+def test_the_process_answers_and_its_messages_are_passed_on(worker, stems, capsys, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)  # (relative paths, as a conversion can have them)
+    assert melody._run_model("vocals.wav", "no_vocals.wav", "cpu") == [[0.5, 1.0, 60]]
+    assert "heard (2, 800) \u266a\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("does, package, told", [
+    ("raise ValueError('broken')", "True", "^broken$"),
+    ("raise KeyError('broken')", "True", "KeyError"),
+    ("import os; os._exit(7)", "True", "ended early .exit code 7"),
+    ("import os; os.abort()", "True", "ended early"),  # a native crash
+    ("pass", "None", "mir_eval.*update script")])
+def test_a_failure_in_the_process_is_an_error_here(worker, stems, does, package, told):
+    worker(does, package)
+    with pytest.raises(store.StoreError, match=told):
+        melody._run_model(*stems, "cpu")
+
+
+def test_a_process_that_hangs_is_ended(worker, stems, monkeypatch):
+    worker("import time; time.sleep(300)")
+    monkeypatch.setattr(melody, "TIMEOUT_S", 0.5)
+    with pytest.raises(store.StoreError, match="not done after"):
+        melody._run_model(*stems, "cpu")
+
+
+def test_the_process_gets_no_secrets(monkeypatch, stems, tmp_path):
+    from src.gui import ultrasinger_runner as runner
+    secrets = [runner.MODEL_TOKEN_ENV, runner.LLM_KEY_ENV, runner.REMOTE_STT_KEY_ENV,
+               runner.REMOTE_STT_GEMINI_KEY_ENV, runner.PO_TOKEN_ENV, "HF_TOKEN", "OTHER_API_KEY", "my_secret_value",
+               "DB_PASSWORD", "HTTPS_PROXY"]
+    for name in secrets:
+        monkeypatch.setenv(name, "hidden-value")
+    monkeypatch.setenv("KEPT", "1")
+    seen = "import json, os, sys; json.dump({'notes': [dict(os.environ), sys.argv]}, open(sys.argv[4], 'w'))"
+    monkeypatch.setattr(melody, "WORKER", ("-c", seen))
+    env, argv = melody._run_model(*stems, "cpu")
+    assert "hidden-value" not in json.dumps([env, argv])
+    assert env["KEPT"] == env["HF_HUB_OFFLINE"] == env["TRANSFORMERS_OFFLINE"] == "1"
+    assert argv[1:4] == [*stems, "cpu"]
+
+
+def test_every_secret_the_program_reads_has_a_name_that_is_left_out():
+    """A new variable for a secret must match melody.SECRET_NAMES."""
+    from src.gui import ultrasinger_runner as runner
+    from modules import repository
+    names = {value for name, value in vars(runner).items() if name.endswith("_ENV") and isinstance(value, str)}
+    names |= {repository.TOKEN_ENV}
+    # what the command line reads for its secret settings
+    source = (SRC / "UltraSinger.py").read_text(encoding="utf-8")
+    names |= set(re.findall(r"(?:api_key|token) or os\.environ\.get\(\s*\"(\w+)\"", source))
+    assert len(names) >= 5
+    for name in names:
+        assert any(part in name for part in melody.SECRET_NAMES), name
+
+
+def test_the_process_ends_when_the_conversion_is_killed(stems, tmp_path):
+    beat = tmp_path / "beat"
+    worker = ("import time; from modules.note_models import sheetsage2; sheetsage2._end_with_parent()\n"
+              f"while True: open({str(beat)!r}, 'a').write('x'); time.sleep(0.05)")
+    conversion = subprocess.Popen(
+        [sys.executable, "-c", f"from modules.note_models import melody; melody.WORKER = ('-c', {worker!r}); "
+                               f"melody._run_model({stems[0]!r}, {stems[1]!r}, 'cpu')"], cwd=SRC)
+
+    def size():
+        return beat.stat().st_size if beat.exists() else 0
+
+    def wait_until(condition):
+        end = time.monotonic() + 60
+        while not condition():
+            assert time.monotonic() < end
+            time.sleep(0.05)
+
+    try:
+        wait_until(lambda: size() > 3)
+    finally:
+        conversion.kill()
+        conversion.wait()
+
+    def silent():
+        before = size()
+        time.sleep(1)
+        return size() == before
+    wait_until(silent)
 
 
 # ── The notes of a melody in the segmentation ────────────────────────────
