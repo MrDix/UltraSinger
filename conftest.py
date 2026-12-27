@@ -97,6 +97,15 @@ def _private_settings(tmp_path_factory, monkeypatch):
                 monkeypatch.setattr(module, "_id", None)
             if name == "song_database_limit":
                 monkeypatch.setattr(module.song_database, "interval", 0.0)
+    # The downloadable note model of the user, the consent to its licence, and its server
+    for package in ("src.modules", "modules"):
+        try:
+            store_module = importlib.import_module(f"{package}.note_models.store")
+        except ImportError:
+            continue
+        monkeypatch.setattr(store_module, "settings_dir", lambda: folder)
+        monkeypatch.setattr(store_module, "cache_root", lambda: folder / "cache")
+        monkeypatch.setattr(store_module, "HUB_URL", "http://127.0.0.1:9")
     # No test asks the real song database (see _NoSongDatabase)
     del _ASKED_SONG_DATABASE[:]
     yield

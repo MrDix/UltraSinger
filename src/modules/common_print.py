@@ -152,16 +152,39 @@ def print_help() -> None:
                             note lengths and which passages are charted at all directly from the separated vocal;
                             the lyrics are then placed onto these notes. Train your own model on your UltraStar
                             library with tools/train_segmentation.py (see docs/segmentation-model.md). No model is
-                            shipped. Not set by default (notes follow the word timing). Requires vocal separation.
+                            shipped. Not set by default (see --note_model). Requires vocal separation.
     --segmentation_model_repo  GitHub repository to download the segmentation model from, as owner/repo or
                             owner/repo/path/to/model.pt (default file: segmentation.pt), e.g. my-account/my-models
                             or my-account/my-models/models/v2.pt. A github.com address of the repository or the file
                             works as well (the branch in it is ignored, the file always comes from the default
                             branch); a raw download link does not. The file is cached locally and only downloaded
                             again when it changed; without network access the cached copy is used.
-                            A local --segmentation_model file is used in its place. The same repository
+                            A local --segmentation_model file is used in its place, unless --note_model
+                            repository is given. The same repository
                             serves the pitch context model (pitch_context.npz in its root, see
                             --pitch_context_model_repo) and the plugins (see --repository_plugins).
+    --note_model            auto|own|repository|sheetsage2|none, default auto. Which model makes the notes. auto takes
+                            the --segmentation_model file, else the model of --segmentation_model_repo, else
+                            SheetSage2 once it is downloaded (see --download_note_model), else none: the notes
+                            made without a model, from the word timing (or with --pitch_notes, from the pitch).
+                            Another choice wins over that order; when it is not set or not downloaded, the
+                            conversion says so and goes on as with auto. When the model cannot be used in the
+                            end (e.g. a repository without one), no other takes its place: the conversion keeps
+                            the notes it has. The models need the separated vocal.
+    --disable_second_pitch  Do not ask SheetSage2 for a second opinion on the note pitches. Enabled by default, but
+                            only runs once SheetSage2 is downloaded, and only on the notes of a segmentation model
+                            (--segmentation_model or --segmentation_model_repo): a note takes the pitch that the
+                            melody SheetSage2 writes down has there, in the octave nearest to the note. Not
+                            freestyle notes, notes the melody hardly covers, songs in which the two agree for less
+                            than half of the note time, and charts with the ptAKF refit (see docs/note-models.md).
+    --download_note_model   Download SheetSage2, a third-party model that writes down the melody of a song (2.8 GB),
+                            and exit. It is licensed CC BY-NC 4.0 (non-commercial use, with attribution): as
+                            long as you have not agreed to that, the option only shows the terms and downloads
+                            nothing, unless --accept_note_model_license is given as well. After a stopped download,
+                            the option goes on where it was. A conversion never downloads it.
+    --accept_note_model_license  The exact name of the licence you agree to, "CC BY-NC 4.0". Only
+                            with --download_note_model; the consent is kept for later downloads.
+    --remove_note_model     Delete the files of SheetSage2, also of an unfinished download, and exit.
     --segmentation_model_token  Access token for a private model repository (read access to its contents).
                             Can also be given as ULTRASINGER_MODEL_TOKEN environment variable, which keeps
                             it out of the process list. Used for all downloads from the repository.

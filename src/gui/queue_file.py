@@ -28,6 +28,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from modules.note_models.choice import NOTE_MODEL_CHOICES
+
 from .config import (
     _DEFAULTS, _INVALID, LIMIT_SETTINGS, _back_up_file, _fit_type, _is_secret_key, config_dir, is_limit,
 )
@@ -84,12 +86,14 @@ _NOT_IMPORTED = frozenset({
 })
 
 # Steps that can take their model from the model repository, which is asked with the
-# user's access token: the value that switches each one off. An imported file may
-# switch them off, but never on.
+# user's access token, or that use the downloaded note model: the value that switches
+# each one off. An imported file may switch them off, but never on.
 _IMPORTED_OFF_ONLY = {
     "disable_singing_aligner": True,
     "disable_chart_confidence": True,
     "pitch_context": "off",
+    "note_model": "none",
+    "disable_second_pitch": True,
 }
 
 # What an imported file may set for the other per-song text settings: the values
@@ -102,6 +106,7 @@ _IMPORT_VALUES = {
     "language": re.compile(r"[a-z]{2,3}"),
     "octave_consistency": ("model", "all", "off"),
     "pitch_context": ("off", "balanced", "strong"),  # (see _IMPORTED_OFF_ONLY)
+    "note_model": NOTE_MODEL_CHOICES,  # (likewise)
     "format_version": ("0.3.0", "1.0.0", "1.1.0", "1.2.0"),
     "linebreak_timing": ("yass", "usdx", "after_last_note"),
     "pitcher": ("swiftf0", "fcpe"),
@@ -162,7 +167,7 @@ def _checked_setting(key, value, imported: bool):
                       "your own setting applies)")
     if imported and key in _IMPORTED_OFF_ONLY and fitted != _IMPORTED_OFF_ONLY[key]:
         return None, ("not imported (an imported file may only switch this step off, because it can "
-                      "download a model from your repository; your own setting applies)")
+                      "use a model of your repository or a downloaded one; your own setting applies)")
     return fitted, None
 
 

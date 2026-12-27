@@ -13,6 +13,7 @@ with commits of its own (a developer's) is never offered an update that
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -21,6 +22,8 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from modules import proxy_setup
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +189,7 @@ def start_update(root: Path | None = None, restart: bool = True) -> bool:
     env.pop(RESTART_ENV, None)  # only this call decides on a restart
     if restart and not network:
         env[RESTART_ENV] = "1"
+        env[proxy_setup.USER_PROXIES_ENV] = json.dumps(proxy_setup.USER_PROXIES)
     # The GUI's own Python environment must not leak into the update's uv calls
     for name in ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"):
         env.pop(name, None)

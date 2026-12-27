@@ -37,6 +37,7 @@ from .queue_file import (
 from .queue_manager import QueueManager
 from .queue_tab import QueueTab
 from .settings_dialog import PerSongSettingsDialog, ReadOnlySettingsDialog
+from .note_models_dialog import NoteModelsWindow
 from .training_dialog import SINGING_ALIGNER, ChartConfidenceTrainingInfo, TrainingWindows
 from .widgets.llm_provider_list import shut_down_model_fetches
 from .widgets.sidebar import Sidebar
@@ -247,6 +248,10 @@ class MainWindow(QMainWindow):
         self._training.running_changed.connect(self._settings_tab.set_training_running)
         self._training.ended.connect(lambda message: self._queue_tab.append_log(f"[Training] {message}"))
         self._settings_tab.training_requested.connect(self._open_training)
+        # The window of the downloadable note model, made when it is first opened;
+        # a download goes on while it is closed
+        self._note_models: NoteModelsWindow | None = None
+        self._settings_tab.note_models_requested.connect(self._open_note_models)
 
         # Queue manager (owns the runner, drives batch execution)
         self._queue_mgr = QueueManager(self)
@@ -592,6 +597,17 @@ class MainWindow(QMainWindow):
             info.deleteLater()  # a new window per click: none is kept
             return
         self._training.open(kind)
+
+    def _open_note_models(self):
+        """Show the window of the downloadable note model."""
+        if self._note_models is None:
+            self._note_models = NoteModelsWindow(self._settings_tab.proxy_config, self)
+            self._note_models.changed.connect(self._settings_tab.refresh_note_models)
+            self._note_models.ended.connect(lambda message: self._queue_tab.append_log(f"[Note model] {message}"))
+        self._note_models.refresh()
+        self._note_models.show()
+        self._note_models.raise_()
+        self._note_models.activateWindow()
 
     # ── Queue operations ───────────────────────────────────────────────
 
@@ -1248,6 +1264,10 @@ class MainWindow(QMainWindow):
 
         # Stop a running model training (its subprocess tree)
         training.shutdown()
+
+        # Stop a running download of the note model (what arrived is kept)
+        if self._note_models is not None:
+            self._note_models.shutdown()
 
         # Shut down the browser engine so Chromium can flush cookies
         self._browser_tab.shutdown()

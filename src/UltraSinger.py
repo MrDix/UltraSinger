@@ -91,6 +91,7 @@ from modules.Pitcher.Pitcher import (
 )
 from modules.Pitcher.pitched_data import PitchedData
 from modules.Pitcher.pitch_change_splitter import split_notes_and_words_at_pitch_changes
+from modules.note_models import choice as note_model_choice, entry as note_model_entry, store as note_model_store
 from modules.Pitcher.pitch_context import (
     DEFAULT_STRENGTH as PITCH_CONTEXT_DEFAULT,
     STRENGTH_CHOICES as PITCH_CONTEXT_STRENGTHS,
@@ -263,10 +264,20 @@ def run() -> tuple[str, Score, Score]:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Reference-lyrics-first pipeline disabled')}")
     if settings.pitch_notes:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Pitch-based note generation enabled (notes from pitch contour)')}")
-    if settings.segmentation_model:
+    # Where the notes come from is decided here, once: the installation of the
+    # downloadable model can change while the conversion runs
+    note_model = _note_model()
+    if note_model.problem:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} {note_model.problem} - "
+              f"{_note_model_name(note_model.source)}")
+    if note_model.source == note_model_choice.OWN:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Model-based note segmentation: {os.path.basename(settings.segmentation_model)}')}")
-    elif settings.segmentation_model_repo:
+    elif note_model.source == note_model_choice.REPOSITORY:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Model-based note segmentation: model from repository {settings.segmentation_model_repo}')}")
+    elif note_model.source == note_model_choice.DOWNLOADED:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Notes from {note_model_entry.TITLE}')}")
+    elif settings.note_model == note_model_choice.NONE:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('No note model')}")
     if (settings.pitch_context != PITCH_CONTEXT_OFF and not _pitch_context_cannot_apply()
             and not _pitch_context_model_optional()):  # (told once the repository had the model)
         _print_pitch_context_option()
@@ -879,7 +890,7 @@ def run() -> tuple[str, Score, Score]:
     heard_word_starts_result = None
     if settings.heard_word_starts:
         heard_word_starts_result = ("not run, the model segmentation was not used"
-                                    if settings.segmentation_model or settings.segmentation_model_repo
+                                    if note_model.source != note_model_choice.NONE
                                     else "not run, it needs a segmentation model")
 
     # Create audio chunks after transcribed_data is finalized
@@ -888,8 +899,9 @@ def run() -> tuple[str, Score, Score]:
 
     # Model-based note segmentation: a trained model predicts the notes on the
     # separated vocal; the word segments above only provide lyrics and timing.
-    # Fails open: on any problem the word-based segments are kept.
+    # Fails open: on any problem the segments made without the model are kept.
     model_segmentation_used = False
+    notes_from = note_model_choice.NONE  # the model whose notes the chart has
     segmentation_frames = None  # what the model saw on the vocal stem (for the chart confidence)
     # Audio the note pitches come from. The steps below that compare the notes
     # with the singing (refinement, ptAKF refit, game score) use the same audio,
@@ -898,8 +910,11 @@ def run() -> tuple[str, Score, Score]:
         process_data.process_data_paths.vocals_audio_file_path
         or process_data.process_data_paths.whisper_audio_path
     )
+    # The melody the downloaded note model wrote down, once it was needed: its
+    # notes here, or the pitches of the notes of another model below
+    melody = None
     if (
-        (settings.segmentation_model or settings.segmentation_model_repo)
+        note_model.source != note_model_choice.NONE
         and not settings.ignore_audio
         and settings.use_separated_vocal
         and process_data.midi_segments
@@ -908,8 +923,10 @@ def run() -> tuple[str, Score, Score]:
 
         # A local model file wins; otherwise fetch (or reuse the cached copy of)
         # the model from the configured repository.
-        model_path = settings.segmentation_model
-        if not model_path:
+        model_path = settings.segmentation_model if note_model.source == note_model_choice.OWN else None
+        if note_model.source == note_model_choice.DOWNLOADED:
+            melody = _melody_of_song(process_data, "the conversion keeps the notes it has")
+        elif note_model.source == note_model_choice.REPOSITORY:
             from modules.Segmentation.model_source import fetch_model
             model_path = fetch_model(settings.segmentation_model_repo, settings.segmentation_model_token)
         heard_words = None
@@ -927,11 +944,13 @@ def run() -> tuple[str, Score, Score]:
             split_words=settings.hyphenation,
             heard_words=heard_words,
             without_lyrics=settings.notes_without_lyrics,
-        ) if model_path else None
+            **({} if melody is None else {"melody": melody}),
+        ) if model_path or melody is not None else None
         if model_result:
             process_data.midi_segments = model_result.segments
             note_pitch_audio = model_result.pitch_audio_path
             model_segmentation_used = True
+            notes_from = note_model.source
             segmentation_frames = getattr(model_result, "frames", None)
             heard_starts = getattr(model_result, "heard_starts", None)
             if heard_starts is not None:
@@ -1190,14 +1209,21 @@ def run() -> tuple[str, Score, Score]:
 
     # Note pitches from their musical context — a trained model moves single
     # notes of the segmentation model by up to two semitones, from the pitch
-    # that was sung to the pitch a hand-made chart would write. The last step
-    # that changes pitches: after the octave steps, the refinement and the
-    # split at vocal runs, before the golden notes, the chart and the game
-    # score. "balanced" by default; without its model nothing happens.
+    # that was sung to the pitch a hand-made chart would write. After the
+    # octave steps, the refinement and the split at vocal runs; only the second
+    # opinion below changes pitches after it. "balanced" by default; without
+    # its model nothing happens.
     pitch_context_result = None
+    midis_before_context = segment_midis(process_data.midi_segments)
     if settings.pitch_context != PITCH_CONTEXT_OFF:
         pitch_context_result = _note_pitches_from_context(
-            process_data, note_pitch_audio, model_segmentation_used, notes_refit)
+            process_data, note_pitch_audio, notes_from, notes_refit)
+
+    # A second opinion on the pitches of the segmentation model's notes: the
+    # melody SheetSage2 writes down. Only for users who downloaded it.
+    second_pitch_result = None
+    if settings.second_pitch and notes_from in (note_model_choice.OWN, note_model_choice.REPOSITORY):
+        second_pitch_result = _second_opinion_on_pitches(process_data, midis_before_context, notes_refit)
 
     # A "~" that repeats the pitch of the note before it without a rest only
     # cuts one sung tone in two: joined to that note, on the final pitches
@@ -1273,7 +1299,7 @@ def run() -> tuple[str, Score, Score]:
     # hand-made one, and which of its lines are doubtful. Only told (log, a
     # JSON file next to the chart, the info file): the chart stays as it is.
     chart_confidence_result = _chart_confidence(
-        process_data, ultrastar_file_output, segmentation_frames, model_segmentation_used, notes_refit,
+        process_data, ultrastar_file_output, segmentation_frames, notes_from, notes_refit,
         uscore_result)
 
     # Create Midi
@@ -1310,7 +1336,9 @@ def run() -> tuple[str, Score, Score]:
             synced_lyrics_check=process_data.synced_lyrics_check,
             plain_from_synced=process_data.plain_lyrics_from_synced,
             model_segmentation_used=model_segmentation_used,
+            note_model=note_model,
             pitch_context_result=pitch_context_result,
+            second_pitch_result=second_pitch_result,
             chart_confidence_result=chart_confidence_result,
             phoneme_word_starts_result=phoneme_word_starts_result,
             heard_word_starts_result=heard_word_starts_result,
@@ -1405,6 +1433,82 @@ def _model_repository() -> str | None:
     return repository_of(settings.segmentation_model_repo)
 
 
+def _note_model() -> note_model_choice.NoteModel:
+    """Where the notes of this conversion are to come from (``--note_model``).
+    Asked once, at the start: what it answers can change meanwhile."""
+    return note_model_choice.choose(settings.note_model, settings.segmentation_model, settings.segmentation_model_repo)
+
+
+def _note_model_name(source: str) -> str:
+    """What the messages say about the source of the notes."""
+    return {
+        note_model_choice.OWN: "the notes come from the segmentation model file",
+        note_model_choice.REPOSITORY: "the notes come from the segmentation model of the repository",
+        note_model_choice.DOWNLOADED: f"the notes come from {note_model_entry.TITLE}",
+        note_model_choice.NONE: "the notes are made without a model",
+    }[source]
+
+
+def _melody_of_song(process_data: ProcessData, otherwise: str) -> list[list[float]] | None:
+    """The vocal melody SheetSage2 writes down for the song. None when it
+    cannot; the message then tells why and what the conversion does
+    (``otherwise``)."""
+    from modules.note_models.melody import melody_notes
+
+    paths = process_data.process_data_paths
+    try:
+        if not paths.vocals_audio_file_path or not paths.instrumental_audio_file_path:
+            raise ValueError("it needs the separated vocal and accompaniment")
+        notes = melody_notes(paths.vocals_audio_file_path, paths.instrumental_audio_file_path,
+                             paths.cache_folder_path, force_cpu=settings.force_cpu)
+        if not notes:
+            raise ValueError("it found no vocal melody")
+    except Exception as e:  # noqa: BLE001 - fail open, never lose the chart
+        reason = str(e) if type(e) in (ValueError, note_model_store.StoreError, note_model_store.NoConsent) else repr(e)
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} {note_model_entry.TITLE} could not be used: "
+              f"{reason} - {otherwise}")
+        return None
+    return notes
+
+
+def _second_opinion_on_pitches(process_data: ProcessData, midis_before_context: list[int | None],
+                               notes_refit: bool) -> "SecondPitchResult | str | None":
+    """Give the notes of the segmentation model the pitches of the melody
+    SheetSage2 writes down (``modules.note_models.second_pitch``), in place.
+
+    Returns what it did, or why it did nothing; None without a message when
+    SheetSage2 is not (completely) downloaded, as for most users.
+    """
+    state = note_model_store.state()
+    if state in (note_model_store.MISSING, note_model_store.UNFINISHED):
+        return None
+    reason = None
+    if state != note_model_store.READY:
+        reason = note_model_choice.why_not_ready()
+    elif notes_refit:
+        # (as for the pitch context: these pitches are meant to be the ones the games hear)
+        reason = "the notes are refit to the games' pitch detection (ptAKF refit)"
+    if reason:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} no second opinion on the note pitches: {reason}")
+        return f"not applied, {reason}"
+    melody = _melody_of_song(process_data, "the note pitches stay as they are")
+    if melody is None:
+        return f"not applied, {note_model_entry.TITLE} could not be used"
+    notes_before = [segment.note for segment in process_data.midi_segments]
+    try:
+        from modules.note_models.second_pitch import apply_second_pitch
+
+        result = apply_second_pitch(process_data.midi_segments, midis_before_context, melody)
+    except Exception as e:  # noqa: BLE001 - fail open, never lose the chart
+        for segment, note in zip(process_data.midi_segments, notes_before, strict=True):
+            segment.note = note
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the second opinion on the note pitches failed: "
+              f"{e!r} - the note pitches stay as they are")
+        return f"not applied, it failed ({type(e).__name__})"
+    print(f"{ULTRASINGER_HEAD} Second opinion on the note pitches ({note_model_entry.TITLE}): {result}")
+    return result
+
+
 def _pitch_context_repo_spec() -> str | None:
     """The repository reference of the pitch context model, None when a local
     model file is set (it wins) or no repository is."""
@@ -1453,6 +1557,8 @@ def _pitch_context_cannot_apply() -> str | None:
         return None
     if not (settings.segmentation_model or settings.segmentation_model_repo):
         return "no segmentation model is set"
+    if settings.note_model == note_model_choice.NONE:
+        return "the notes are made without a model"
     return None if _pitch_context_model_name() else "no pitch context model is set"
 
 
@@ -1468,7 +1574,7 @@ def _repository_plugins_dir():
 
 
 def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
-                               model_segmentation_used: bool, notes_refit: bool = False) -> "PitchContextResult":
+                               notes_from: str, notes_refit: bool = False) -> "PitchContextResult":
     """Run the pitch context step (``--pitch_context``) where it applies; the
     notes that move are changed in place.
 
@@ -1488,8 +1594,11 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
     reason = _pitch_context_cannot_apply()
     if reason:
         return PitchContextResult(False, reason=reason)
-    if not model_segmentation_used:
+    if notes_from == note_model_choice.NONE:
         reason = "the notes are not from a segmentation model"
+    elif notes_from == note_model_choice.DOWNLOADED:
+        # (the step corrects sung pitches; these are the charted ones already)
+        reason = f"{note_model_entry.TITLE} writes the pitches of a chart by itself"
     elif notes_refit:
         reason = "the notes are refit to the games' pitch detection (ptAKF refit)"
     if reason:
@@ -1545,7 +1654,7 @@ def _chart_confidence_model_name() -> str | None:
 
 
 def _chart_confidence(process_data: ProcessData, ultrastar_file_output: str, segmentation_frames,
-                      model_segmentation_used: bool, notes_refit: bool,
+                      notes_from: str, notes_refit: bool,
                       uscore_result: "dict[str, dict] | None") -> "ChartConfidence | str | None":
     """Rate the finished chart (see ``modules.Confidence``): the result, the
     reason why there is none, or None when the step is off or no model is set
@@ -1565,8 +1674,10 @@ def _chart_confidence(process_data: ProcessData, ultrastar_file_output: str, seg
         from modules.Confidence.chart_confidence import estimate
 
         reason = None
-        if settings.ignore_audio or not model_segmentation_used:
+        if settings.ignore_audio or notes_from == note_model_choice.NONE:
             reason = "the notes are not from a segmentation model"
+        elif notes_from == note_model_choice.DOWNLOADED:
+            reason = f"it rates the notes of a segmentation model, these are from {note_model_entry.TITLE}"
         elif segmentation_frames is None:
             reason = "what the segmentation model saw could not be kept"
         elif notes_refit:
@@ -1797,7 +1908,9 @@ def _write_settings_info_file(
         synced_lyrics_check: "SyncedLyricsCheck | str | None" = None,
         plain_from_synced: bool = False,
         model_segmentation_used: bool = False,
+        note_model: note_model_choice.NoteModel = note_model_choice.NoteModel(note_model_choice.NONE),
         pitch_context_result: "PitchContextResult | None" = None,
+        second_pitch_result: "SecondPitchResult | str | None" = None,
         chart_confidence_result: "ChartConfidence | str | None" = None,
         phoneme_word_starts_result: str | None = None,
         heard_word_starts_result: str | None = None,
@@ -1994,21 +2107,34 @@ def _write_settings_info_file(
             consistency_note = (" (default for the segmentation-model notes)"
                                 if model_segmentation_used and settings.octave_consistency is None else "")
             f.write(f"  Octave consistency:       {consistency}{consistency_note}\n")
-            if settings.segmentation_model or settings.segmentation_model_repo:
-                status = "applied" if model_segmentation_used else "not applied (word-based notes kept)"
-                source = (os.path.basename(settings.segmentation_model) if settings.segmentation_model
-                          else f"repository {settings.segmentation_model_repo}")
+            if settings.note_model != note_model_choice.AUTO:
+                f.write(f"  Note model:               {settings.note_model}"
+                        f"{f' ({note_model.problem})' if note_model.problem else ''}\n")
+            if note_model.source != note_model_choice.NONE:
+                status = "applied" if model_segmentation_used else "not applied (notes made without it were kept)"
+                source = {note_model_choice.OWN: os.path.basename(settings.segmentation_model or ""),
+                          note_model_choice.REPOSITORY: f"repository {settings.segmentation_model_repo}",
+                          note_model_choice.DOWNLOADED: note_model_entry.TITLE}[note_model.source]
                 f.write(f"  Segmentation model:       {source} ({status})\n")
                 f.write(f"  Lead-vocal pitch:         {settings.lead_vocal_pitch}\n")
                 f.write(f"  Notes without lyrics:     {settings.notes_without_lyrics}\n")
             else:
-                f.write(f"  Segmentation model:       (none, word-based notes)\n")
+                f.write(f"  Segmentation model:       (none)\n")
             if settings.pitch_context == PITCH_CONTEXT_OFF:
                 f.write("  Pitch context:            off\n")
             else:
                 pitch_context_model = _pitch_context_model_name() or "no model file"
                 f.write(f"  Pitch context:            {settings.pitch_context} ({pitch_context_model}): "
                         f"{pitch_context_result or 'not applied'}\n")
+            if second_pitch_result is not None:
+                f.write(f"  Second pitch opinion:     {note_model_entry.TITLE}: {second_pitch_result}\n")
+            elif not settings.second_pitch:
+                f.write("  Second pitch opinion:     off\n")
+            # The attribution the licence asks for, where the model had a part in the notes
+            if (second_pitch_result is not None and not isinstance(second_pitch_result, str)
+                    or note_model.source == note_model_choice.DOWNLOADED and model_segmentation_used):
+                for line in note_model_entry.credit_lines():
+                    f.write(f"  Note model credits:       {line}\n")
             if not settings.chart_confidence:
                 f.write("  Chart confidence:         off\n")
             elif chart_confidence_result is None:
@@ -3637,6 +3763,58 @@ def _option_limit(opt: str, arg: str) -> int:
     return value
 
 
+def _manage_note_model(opts: list[tuple[str, str]]) -> None:
+    """Download or delete the note model where the options ask for it, and exit then.
+
+    The licence is only agreed to by naming it: ``--accept_note_model_license``
+    without the exact name, or a download without the option (and without an
+    earlier consent), shows what there is to agree to and downloads nothing.
+    """
+    asked = dict(opts)
+    if "--remove_note_model" not in asked and "--download_note_model" not in asked:
+        if "--accept_note_model_license" in asked:
+            print(f"{ULTRASINGER_HEAD} {red_highlighted('Error:')} --accept_note_model_license only goes with "
+                  f"--download_note_model")
+            sys.exit(1)
+        return
+    try:
+        if "--remove_note_model" in asked:
+            note_model_store.remove()
+            print(f"{ULTRASINGER_HEAD} {note_model_entry.TITLE} is deleted")
+            sys.exit()
+        if asked.get("--accept_note_model_license") == note_model_entry.LICENCE:
+            note_model_store.give_consent()
+        elif not note_model_store.has_consent():
+            print(f"{ULTRASINGER_HEAD} {note_model_entry.TITLE} consists of two works "
+                  f"({note_model_entry.size_text(note_model_entry.TOTAL_BYTES)}):")
+            for line in note_model_entry.credit_lines():
+                print(f"  {line}")
+            print(f"{note_model_entry.CONDITIONS}\nBy accepting the licence you declare: {note_model_entry.CONSENT}\n"
+                  f"To accept and download: --download_note_model --accept_note_model_license "
+                  f"\"{note_model_entry.LICENCE}\"")
+            sys.exit(1)
+        print(f"{ULTRASINGER_HEAD} Downloading {note_model_entry.TITLE} "
+              f"({note_model_entry.size_text(note_model_entry.TOTAL_BYTES)}) to {note_model_store.model_dir()}")
+        told = -1
+
+        def progress(done: int) -> None:
+            nonlocal told
+            percent = done * 100 // note_model_entry.TOTAL_BYTES
+            if percent > told:
+                told = percent
+                print(f"\r{percent} %", end="", flush=True)
+
+        note_model_store.download(progress)
+        print(f"\n{ULTRASINGER_HEAD} {note_model_entry.TITLE} is ready")
+    except note_model_store.StoreError as e:
+        print(f"\n{ULTRASINGER_HEAD} {red_highlighted('Error:')} {e}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print(f"\n{ULTRASINGER_HEAD} Stopped; the next --download_note_model goes on from here")
+        sys.exit(1)
+    sys.exit()
+
+
 def init_settings(argv: list[str]) -> Settings:
     """Init settings"""
     # settings is a reused module singleton: every run starts from the class
@@ -3652,6 +3830,7 @@ def init_settings(argv: list[str]) -> Settings:
     if len(opts) == 0:
         print_help()
         sys.exit()
+    _manage_note_model(opts)
     for opt, arg in opts:
         if opt == "-h":
             print_help()
@@ -3865,6 +4044,14 @@ def init_settings(argv: list[str]) -> Settings:
             settings.segmentation_model = arg
         elif opt == "--segmentation_model_repo":
             settings.segmentation_model_repo = arg or None
+        elif opt == "--note_model":
+            if arg.strip().lower() not in note_model_choice.NOTE_MODEL_CHOICES:
+                print(f"{ULTRASINGER_HEAD} {red_highlighted('Error:')} Unknown note model '{arg}'. "
+                      f"Use: {blue_highlighted(', '.join(note_model_choice.NOTE_MODEL_CHOICES))}")
+                sys.exit(1)
+            settings.note_model = arg.strip().lower()
+        elif opt == "--disable_second_pitch":
+            settings.second_pitch = False
         elif opt == "--segmentation_model_token":
             settings.segmentation_model_token = arg or None
         elif opt == "--repository_plugins":
@@ -4155,6 +4342,11 @@ def arg_options():
         "segmentation_model=",
         "segmentation_model_repo=",
         "segmentation_model_token=",
+        "note_model=",
+        "disable_second_pitch",
+        "download_note_model",
+        "accept_note_model_license=",
+        "remove_note_model",
         "repository_plugins",
         "disable_lead_vocal_pitch",
         "pitch_context=",

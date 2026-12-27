@@ -479,3 +479,32 @@ class TestUpdateQuestion:
         with patch("src.gui.app_updater.start_update") as start:
             TestCloseWindow()._close(window)
         start.assert_not_called()
+
+
+def test_the_window_of_the_note_model_opens_and_closing_the_app_stops_its_download(window):
+    """"Manage..." in the settings opens it; a change shows in the settings; the app does not wait for a server."""
+    from modules.note_models import store
+
+    stopped = []
+
+    def download(progress, cancelled, proxies):
+        while not cancelled():
+            time.sleep(0.005)
+        stopped.append(True)
+        raise store.Cancelled("stopped")
+
+    assert window._note_models is None
+    window._settings_tab.note_models_requested.emit()
+    models = window._note_models
+    assert models.isVisible()
+    refreshed = []
+    with patch.object(window._settings_tab._conversion_form, "_note_model_state",
+                      MagicMock(setText=refreshed.append)):
+        models.changed.emit()
+    assert refreshed == ["Not downloaded"]
+    store.give_consent()
+    with patch.object(store, "download", download):
+        models._start.click()
+        assert models.is_running
+        window.close()
+    assert stopped == [True]

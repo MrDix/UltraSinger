@@ -57,12 +57,12 @@ class TestChartConfidenceStep(unittest.TestCase):
         pipeline_numbers.reset()
         self._folder.cleanup()
 
-    def _run(self, frames="own", model_segmentation_used=True, notes_refit=False, uscore=None, **settings_values):
+    def _run(self, frames="own", notes_from="own", notes_refit=False, uscore=None, **settings_values):
         out = io.StringIO()
         with _settings(**settings_values), contextlib.redirect_stdout(out):
             result = us._chart_confidence(self.process_data, str(self.txt),
                                           self.frames if frames == "own" else frames,
-                                          model_segmentation_used, notes_refit, uscore)
+                                          notes_from, notes_refit, uscore)
         return result, _plain(out.getvalue())
 
     def test_rates_the_chart_and_leaves_it_as_it_is(self):
@@ -90,7 +90,7 @@ class TestChartConfidenceStep(unittest.TestCase):
     def test_one_line_when_the_notes_are_not_the_models(self):
         cases = (
             ({"frames": None}, "what the segmentation model saw could not be kept"),
-            ({"model_segmentation_used": False}, "the notes are not from a segmentation model"),
+            ({"notes_from": "none"}, "the notes are not from a segmentation model"),
             ({"ignore_audio": True}, "the notes are not from a segmentation model"),
             ({"notes_refit": True}, "the notes are refit to the games' pitch detection (ptAKF refit)"),
         )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -171,6 +172,8 @@ class TestStartUpdate:
     def test_runs_the_update_script_in_a_console_of_its_own(self, tmp_path, monkeypatch):
         monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / ".venv"))
         monkeypatch.delenv(up.RESTART_ENV, raising=False)
+        own = {"http": "http://me:pw@own:1", "no": ".own"}
+        monkeypatch.setattr(up.proxy_setup, "USER_PROXIES", own)
         with patch.object(up.subprocess, "Popen") as popen:
             assert up.start_update(tmp_path)
         args, kwargs = popen.call_args
@@ -178,6 +181,7 @@ class TestStartUpdate:
         assert kwargs["cwd"] == str(tmp_path)
         assert kwargs["creationflags"] == up._CREATE_NEW_CONSOLE
         assert kwargs["env"][up.RESTART_ENV] == "1"
+        assert json.loads(kwargs["env"][up.proxy_setup.USER_PROXIES_ENV]) == own
         # The GUI's environment does not reach the update's uv calls
         assert "VIRTUAL_ENV" not in kwargs["env"]
         assert up.RESTART_ENV not in os.environ

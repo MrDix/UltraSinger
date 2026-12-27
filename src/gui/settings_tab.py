@@ -30,6 +30,8 @@ from PySide6.QtWidgets import (
 import importlib.metadata
 from pathlib import Path
 
+from modules.note_models import choice as note_model_choice
+
 from .config import (
     _DEFAULTS, clean_title_note, limit_setting, octave_consistency_choice, remote_stt_provider_choice,
 )
@@ -178,6 +180,15 @@ _PITCH_CONTEXT_CHOICES = (
     ("Strong", "strong"),
 )
 
+# The shown texts of the "Notes From" choices
+_NOTE_MODEL_TEXTS = {
+    note_model_choice.AUTO: "Automatic",
+    note_model_choice.OWN: "Segmentation Model file",
+    note_model_choice.REPOSITORY: "Model Repository",
+    note_model_choice.DOWNLOADED: "SheetSage2",
+    note_model_choice.NONE: "None (notes without a model)",
+}
+
 # Download limits of a video link: (shown text, config value), 0 = no limit
 _DOWNLOAD_RATE_LIMIT_CHOICES = (
     ("500 KiB/s (about 4 Mbit/s)", 500),
@@ -235,6 +246,8 @@ class ConversionSettingsForm(QWidget):
     # "singing_aligner"). Only shown with allow_training,
     # i.e. on the Settings page, not in per-song dialogs.
     training_requested = Signal(str)
+    # Emitted by "Manage..." in the Note Models card (also only with allow_training)
+    note_models_requested = Signal()
 
     def __init__(self, config: dict, parent=None, *, allow_training: bool = False, per_song: bool = False):
         super().__init__(parent)
@@ -254,6 +267,7 @@ class ConversionSettingsForm(QWidget):
             self._build_song_section()
         self._build_transcription_section()
         self._build_pipeline_section()
+        self._build_note_models_section()
         self._build_language_section()
         self._build_postprocessing_section()
         self._build_output_section()
@@ -994,7 +1008,7 @@ class ConversionSettingsForm(QWidget):
             "onto these notes. Train your own model on your UltraStar song library "
             "with Train... next to this field on the Settings page or with "
             "tools/train_segmentation.py (see docs/segmentation-model.md). "
-            "Leave empty to keep notes that follow the word timing."
+            "Leave empty for notes made without a model of your own."
         )
         self._segmentation_model = QLineEdit()
         self._segmentation_model.setPlaceholderText("Optional: trained model file (.pt)")
@@ -2100,6 +2114,79 @@ class ConversionSettingsForm(QWidget):
             if isinstance(widget, inputs) and not isinstance(widget, HelpButton):
                 widget.setEnabled(False)
 
+    # ─── Note models ──────────────────────────────────────────────────────
+
+    def _build_note_models_section(self):
+        from modules.note_models import entry
+
+        card = SettingsCard("Note Models")
+        self._note_model = _NoScrollComboBox()
+        for value in note_model_choice.NOTE_MODEL_CHOICES:
+            self._note_model.addItem(_NOTE_MODEL_TEXTS[value], value)
+        self._set_note_model(self._config.get("note_model"))
+        card.add_row(
+            "Notes From", self._note_model,
+            "Which model finds the notes in the separated vocal. 'Automatic' (default) takes your own "
+            "Segmentation Model file, else the model of the Model Repository, else SheetSage2 once it is "
+            "downloaded, else none: the notes made without a model, from the word timing (or with "
+            "'Pitch-Based Notes', from the pitch). Another choice wins over that order; "
+            "when it is not set or not downloaded, the conversion says so and goes on as with 'Automatic'. "
+            "When a model that is set cannot be loaded, the conversion keeps the notes it has. "
+            "SheetSage2 is a third-party model that writes down the melody of the whole song; a model "
+            "trained on your own library finds the note starts better.",
+            reset_callback=lambda: self._set_note_model(_DEFAULTS["note_model"]))
+        self._second_pitch = ToggleSwitch(checked=not self._config.get("disable_second_pitch", False))
+        card.add_toggle_row(
+            "Second Opinion on Pitch", self._second_pitch,
+            "Only with a segmentation model (your file or the repository's) and SheetSage2 downloaded: "
+            "SheetSage2 writes down the melody as well, and each note takes the pitch it has there, in the "
+            "octave the note already has. In our tests on 100 songs, 80 % of the charted time was exactly on "
+            "the pitch of the hand-made chart, without it 71 %. When the two melodies disagree for most "
+            "of the song, nothing is changed. Costs about half a minute per song on a GPU with 4 GB of free "
+            "memory, one to two minutes on a CPU. Without SheetSage2 the switch does nothing.",
+            reset_callback=lambda: self._second_pitch.setChecked(not _DEFAULTS["disable_second_pitch"]))
+        self._note_model_state = QLabel()
+        self._note_model_state.setObjectName("caption")
+        self._note_model_state.setWordWrap(True)
+        if self._allow_training:
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.addWidget(self._note_model_state, 1)
+            manage = QPushButton("Manage...")
+            manage.clicked.connect(self.note_models_requested.emit)
+            row.addWidget(manage)
+            container = QWidget()
+            container.setLayout(row)
+            card.add_row(
+                entry.TITLE, container,
+                f"Download {entry.TITLE} ({entry.size_text(entry.TOTAL_BYTES)}), see its licence and authors, "
+                f"or delete it. Nothing is downloaded before you agree to the licence, and a conversion never "
+                f"downloads it.")
+        self.refresh_note_models()
+        self._main_layout.addWidget(card)
+
+    def _set_note_model(self, value) -> None:
+        # (a value the setting does not offer shows as the default, as the conversion takes it)
+        index = self._note_model.findData(value or _DEFAULTS["note_model"])
+        self._note_model.setCurrentIndex(index if index >= 0 else 0)
+
+    def refresh_note_models(self) -> None:
+        """Show whether the downloadable note model can be used."""
+        from modules.note_models import store
+
+        now = store.state()
+        self._note_model_state.setText({
+            store.MISSING: "Not downloaded",
+            store.UNFINISHED: "The download is not finished",
+            store.NO_CONSENT: "Downloaded, but the licence is not accepted",
+            store.READY: "Downloaded and ready",
+        }[now])
+        index = self._note_model.findData(note_model_choice.DOWNLOADED)
+        ready = now == store.READY
+        self._note_model.setItemText(index, "SheetSage2" if ready else "SheetSage2 (not downloaded)"
+                                     if now == store.MISSING else "SheetSage2 (not ready)")
+        self._note_model.model().item(index).setEnabled(ready)
+
     def set_segmentation_model(self, path: str):
         """Set the Segmentation Model file (e.g. after training one)."""
         self._segmentation_model.setText(path or "")
@@ -2303,6 +2390,8 @@ class ConversionSettingsForm(QWidget):
             "vocal_runs_threshold": self._vocal_runs_threshold.value(),
             "pitch_change_split": self._pitch_change_split.isChecked(),
             "pitch_notes": self._pitch_notes.isChecked(),
+            "note_model": self._note_model.currentData(),
+            "disable_second_pitch": not self._second_pitch.isChecked(),
             "segmentation_model": self._segmentation_model.text().strip(),
             "segmentation_model_repo": self._segmentation_model_repo.text().strip(),
             "segmentation_model_token": self._segmentation_model_token.text().strip(),

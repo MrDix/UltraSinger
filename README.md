@@ -74,6 +74,7 @@ This will help me a lot to keep this project alive and improve it.
       - [Chart Review Tool](#chart-review-tool)
       - [Model-Based Note Segmentation](#model-based-note-segmentation---segmentation_model)
       - [Note Pitches from Their Musical Context](#note-pitches-from-their-musical-context---pitch_context)
+      - [Downloadable Note Model](#downloadable-note-model---note_model)
       - [LLM Lyric Correction](#llm-lyric-correction---llm_correct)
       - [Remote Speech-to-Text](#remote-speech-to-text---remote_stt)
       - [Syllable-Level Note Splitting](#syllable-level-note-splitting---syllable_split)
@@ -212,6 +213,7 @@ groups onto the pinned icon.
   - The menu button (**☰**) next to **Clear** also has **Export Queue…**, which saves the songs that are not finished to a file, and **Import Queue…**, which adds the songs of such a file as waiting songs. A song that already waits in the queue with the same settings is skipped. Both open in the folder of the last export or import.
   - Per-song settings are kept, API keys and tokens never. An imported file may come from someone else, so it does not set per-song settings that name a program, folder, web address or model, and takes the other settings only with values the per-song settings dialog offers; your own settings apply there.
   - The queue is stored in `~/.ultrasinger/queue.json`. A queue file is read up to its 1000th song. If the GUI cannot read the file, or has to leave songs or settings in it out, it first keeps a copy as `queue.json.<date>-<time>.bak`; a file it cannot read starts an empty queue. If even the copy fails, the GUI tells you and saves the queue only once the copy works: it tries again with every change and when it closes.
+- **Note model** — **Manage...** in the Note Models card downloads and deletes a [third-party note model](#downloadable-note-model---note_model), after you agreed to its licence.
 - **Preferences** — Default output folder, LLM/Groq API configuration, the video platform sign-in switch and cookie management.
 - **Model training** — **Train...** next to the Segmentation Model setting trains a [segmentation model](#model-based-note-segmentation---segmentation_model) on your own song library: pick the library, a work folder and the model file and follow the progress; the finished model is set for your conversions automatically. **Train...** next to the Pitch Context Model setting opens a window of its own that trains a [pitch context model](#note-pitches-from-their-musical-context---pitch_context) from the data the segmentation training extracted to the work folder and sets it as Pitch Context Model. **Train...** next to the Singing Aligner Models setting trains a [word alignment model for singing](#word-alignment-for-singing---singing_aligner_model) in one language from the same work folder. One training runs at a time. **Train...** next to the Chart Confidence Model only explains how that model is trained (the app cannot make its training data; see [docs/chart-confidence.md](docs/chart-confidence.md)). All of them learn only from hand-made charts: charts that UltraSinger made are skipped, and a library with too few usable songs is refused (see [Which songs to train on](#which-songs-to-train-on)).
 
@@ -374,6 +376,28 @@ _Not all options working now!_
                             melismatic songs with runs and slides. Notes are segmented by pitch stability, then
                             split at word boundaries so each word gets its own note. When lyrics lookup is active,
                             reference lyrics fill remaining placeholder notes. Disabled by default.
+    --note_model            auto|own|repository|sheetsage2|none, default auto. Which model makes the notes. auto takes
+                            the --segmentation_model file, else the model of --segmentation_model_repo, else
+                            SheetSage2 once it is downloaded (see --download_note_model), else none: the notes
+                            made without a model, from the word timing (or with --pitch_notes, from the pitch).
+                            Another choice wins over that order; when it is not set or not downloaded, the
+                            conversion says so and goes on as with auto. When the model cannot be used in the
+                            end (e.g. a repository without one), no other takes its place: the conversion keeps
+                            the notes it has. The models need the separated vocal.
+    --disable_second_pitch  Do not ask SheetSage2 for a second opinion on the note pitches. Enabled by default, but
+                            only runs once SheetSage2 is downloaded, and only on the notes of a segmentation model
+                            (--segmentation_model or --segmentation_model_repo): a note takes the pitch that the
+                            melody SheetSage2 writes down has there, in the octave nearest to the note. Not
+                            freestyle notes, notes the melody hardly covers, songs in which the two agree for less
+                            than half of the note time, and charts with the ptAKF refit (see docs/note-models.md).
+    --download_note_model   Download SheetSage2, a third-party model that writes down the melody of a song (2.8 GB),
+                            and exit. It is licensed CC BY-NC 4.0 (non-commercial use, with attribution): as
+                            long as you have not agreed to that, the option only shows the terms and downloads
+                            nothing, unless --accept_note_model_license is given as well. After a stopped download,
+                            the option goes on where it was. A conversion never downloads it.
+    --accept_note_model_license  The exact name of the licence you agree to, "CC BY-NC 4.0". Only
+                            with --download_note_model; the consent is kept for later downloads.
+    --remove_note_model     Delete the files of SheetSage2, also of an unfinished download, and exit.
     --pitch_context         off|balanced|strong, default balanced. With a segmentation model and a pitch context model
                             (--pitch_context_model): move single notes by up to two semitones, from the pitch that
                             was sung to the pitch a hand-made chart would write, judged from the note's pitch
@@ -884,6 +908,7 @@ When enabled, UltraSinger writes a `ultrasinger_parameter.info` file to the outp
 - LLM correction results and score breakdown
 - Whether a segmentation model was set and actually applied (`--segmentation_model`)
 - Whether the pitch context step ran and how many note pitches it moved (`--pitch_context`)
+- What the second opinion on the note pitches changed, and the credits of the downloadable note model when it was used (`--note_model`)
 
 ```commandline
 -i XYZ --write_settings_info
@@ -1239,7 +1264,7 @@ Both trained models (this one and the [pitch context model](#note-pitches-from-t
 -i XYZ --segmentation_model D:\Models\segmentation.pt
 ```
 
-GUI: Settings → Experimental Features → "Segmentation Model". Requires vocal separation; if the model file is missing or the step fails, the word-based notes are kept. With a model, the timing refinement (snapping note starts to audio onsets) and the GAP sweep (shifting all notes together to where the game scores them best) are skipped, because the model places note starts more precisely.
+GUI: Settings → Experimental Features → "Segmentation Model". Requires vocal separation; if the model file is missing or the step fails, the conversion keeps the notes it has. With a model, the timing refinement (snapping note starts to audio onsets) and the GAP sweep (shifting all notes together to where the game scores them best) are skipped, because the model places note starts more precisely.
 
 To share one model between computers, keep it in a (private) GitHub repository and let UltraSinger download it: `--segmentation_model_repo owner/repo[/path/model.pt]` (default file `segmentation.pt`) with the `ULTRASINGER_MODEL_TOKEN` environment variable (or `--segmentation_model_token <token>`) for private repositories. The model is cached locally and only downloaded again when it changed; a download is only kept when it arrived complete and loads as a model. GUI: "Model Repository" and "Repository Token" (stored in the system keyring).
 
@@ -1311,7 +1336,34 @@ With a [model repository](#model-based-note-segmentation---segmentation_model) (
 -i XYZ --segmentation_model_repo owner/models-repo
 ```
 
-GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and is the last one that changes pitches; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. When a model file that is set cannot be used, or anything else goes wrong, the conversion says so and keeps the note pitches as they are.
+GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and runs after all other steps that change pitches, except the second opinion of the [downloadable note model](#downloadable-note-model---note_model) (off with `--disable_second_pitch`), which follows it; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. When a model file that is set cannot be used, or anything else goes wrong, the conversion says so and keeps the note pitches as they are.
+
+#### Downloadable Note Model (`--note_model`)
+
+Without a segmentation model of your own you can download one that others trained: [SheetSage2](https://huggingface.co/m-a-p/SheetSage2), which listens to the whole song with the music encoder [MERT-v2](https://huggingface.co/m-a-p/MERT-v2-FullSong) and writes down its vocal melody. It has two uses:
+
+- **The notes themselves**, for users without a segmentation model: the lyrics are placed onto its notes as onto those of a [segmentation model](#model-based-note-segmentation---segmentation_model).
+- **A second opinion on the pitch**, for users with a segmentation model: that model finds the notes better, SheetSage2 knows more often which pitch a chart gives them. A note takes the pitch SheetSage2 hears there, in its own octave. Freestyle notes and notes the melody hardly covers stay as they are, and all notes do when the two melodies agree for less than half of the note time or the chart is made with the ptAKF refit (see the [detailed rules](docs/note-models.md#what-it-is-used-for)). Switch it off with `--disable_second_pitch`.
+
+On 100 songs with hand-made charts (share of the charted time):
+
+| | exactly on the pitch | within one semitone |
+|---|---|---|
+| Notes from the word timing | 53.5 % | 65.7 % |
+| Notes from SheetSage2 | 75.3 % | 83.1 % |
+| Own segmentation model (with pitch context) | 70.9 % | 82.0 % |
+| Own segmentation model, with the second opinion | 80.4 % | 83.3 % |
+
+Both works are licensed [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/): for non-commercial use, with attribution. They are not part of UltraSinger. Nothing is downloaded (2.8 GB) before you agree to the licence, a conversion never downloads them by itself, and every file is checked against its known checksum before it is used. A conversion takes about half a minute longer on a GPU with 4 GB of free memory, one to two minutes on a CPU.
+
+* 📄 **[Downloadable note model documentation](docs/note-models.md)**
+
+```commandline
+--download_note_model --accept_note_model_license "CC BY-NC 4.0"
+-i XYZ --note_model sheetsage2
+```
+
+GUI: Settings → "Note Models". **Manage...** opens the window with the download, the licence, the authors and the removal; "Notes From" and "Second Opinion on Pitch" can also be set for a single song.
 
 #### Chart Confidence (`--chart_confidence_model`)
 

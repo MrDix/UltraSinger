@@ -18,6 +18,13 @@ off, to compare charts with and without it.
 > The model is derived from your library — keep it private and outside this
 > repository. The training tool refuses to write into the repository.
 
+When the [downloadable note model](note-models.md) is installed, it gives a second
+opinion on the pitches after this step, unless `--disable_second_pitch` is given. It
+only changes notes where its melody covers them, none when the two melodies
+agree for less than half of the note time, and like this step it leaves freestyle
+notes and charts with the ptAKF refit alone
+([the rules](note-models.md#what-it-is-used-for)).
+
 ---
 
 ## Quick start
@@ -127,9 +134,10 @@ trained: one model file serves both.
 
 ## Where it runs
 
-The step is the last one that changes pitches: after the octave corrections,
-the pitch refinement and the optional split at vocal runs, before the golden
-notes, the chart and the game score. It compares the notes with the pitch
+The step runs after the octave corrections, the pitch refinement and the
+optional split at vocal runs, before the golden notes, the chart and the game
+score. Only the second opinion of the [downloadable note model](note-models.md)
+changes pitches after it (off with `--disable_second_pitch`). It compares the notes with the pitch
 track of the stem their pitches come from (the lead vocal when the
 [lead-vocal pitch](segmentation-model.md) is used, else the vocal stem).
 

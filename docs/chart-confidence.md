@@ -122,8 +122,8 @@ Both are also in the settings of a single song in the GUI.
 why it did nothing:
 
 - there is no model (no file is set and the repository has none),
-- the notes are not from a segmentation model (none is set, or its step fell
-  back to the word-based notes),
+- the notes are not from a segmentation model (none is set, or its step failed
+  and the conversion kept the notes it had),
 - the notes were refit to the games' pitch detection (`--ptakf_refit`, which
   the `score` chart style switches on): the estimator is trained on the notes
   of the segmentation model as the default chart style makes them,
