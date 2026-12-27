@@ -207,7 +207,7 @@ def test_the_pitch_context_does_not_run_on_its_notes(convert):
 
 def test_a_failure_as_the_source_keeps_the_word_based_notes(convert):
     _, printed, info, asked = convert(store.READY, melody=RuntimeError("x"))
-    assert asked.segment == [] and "keeping word-based notes" in printed
+    assert asked.segment == [] and "the conversion keeps the notes it has" in printed
     assert "SheetSage2 (not applied (word-based notes kept))" in info and "credits" not in info
 
 

@@ -2,7 +2,6 @@
 
 import importlib
 import json
-import re
 import subprocess
 import sys
 import time
@@ -418,34 +417,34 @@ def test_a_process_that_hangs_is_ended(worker, stems, monkeypatch):
         melody._run_model(*stems, "cpu")
 
 
-def test_the_process_gets_no_secrets(monkeypatch, stems, tmp_path):
-    from src.gui import ultrasinger_runner as runner
-    secrets = [runner.MODEL_TOKEN_ENV, runner.LLM_KEY_ENV, runner.REMOTE_STT_KEY_ENV,
-               runner.REMOTE_STT_GEMINI_KEY_ENV, runner.PO_TOKEN_ENV, "HF_TOKEN", "OTHER_API_KEY", "my_secret_value",
-               "DB_PASSWORD", "HTTPS_PROXY"]
-    for name in secrets:
+NEEDED = """PATH HOME LANG LC_ALL TMPDIR XDG_CACHE_HOME LD_LIBRARY_PATH DYLD_LIBRARY_PATH VIRTUAL_ENV PYTHONPATH
+    SYSTEMROOT WINDIR COMSPEC PATHEXT TEMP TMP USERPROFILE HOMEDRIVE HOMEPATH LOCALAPPDATA APPDATA PROGRAMDATA USERNAME
+    NUMBER_OF_PROCESSORS PROCESSOR_ARCHITECTURE CUDA_VISIBLE_DEVICES CUDA_PATH_V12_8 CUBLAS_WORKSPACE_CONFIG
+    NVIDIA_VISIBLE_DEVICES HIP_VISIBLE_DEVICES HSA_OVERRIDE_GFX_VERSION ROCR_VISIBLE_DEVICES ROCM_PATH
+    GPU_DEVICE_ORDINAL AMD_LOG_LEVEL PYTORCH_CUDA_ALLOC_CONF PYTORCH_ENABLE_MPS_FALLBACK OMP_NUM_THREADS
+    MKL_NUM_THREADS OPENBLAS_NUM_THREADS""".split()
+OTHERS = """HF_TOKEN ULTRASINGER_MODEL_TOKEN LLM_API_KEY DOCKER_AUTH_CONFIG SSH_AUTH_SOCK DATABASE_URL HTTPS_PROXY no_proxy
+    SOMETHING_UNKNOWN ULTRASINGER_ANYTHING PIP_INDEX_URL NETRC MY_PATH CUDA_API_KEY PYTHON_KEYRING_BACKEND
+    AMD_PASSWORD""".split()
+
+
+def test_the_process_only_gets_the_variables_it_needs(monkeypatch):
+    monkeypatch.setattr(melody.os, "environ", {name: f"value of {name}" for name in NEEDED + OTHERS})
+    env = melody._environment()
+    own = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"}
+    assert env == {name: f"value of {name}" for name in NEEDED} | own
+
+
+def test_what_the_process_really_sees(monkeypatch, stems):
+    for name in OTHERS:
         monkeypatch.setenv(name, "hidden-value")
-    monkeypatch.setenv("KEPT", "1")
+    monkeypatch.setenv("hsa_override_gfx_version" if sys.platform == "win32" else "HSA_OVERRIDE_GFX_VERSION", "11.0.0")
     seen = "import json, os, sys; json.dump({'notes': [dict(os.environ), sys.argv]}, open(sys.argv[4], 'w'))"
     monkeypatch.setattr(melody, "WORKER", ("-c", seen))
     env, argv = melody._run_model(*stems, "cpu")
     assert "hidden-value" not in json.dumps([env, argv])
-    assert env["KEPT"] == env["HF_HUB_OFFLINE"] == env["TRANSFORMERS_OFFLINE"] == "1"
+    assert env["HSA_OVERRIDE_GFX_VERSION"] == "11.0.0" and env["HF_HUB_OFFLINE"] == "1"
     assert argv[1:4] == [*stems, "cpu"]
-
-
-def test_every_secret_the_program_reads_has_a_name_that_is_left_out():
-    """A new variable for a secret must match melody.SECRET_NAMES."""
-    from src.gui import ultrasinger_runner as runner
-    from modules import repository
-    names = {value for name, value in vars(runner).items() if name.endswith("_ENV") and isinstance(value, str)}
-    names |= {repository.TOKEN_ENV}
-    # what the command line reads for its secret settings
-    source = (SRC / "UltraSinger.py").read_text(encoding="utf-8")
-    names |= set(re.findall(r"(?:api_key|token) or os\.environ\.get\(\s*\"(\w+)\"", source))
-    assert len(names) >= 5
-    for name in names:
-        assert any(part in name for part in melody.SECRET_NAMES), name
 
 
 def test_the_process_ends_when_the_conversion_is_killed(stems, tmp_path):

@@ -392,13 +392,19 @@ def test_a_consent_that_cannot_be_read_is_none(server, consent, monkeypatch, err
 
 @pytest.fixture
 def proxy():
-    """A server that notes which addresses it is asked to fetch, and refuses."""
+    """A server that notes which addresses it is asked to fetch, and refuses. As a proxy
+    for hub.invalid, it sends the client on to itself, without a proxy."""
     asked = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             asked.append((self.path, self.headers.get("Proxy-Authorization")))
-            self.send_error(403)
+            if not self.path.startswith("http://hub.invalid/"):
+                return self.send_error(403)
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/direct")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def log_message(self, *args):
             pass
@@ -423,6 +429,17 @@ def test_the_given_proxy_and_its_exceptions_are_used_not_those_of_the_environmen
     monkeypatch.setenv("no_proxy", "")
     store.download(proxies={"http": address, "https": address, "no": "other.host,127.0.0.1"})
     assert len(asked) == 1 and _downloaded()
+
+
+def test_a_redirect_past_the_proxy_does_not_get_its_password(server, consent, proxy, monkeypatch):
+    port, asked = proxy
+    monkeypatch.setattr(store, "HUB_URL", "http://hub.invalid")
+    address = f"http://user:secret@127.0.0.1:{port}"
+    with pytest.raises(store.StoreError, match="HTTP 403"):
+        store.download(proxies={"http": address, "https": address, "no": "127.0.0.1"})
+    (through, login), (direct, none) = asked
+    assert through.startswith("http://hub.invalid/") and login.startswith("Basic ")
+    assert (direct, none) == ("/direct", None)
 
 
 # ── The list of files ────────────────────────────────────────────────────

@@ -134,9 +134,10 @@ trained: one model file serves both.
 
 ## Where it runs
 
-The step is the last one that changes pitches: after the octave corrections,
-the pitch refinement and the optional split at vocal runs, before the golden
-notes, the chart and the game score. It compares the notes with the pitch
+The step runs after the octave corrections, the pitch refinement and the
+optional split at vocal runs, before the golden notes, the chart and the game
+score. Only the second opinion of the [downloadable note model](note-models.md)
+changes pitches after it (off with `--disable_second_pitch`). It compares the notes with the pitch
 track of the stem their pitches come from (the lead vocal when the
 [lead-vocal pitch](segmentation-model.md) is used, else the vocal stem).
 

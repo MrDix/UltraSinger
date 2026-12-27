@@ -45,12 +45,12 @@ that is there:
 1. your own model file (`--segmentation_model`),
 2. the model of your repository (`--segmentation_model_repo`),
 3. SheetSage2, once it is downloaded,
-4. none: the notes follow the word timing.
+4. none: the notes made without a model, from the word timing (or with `--pitch_notes`, from the pitch).
 
 `own`, `repository`, `sheetsage2` and `none` choose one of them. When it is not set or not
 downloaded, the conversion says so and goes on as with `auto`. A model that is set but cannot be
-loaded (a repository without one, a damaged file) is not replaced by another: the notes then
-follow the word timing. The lyrics are placed onto SheetSage2's notes as onto
+loaded (a repository without one, a damaged file) is not replaced by another: the conversion keeps
+the notes it has. The lyrics are placed onto SheetSage2's notes as onto
 those of a segmentation model. SheetSage2 already writes the pitches of a chart, so the
 [pitch context](pitch-context-model.md) step does not run on its notes, and the
 [chart confidence](chart-confidence.md) is not estimated: its estimator knows the notes of a
@@ -105,12 +105,14 @@ repository. To keep anything unexpected from running:
   repository, its size and its SHA-256. A file that differs is refused and deleted while downloading.
 - Before every use, all files are checked against that list again. The Python code is run from exactly the
   bytes that were checked, without a copy in any other folder.
-- The model runs in a process of its own, with the model libraries switched to offline. That process is
-  started without the access tokens, API keys and passwords in the environment of the conversion (all
-  variables with a telling name, such as `..._TOKEN` or `..._KEY`, are left out), and ends with the
-  conversion.
-- **This is no sandbox.** The code still runs with your rights: it could read your files and use the
-  network. What protects you is that only the listed files run.
+- The model runs in a process of its own, with the model libraries switched to offline, which ends with
+  the conversion. Of the environment variables, it only gets those on a fixed list of names and beginnings of
+  names (`ENVIRONMENT` and `ENVIRONMENT_PREFIXES` in `src/modules/note_models/melody.py`): what the system,
+  Python, the GPU and the math libraries need. Any other variable is left out, among them the access tokens
+  and API keys that the GUI hands to the conversion, and so is one on the list whose name looks like a
+  secret (such as `..._TOKEN` or `..._KEY`).
+- **This is no sandbox.** The code still runs with your rights: it could read your files (also those in
+  which programs keep passwords) and use the network. What protects you is that only the listed files run.
 - The weights and the configuration are checked in the same way before they are loaded, and hold no
   code: the weights are safetensors files (numbers only), the configuration is JSON (names and numbers).
 - A newer version of the model is not picked up by itself; it takes a new version of UltraSinger, whose

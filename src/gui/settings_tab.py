@@ -186,7 +186,7 @@ _NOTE_MODEL_TEXTS = {
     note_model_choice.OWN: "Segmentation Model file",
     note_model_choice.REPOSITORY: "Model Repository",
     note_model_choice.DOWNLOADED: "SheetSage2",
-    note_model_choice.NONE: "None (notes follow the words)",
+    note_model_choice.NONE: "None (notes without a model)",
 }
 
 # Download limits of a video link: (shown text, config value), 0 = no limit
@@ -1008,7 +1008,7 @@ class ConversionSettingsForm(QWidget):
             "onto these notes. Train your own model on your UltraStar song library "
             "with Train... next to this field on the Settings page or with "
             "tools/train_segmentation.py (see docs/segmentation-model.md). "
-            "Leave empty to keep notes that follow the word timing."
+            "Leave empty for notes made without a model of your own."
         )
         self._segmentation_model = QLineEdit()
         self._segmentation_model.setPlaceholderText("Optional: trained model file (.pt)")
@@ -2128,8 +2128,10 @@ class ConversionSettingsForm(QWidget):
             "Notes From", self._note_model,
             "Which model finds the notes in the separated vocal. 'Automatic' (default) takes your own "
             "Segmentation Model file, else the model of the Model Repository, else SheetSage2 once it is "
-            "downloaded, else none: the notes then follow the word timing. Another choice wins over that "
-            "order; when it is not set or not downloaded, the conversion says so and goes on as with 'Automatic'. "
+            "downloaded, else none: the notes made without a model, from the word timing (or with "
+            "'Pitch-Based Notes', from the pitch). Another choice wins over that order; "
+            "when it is not set or not downloaded, the conversion says so and goes on as with 'Automatic'. "
+            "When a model that is set cannot be loaded, the conversion keeps the notes it has. "
             "SheetSage2 is a third-party model that writes down the melody of the whole song; a model "
             "trained on your own library finds the note starts better.",
             reset_callback=lambda: self._set_note_model(_DEFAULTS["note_model"]))

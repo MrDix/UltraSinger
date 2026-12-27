@@ -33,10 +33,21 @@ SRC = Path(__file__).resolve().parents[2]
 WORKER = ("-m", "modules.note_models.sheetsage2")
 # Only for a run that hangs: a long song on a slow CPU takes minutes
 TIMEOUT_S = 60 * 60
-# Variables the model's process does not get, by a part of their name. That covers all the secrets the
-# GUI hands to a conversion and the command line reads (the tests check it) and most of
-# other programs; the proxies as well, their addresses can hold a password.
-SECRET_NAMES = ("TOKEN", "KEY", "SECRET", "PASS", "CREDENTIAL", "COOKIE", "_PROXY")
+# The only environment variables the model's process gets: these names ...
+ENVIRONMENT = frozenset("""
+    PATH HOME USER LOGNAME USERNAME LANG LANGUAGE TZ TMPDIR TEMP TMP XDG_CACHE_HOME
+    LD_LIBRARY_PATH LD_PRELOAD VIRTUAL_ENV CONDA_PREFIX
+    SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PATHEXT OS USERPROFILE HOMEDRIVE HOMEPATH LOCALAPPDATA APPDATA
+    PROGRAMDATA ALLUSERSPROFILE PROGRAMFILES PROGRAMFILES(X86) PROGRAMW6432 NUMBER_OF_PROCESSORS
+""".split())
+# ... and those that begin like this (the language, Python and PyTorch, the GPU's driver and
+# libraries, the threads of the math libraries) ...
+ENVIRONMENT_PREFIXES = (
+    "LC_", "PROCESSOR_", "PYTHON", "PYTORCH_", "TORCH_", "DYLD_",
+    "CUDA_", "CUBLAS_", "NVIDIA_", "HIP_", "HSA_", "ROCR_", "ROCM_", "ROC_", "ROCBLAS_", "MIOPEN_", "AMD_", "GPU_",
+    "OMP_", "GOMP_", "KMP_", "MKL_", "OPENBLAS_", "BLIS_", "VECLIB_", "NUMEXPR_")
+# ... unless the name looks like a secret
+SECRET_NAMES = ("TOKEN", "KEY", "SECRET", "PASS", "CREDENTIAL", "AUTH", "COOKIE", "_PROXY")
 
 
 @dataclass_json
@@ -114,9 +125,11 @@ def _device(force_cpu: bool) -> str:
 
 
 def _environment() -> dict[str, str]:
-    """The environment of the model's process: this one's without the secrets, the model hub offline."""
+    """The environment of the model's process: what it needs of this one's, and the model hub offline."""
+    # (on Windows, where the case of a name does not matter, os.environ has them all in capitals)
     env = {name: value for name, value in os.environ.items()
-           if not any(part in name.upper() for part in SECRET_NAMES)}
+           if (name in ENVIRONMENT or name.startswith(ENVIRONMENT_PREFIXES))
+           and not any(part in name.upper() for part in SECRET_NAMES)}
     return env | {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"}
 
 

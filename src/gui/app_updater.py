@@ -22,6 +22,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from modules import proxy_setup
+
 logger = logging.getLogger(__name__)
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -186,6 +188,8 @@ def start_update(root: Path | None = None, restart: bool = True) -> bool:
     env.pop(RESTART_ENV, None)  # only this call decides on a restart
     if restart and not network:
         env[RESTART_ENV] = "1"
+        # (never empty: "none" is an answer as well)
+        env[proxy_setup.USER_NO_PROXY_ENV] = proxy_setup.USER_NO_PROXY or ","
     # The GUI's own Python environment must not leak into the update's uv calls
     for name in ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH"):
         env.pop(name, None)

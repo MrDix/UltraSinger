@@ -165,10 +165,11 @@ def print_help() -> None:
     --note_model            auto|own|repository|sheetsage2|none, default auto. Which model makes the notes. auto takes
                             the --segmentation_model file, else the model of --segmentation_model_repo, else
                             SheetSage2 once it is downloaded (see --download_note_model), else none: the notes
-                            follow the word timing. Another choice wins over that order; when it is not set or
-                            not downloaded, the conversion says so and goes on as with auto. A model that is set
-                            but cannot be loaded (e.g. a repository without one) is not replaced by another: the
-                            notes then follow the word timing.
+                            made without a model, from the word timing (or with --pitch_notes, from the pitch).
+                            Another choice wins over that order; when it is not set or not downloaded, the
+                            conversion says so and goes on as with auto. A model that is set but cannot be
+                            loaded (e.g. a repository without one) is not replaced by another: the conversion
+                            keeps the notes it has.
     --disable_second_pitch  Do not ask SheetSage2 for a second opinion on the note pitches. Enabled by default, but
                             only runs once SheetSage2 is downloaded, and with a segmentation model: a note takes
                             the pitch that the melody SheetSage2 writes down has there, in the octave of the

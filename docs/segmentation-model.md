@@ -263,7 +263,7 @@ on the validation songs.
 * The model sees the vocal exactly as the pipeline separates it. Train and
   convert with the same separation model (the default is Mel-Band-Roformer).
 * If the model file is missing, no vocal separation is available, or the step
-  fails, UltraSinger keeps the word-based notes and prints a warning. The
+  fails, UltraSinger keeps the notes it has and prints a warning. The
   settings info file shows whether the model was applied.
 * Pitch-change splitting, syllable merging, the timing refinement (which
   snaps note starts to audio onsets) and the GAP sweep (which shifts all notes

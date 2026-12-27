@@ -379,10 +379,11 @@ _Not all options working now!_
     --note_model            auto|own|repository|sheetsage2|none, default auto. Which model makes the notes. auto takes
                             the --segmentation_model file, else the model of --segmentation_model_repo, else
                             SheetSage2 once it is downloaded (see --download_note_model), else none: the notes
-                            follow the word timing. Another choice wins over that order; when it is not set or
-                            not downloaded, the conversion says so and goes on as with auto. A model that is set
-                            but cannot be loaded (e.g. a repository without one) is not replaced by another: the
-                            notes then follow the word timing.
+                            made without a model, from the word timing (or with --pitch_notes, from the pitch).
+                            Another choice wins over that order; when it is not set or not downloaded, the
+                            conversion says so and goes on as with auto. A model that is set but cannot be
+                            loaded (e.g. a repository without one) is not replaced by another: the conversion
+                            keeps the notes it has.
     --disable_second_pitch  Do not ask SheetSage2 for a second opinion on the note pitches. Enabled by default, but
                             only runs once SheetSage2 is downloaded, and with a segmentation model: a note takes
                             the pitch that the melody SheetSage2 writes down has there, in the octave of the
@@ -1263,7 +1264,7 @@ Both trained models (this one and the [pitch context model](#note-pitches-from-t
 -i XYZ --segmentation_model D:\Models\segmentation.pt
 ```
 
-GUI: Settings → Experimental Features → "Segmentation Model". Requires vocal separation; if the model file is missing or the step fails, the word-based notes are kept. With a model, the timing refinement (snapping note starts to audio onsets) and the GAP sweep (shifting all notes together to where the game scores them best) are skipped, because the model places note starts more precisely.
+GUI: Settings → Experimental Features → "Segmentation Model". Requires vocal separation; if the model file is missing or the step fails, the conversion keeps the notes it has. With a model, the timing refinement (snapping note starts to audio onsets) and the GAP sweep (shifting all notes together to where the game scores them best) are skipped, because the model places note starts more precisely.
 
 To share one model between computers, keep it in a (private) GitHub repository and let UltraSinger download it: `--segmentation_model_repo owner/repo[/path/model.pt]` (default file `segmentation.pt`) with the `ULTRASINGER_MODEL_TOKEN` environment variable (or `--segmentation_model_token <token>`) for private repositories. The model is cached locally and only downloaded again when it changed; a download is only kept when it arrived complete and loads as a model. GUI: "Model Repository" and "Repository Token" (stored in the system keyring).
 
@@ -1335,7 +1336,7 @@ With a [model repository](#model-based-note-segmentation---segmentation_model) (
 -i XYZ --segmentation_model_repo owner/models-repo
 ```
 
-GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and is the last one that changes pitches; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. When a model file that is set cannot be used, or anything else goes wrong, the conversion says so and keeps the note pitches as they are.
+GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and runs after all other steps that change pitches, except the second opinion of the [downloadable note model](#downloadable-note-model---note_model) (off with `--disable_second_pitch`), which follows it; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. When a model file that is set cannot be used, or anything else goes wrong, the conversion says so and keeps the note pitches as they are.
 
 #### Downloadable Note Model (`--note_model`)
 

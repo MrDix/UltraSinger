@@ -269,7 +269,8 @@ class _Proxies(urllib.request.ProxyHandler):
         user, _, host = parts.netloc.rpartition("@")
         if user:
             login = base64.b64encode(urllib.parse.unquote(user).encode()).decode("ascii")
-            req.add_header("Proxy-authorization", f"Basic {login}")
+            # (not kept for a redirect, which can lead past the proxy)
+            req.add_unredirected_header("Proxy-authorization", f"Basic {login}")
         req.set_proxy(host, parts.scheme)
         return None  # (the next handler makes the connection)
 

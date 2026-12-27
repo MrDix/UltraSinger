@@ -26,6 +26,13 @@ from __future__ import annotations
 
 import os
 
+# The user's own exceptions: read when this module is loaded, before its functions write
+# those of the GUI's settings into the environment. A GUI that the update starts again
+# inherits that environment, and gets them in a variable of their own.
+USER_NO_PROXY_ENV = "ULTRASINGER_USER_NO_PROXY"
+USER_NO_PROXY = (os.environ.pop(USER_NO_PROXY_ENV, None)
+                 or os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or "")
+
 _LOOPBACK_ENTRIES = ("localhost", "127.0.0.1", "::1")
 _PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy")
 

@@ -277,7 +277,7 @@ def run() -> tuple[str, Score, Score]:
     elif note_model.source == note_model_choice.DOWNLOADED:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Notes from {note_model_entry.TITLE}')}")
     elif settings.note_model == note_model_choice.NONE:
-        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Notes follow the word timing (no note model)')}")
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('No note model')}")
     if (settings.pitch_context != PITCH_CONTEXT_OFF and not _pitch_context_cannot_apply()
             and not _pitch_context_model_optional()):  # (told once the repository had the model)
         _print_pitch_context_option()
@@ -925,7 +925,7 @@ def run() -> tuple[str, Score, Score]:
         # the model from the configured repository.
         model_path = settings.segmentation_model if note_model.source == note_model_choice.OWN else None
         if note_model.source == note_model_choice.DOWNLOADED:
-            melody = _melody_of_song(process_data, "keeping word-based notes")
+            melody = _melody_of_song(process_data, "the conversion keeps the notes it has")
         elif note_model.source == note_model_choice.REPOSITORY:
             from modules.Segmentation.model_source import fetch_model
             model_path = fetch_model(settings.segmentation_model_repo, settings.segmentation_model_token)
@@ -1209,10 +1209,10 @@ def run() -> tuple[str, Score, Score]:
 
     # Note pitches from their musical context — a trained model moves single
     # notes of the segmentation model by up to two semitones, from the pitch
-    # that was sung to the pitch a hand-made chart would write. The last step
-    # that changes pitches: after the octave steps, the refinement and the
-    # split at vocal runs, before the golden notes, the chart and the game
-    # score. "balanced" by default; without its model nothing happens.
+    # that was sung to the pitch a hand-made chart would write. After the
+    # octave steps, the refinement and the split at vocal runs; only the second
+    # opinion below changes pitches after it. "balanced" by default; without
+    # its model nothing happens.
     pitch_context_result = None
     midis_before_context = segment_midis(process_data.midi_segments)
     if settings.pitch_context != PITCH_CONTEXT_OFF:
@@ -1445,7 +1445,7 @@ def _note_model_name(source: str) -> str:
         note_model_choice.OWN: "the notes come from the segmentation model file",
         note_model_choice.REPOSITORY: "the notes come from the segmentation model of the repository",
         note_model_choice.DOWNLOADED: f"the notes come from {note_model_entry.TITLE}",
-        note_model_choice.NONE: "the notes follow the word timing",
+        note_model_choice.NONE: "the notes are made without a model",
     }[source]
 
 
@@ -1558,7 +1558,7 @@ def _pitch_context_cannot_apply() -> str | None:
     if not (settings.segmentation_model or settings.segmentation_model_repo):
         return "no segmentation model is set"
     if settings.note_model == note_model_choice.NONE:
-        return "the notes follow the word timing"
+        return "the notes are made without a model"
     return None if _pitch_context_model_name() else "no pitch context model is set"
 
 

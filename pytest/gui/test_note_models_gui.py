@@ -1,8 +1,11 @@
 """The Note Models card, the window of the downloadable model and its consent, the runner and the queue file."""
 
 import os
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
@@ -13,12 +16,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
 
-from modules.note_models import choice, entry, store
+from modules import proxy_setup
+from modules.note_models import choice, entry, melody, store
 from src.gui import note_models_dialog, queue_file
 from src.gui.config import _DEFAULTS
 from src.gui.note_models_dialog import ConsentDialog, NoteModelsWindow, proxies_of
 from src.gui.settings_dialog import PerSongSettingsDialog, ReadOnlySettingsDialog
 from src.gui.settings_tab import ConversionSettingsForm
+from src.gui import ultrasinger_runner
 from src.gui.ultrasinger_runner import UltraSingerRunner
 from src.UltraSinger import init_settings
 
@@ -201,7 +206,8 @@ def test_without_the_consent_nothing_is_downloaded(window):
     assert not shown.is_running and not store.has_consent()
 
 
-def test_a_download_with_progress(window, state):
+def test_a_download_with_progress(window, state, monkeypatch):
+    monkeypatch.setattr(proxy_setup, "USER_NO_PROXY", ".own")
     go, called = threading.Event(), []
 
     def download(progress, cancelled, proxies):
@@ -225,7 +231,7 @@ def test_a_download_with_progress(window, state):
     assert shown.is_running
     go.set()
     _until(lambda: not shown.is_running)
-    assert called == [{"http": "http://p:1", "https": "http://p:1", "no": "localhost,127.0.0.1,.hub"}]
+    assert called == [{"http": "http://p:1", "https": "http://p:1", "no": ".own,.hub,localhost,127.0.0.1,::1"}]
     assert changed == [True] and ended == ["SheetSage2 is downloaded."]
     assert shown._status.text().startswith("Downloaded and ready")
 
@@ -294,3 +300,36 @@ def test_proxies():
     assert proxies_of({"proxy_mode": "system", "proxy_url": "http://p:1"}) is None
     assert proxies_of({"proxy_mode": "manual", "proxy_url": ""}) is None
     assert proxies_of({"proxy_mode": "none"}) == {}
+
+
+def test_the_exceptions_are_the_users_own_and_those_shown_now(monkeypatch):
+    # (what the GUI wrote into its environment when it started is neither)
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.setenv(name, ".own,.removed-since")
+    monkeypatch.setattr(proxy_setup, "USER_NO_PROXY", ".own")
+    config = {"proxy_mode": "manual", "proxy_url": "http://p:1"}
+    assert proxies_of(config)["no"] == ".own,localhost,127.0.0.1,::1"
+    assert proxies_of({**config, "proxy_no_proxy": ".new, .own"})["no"] == ".own,.new,localhost,127.0.0.1,::1"
+
+
+@pytest.mark.parametrize("before", [
+    {"NO_PROXY": ".own"},
+    # A GUI that the update started again inherits what the one before wrote
+    {"NO_PROXY": ".own,.removed-since", "no_proxy": ".own,.removed-since", "ULTRASINGER_USER_NO_PROXY": ".own"}])
+def test_the_users_own_exceptions_are_read_before_the_gui_writes_its_own(before):
+    code = ("import os; from modules import proxy_setup\n"
+            "proxy_setup.apply_proxy_config({'proxy_mode': 'manual', 'proxy_url': 'http://p:1', 'proxy_no_proxy': '.gui'})\n"
+            "print(proxy_setup.USER_NO_PROXY, '.gui' in os.environ['NO_PROXY'], 'ULTRASINGER_USER_NO_PROXY' in os.environ)")
+    env = {name: value for name, value in os.environ.items() if name.lower() != "no_proxy"}
+    out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[2] / "src", env=env | before,
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == [".own", "True", "False"], out.stderr
+
+
+def test_the_secrets_the_gui_hands_to_a_conversion_do_not_reach_the_model(monkeypatch):
+    names = [value for name, value in vars(ultrasinger_runner).items()
+             if name.endswith("_ENV") and isinstance(value, str)]
+    assert len(names) >= 5
+    for name in names:
+        monkeypatch.setenv(name, "hidden-value")
+    assert "hidden-value" not in melody._environment().values()

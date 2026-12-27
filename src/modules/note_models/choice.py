@@ -29,7 +29,7 @@ def choose(wanted: str, own_file: str | None, repository: str | None) -> NoteMod
     """The source of the notes for the setting ``wanted``.
 
     ``auto``: the user's own file, else the model of the repository, else the
-    downloaded model, else none (notes that follow the words). A choice that is
+    downloaded model, else none (notes made without a model). A choice that is
     not there falls back to ``auto``, and the result says why. That files of
     the downloadable model lie there without a consent is told as well; that it
     is not downloaded is no message in ``auto``.

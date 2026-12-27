@@ -178,6 +178,7 @@ class TestStartUpdate:
         assert kwargs["cwd"] == str(tmp_path)
         assert kwargs["creationflags"] == up._CREATE_NEW_CONSOLE
         assert kwargs["env"][up.RESTART_ENV] == "1"
+        assert kwargs["env"][up.proxy_setup.USER_NO_PROXY_ENV] == (up.proxy_setup.USER_NO_PROXY or ",")
         # The GUI's environment does not reach the update's uv calls
         assert "VIRTUAL_ENV" not in kwargs["env"]
         assert up.RESTART_ENV not in os.environ
