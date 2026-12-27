@@ -5,6 +5,9 @@ word (or syllable) becomes a note, which is then split where the pitch changes.
 Where words are mistimed, missing or not sung as written, the notes end up in the
 wrong place.
 
+Without a model of your own you can download one that others trained, see
+[downloadable note model](note-models.md).
+
 With `--segmentation_model`, a small neural network looks at the **separated
 vocal** instead and predicts, frame by frame (16 ms):
 

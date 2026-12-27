@@ -162,6 +162,23 @@ def print_help() -> None:
                             A local --segmentation_model file is used in its place. The same repository
                             serves the pitch context model (pitch_context.npz in its root, see
                             --pitch_context_model_repo) and the plugins (see --repository_plugins).
+    --note_model            auto|own|repository|sheetsage2|none, default auto. Which model makes the notes. auto takes
+                            the --segmentation_model file, else the model of --segmentation_model_repo, else
+                            SheetSage2 once it is downloaded (see --download_note_model), else none: the notes
+                            follow the word timing. Another choice wins over that order; when it is not there,
+                            the conversion says so and goes on as with auto.
+    --disable_second_pitch  Do not ask SheetSage2 for a second opinion on the note pitches. Enabled by default, but
+                            only runs once SheetSage2 is downloaded: with a segmentation model, each note takes
+                            the pitch that the melody SheetSage2 writes down has there, in the octave of the note
+                            (see docs/note-models.md).
+    --download_note_model   Download SheetSage2, a third-party model that writes down the melody of a song (2.8 GB),
+                            and exit. It is licensed CC BY-NC 4.0 (non-commercial use, with attribution): the
+                            first time, the option shows the terms and downloads nothing until
+                            --accept_note_model_license is given as well. A stopped download goes on where it was.
+                            A conversion never downloads it.
+    --accept_note_model_license  The name of the licence you agree to, "CC BY-NC 4.0". Only with
+                            --download_note_model.
+    --remove_note_model     Delete the downloaded SheetSage2 and exit.
     --segmentation_model_token  Access token for a private model repository (read access to its contents).
                             Can also be given as ULTRASINGER_MODEL_TOKEN environment variable, which keeps
                             it out of the process list. Used for all downloads from the repository.

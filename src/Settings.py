@@ -51,6 +51,8 @@ class Settings:
     pitch_notes = False  # Generate notes from pitch contour instead of word timing
     segmentation_model = None  # Path to a trained note segmentation model (.pt, see tools/train_segmentation.py); None = word-based notes
     segmentation_model_repo = None  # GitHub repository "owner/repo[/path]" to download the model from (cached locally); used when segmentation_model is not set. Its repository is also the one of the pitch context model and of the plugins
+    note_model = "auto"  # auto|own|repository|sheetsage2|none: where the notes come from; auto = segmentation_model, else segmentation_model_repo, else the downloaded SheetSage2 (see modules.note_models), else the word timing
+    second_pitch = True  # With a segmentation model and SheetSage2 downloaded: give its notes the pitch SheetSage2 hears (nothing happens without the download)
     segmentation_model_token = None  # Access token for a private model repository, or set ULTRASINGER_MODEL_TOKEN env var
     repository_plugins = False  # Download the plugins folder of the model repository and load its plugins (code that runs on this computer; only for a repository the user controls)
     notes_without_lyrics = True  # With a segmentation model: notes in a gap of the lyrics may stay without lyrics (freestyle "~" notes in lines of their own) instead of pulling the next word onto them

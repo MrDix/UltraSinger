@@ -18,6 +18,9 @@ off, to compare charts with and without it.
 > The model is derived from your library — keep it private and outside this
 > repository. The training tool refuses to write into the repository.
 
+When the [downloadable note model](note-models.md) is installed, it gives a second
+opinion on the pitches after this step.
+
 ---
 
 ## Quick start
