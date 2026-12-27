@@ -328,6 +328,30 @@ def test_remove_deletes_every_revision_and_keeps_the_consent(server, consent):
     store.remove()  # nothing there: no error
 
 
+def test_a_new_revision_replaces_the_old_one(server, consent, monkeypatch, tmp_path):
+    store.download()
+    old = store.model_dir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "file").write_bytes(b"x")
+    link = old.with_name("link")
+    if sys.platform == "win32":  # (a junction needs no special rights)
+        import _winapi
+        _winapi.CreateJunction(str(elsewhere), str(link))
+    else:
+        link.symlink_to(elsewhere, target_is_directory=True)
+    monkeypatch.setattr(entry, "REVISION", "next")
+    assert store.state() == store.MISSING  # not "unfinished"
+    server.mode = "missing"
+    with pytest.raises(store.StoreError):
+        store.download()
+    assert old.is_dir() and store.state() == store.UNFINISHED  # only a complete download replaces it
+    server.mode = ""
+    store.download()
+    assert store.state() == store.READY and _downloaded() and not old.exists()
+    assert (elsewhere / "file").read_bytes() == b"x" and link.exists()
+
+
 # ── The list of files ────────────────────────────────────────────────────
 
 

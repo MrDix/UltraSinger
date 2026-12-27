@@ -130,7 +130,7 @@ def state() -> str:
     folder = model_dir()
     if not (folder / INSTALLED_FILE_NAME).is_file() or not all(
             _has_size(folder / file.target, file.size) for file in entry.FILES):
-        return UNFINISHED if _root().is_dir() else MISSING
+        return UNFINISHED if folder.is_dir() else MISSING
     return READY if has_consent() else NO_CONSENT
 
 
@@ -222,6 +222,9 @@ def download(progress: Callable[[int], None] = lambda done: None, cancelled: Cal
                 progress(done)
             _write_json(folder / INSTALLED_FILE_NAME, {
                 "revision": entry.REVISION, "files": {file.target: file.sha256 for file in entry.FILES}})
+            for other in _root().iterdir():  # older revisions (never what a link leads to)
+                if other != folder and other.is_dir() and not (other.is_symlink() or other.is_junction()):
+                    shutil.rmtree(other, ignore_errors=True)
     except LockTimeout as e:
         raise StoreError(f"{entry.TITLE} is being downloaded or deleted already") from e
     except urllib.error.HTTPError as e:

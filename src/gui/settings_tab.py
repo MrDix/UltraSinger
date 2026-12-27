@@ -30,6 +30,8 @@ from PySide6.QtWidgets import (
 import importlib.metadata
 from pathlib import Path
 
+from modules.note_models import choice as note_model_choice
+
 from .config import (
     _DEFAULTS, clean_title_note, limit_setting, octave_consistency_choice, remote_stt_provider_choice,
 )
@@ -178,14 +180,14 @@ _PITCH_CONTEXT_CHOICES = (
     ("Strong", "strong"),
 )
 
-# "Notes From" choices: (shown text, config value)
-_NOTE_MODEL_CHOICES = (
-    ("Automatic", "auto"),
-    ("Segmentation Model file", "own"),
-    ("Model Repository", "repository"),
-    ("SheetSage2", "sheetsage2"),
-    ("None (notes follow the words)", "none"),
-)
+# The shown texts of the "Notes From" choices
+_NOTE_MODEL_TEXTS = {
+    note_model_choice.AUTO: "Automatic",
+    note_model_choice.OWN: "Segmentation Model file",
+    note_model_choice.REPOSITORY: "Model Repository",
+    note_model_choice.DOWNLOADED: "SheetSage2",
+    note_model_choice.NONE: "None (notes follow the words)",
+}
 
 # Download limits of a video link: (shown text, config value), 0 = no limit
 _DOWNLOAD_RATE_LIMIT_CHOICES = (
@@ -2119,8 +2121,8 @@ class ConversionSettingsForm(QWidget):
 
         card = SettingsCard("Note Models")
         self._note_model = _NoScrollComboBox()
-        for text, value in _NOTE_MODEL_CHOICES:
-            self._note_model.addItem(text, value)
+        for value in note_model_choice.NOTE_MODEL_CHOICES:
+            self._note_model.addItem(_NOTE_MODEL_TEXTS[value], value)
         self._set_note_model(self._config.get("note_model"))
         card.add_row(
             "Notes From", self._note_model,
@@ -2177,7 +2179,7 @@ class ConversionSettingsForm(QWidget):
             store.NO_CONSENT: "Downloaded, but the licence is not accepted",
             store.READY: "Downloaded and ready",
         }[now])
-        index = self._note_model.findData("sheetsage2")
+        index = self._note_model.findData(note_model_choice.DOWNLOADED)
         ready = now == store.READY
         self._note_model.setItemText(index, "SheetSage2" if ready else "SheetSage2 (not downloaded)"
                                      if now == store.MISSING else "SheetSage2 (not ready)")

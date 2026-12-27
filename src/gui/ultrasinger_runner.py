@@ -9,6 +9,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
+from modules.note_models.choice import NOTE_MODEL_CHOICES
+
 from .config import (
     _DEFAULTS, LIMIT_SETTINGS, clean_title_note, limit_setting, octave_consistency_choice, remote_stt_provider_choice,
 )
@@ -20,9 +22,7 @@ from .venv_python import venv_python, with_venv
 logger = logging.getLogger(__name__)
 
 PITCH_CONTEXT_DEFAULT = _DEFAULTS["pitch_context"]
-# (as modules.note_models.choice.NOTE_MODEL_CHOICES)
 NOTE_MODEL_DEFAULT = _DEFAULTS["note_model"]
-NOTE_MODEL_CHOICES = ("auto", "own", "repository", "sheetsage2", "none")
 
 _IS_WINDOWS = sys.platform == "win32"
 

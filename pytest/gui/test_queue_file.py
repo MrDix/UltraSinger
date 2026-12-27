@@ -574,8 +574,10 @@ class TestStepsWithAModelOfTheRepository:
     """The model repository is asked with the user's access token: an imported file must
     not switch on a step that does so and that the user has switched off."""
 
-    OFF = {"disable_singing_aligner": True, "disable_chart_confidence": True, "pitch_context": "off"}
-    ON = {"disable_singing_aligner": False, "disable_chart_confidence": False, "pitch_context": "strong"}
+    OFF = {"disable_singing_aligner": True, "disable_chart_confidence": True, "pitch_context": "off",
+           "note_model": "none", "disable_second_pitch": True}
+    ON = {"disable_singing_aligner": False, "disable_chart_confidence": False, "pitch_context": "strong",
+          "note_model": "sheetsage2", "disable_second_pitch": False}
 
     def _merged(self, tmp_path, own, song, imported):
         """The configuration a song is converted with, as the queue manager makes it."""
@@ -588,7 +590,7 @@ class TestStepsWithAModelOfTheRepository:
     def test_an_import_does_not_switch_them_on(self, tmp_path):
         merged, problems = self._merged(tmp_path, self.OFF, self.ON, imported=True)
         assert merged == self.OFF
-        assert len(problems) == 3 and all("may only switch this step off" in p for p in problems)
+        assert len(problems) == len(self.OFF) and all("may only switch this step off" in p for p in problems)
 
     def test_an_import_switches_them_off(self, tmp_path):
         assert self._merged(tmp_path, self.ON, self.OFF, imported=True) == (self.OFF, [])

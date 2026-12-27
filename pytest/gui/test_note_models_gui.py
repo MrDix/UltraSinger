@@ -19,7 +19,7 @@ from src.gui.config import _DEFAULTS
 from src.gui.note_models_dialog import ConsentDialog, NoteModelsWindow, proxies_of
 from src.gui.settings_dialog import PerSongSettingsDialog, ReadOnlySettingsDialog
 from src.gui.settings_tab import ConversionSettingsForm
-from src.gui.ultrasinger_runner import NOTE_MODEL_CHOICES, UltraSingerRunner
+from src.gui.ultrasinger_runner import UltraSingerRunner
 from src.UltraSinger import init_settings
 
 _app = QApplication.instance() or QApplication([])
@@ -62,12 +62,6 @@ def test_round_trip_to_the_conversion(state, value):
         assert (settings.note_model, settings.second_pitch) == (value, False)
     finally:
         init_settings(["-i", "test.mp3"])
-
-
-def test_the_choices_are_those_of_the_conversion():
-    form = ConversionSettingsForm({})
-    values = tuple(form._note_model.itemData(i) for i in range(form._note_model.count()))
-    assert values == choice.NOTE_MODEL_CHOICES == NOTE_MODEL_CHOICES == queue_file._IMPORT_VALUES["note_model"]
 
 
 def test_an_unknown_value_is_the_default():
@@ -149,6 +143,7 @@ def test_an_imported_queue_file_can_only_switch_the_models_off():
         assert check("note_model", value, imported=True) == (None, ANY)
     assert check("note_model", "none", imported=True) == ("none", None)
     assert check("disable_second_pitch", True, imported=True) == (True, None)
+    assert check("disable_second_pitch", False, imported=True) == (None, ANY)
     for key in ("download_note_model", "accept_note_model_license", "model_consents"):
         assert check(key, "CC BY-NC 4.0", imported=True) == (None, ANY)
 

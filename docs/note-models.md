@@ -35,7 +35,7 @@ set); your consent is in `~/.ultrasinger/model_consents.json`. **Delete** (`--re
 removes the files.
 
 A conversion never downloads the model, and an imported queue file cannot make it: such a file
-may only switch the note models off.
+may only switch the note models and the second opinion off.
 
 ## What it is used for
 
@@ -104,7 +104,8 @@ repository. To keep anything unexpected from running:
 - Before every use, all files are checked against that list again. The Python code is run from exactly the
   bytes that were checked, without a copy in any other folder. The model libraries are switched to
   offline meanwhile.
-- The weights are safetensors files, which hold numbers only.
+- The weights and the configuration are checked in the same way before they are loaded, and hold no
+  code: the weights are safetensors files (numbers only), the configuration is JSON (names and numbers).
 - A newer version of the model is not picked up by itself; it takes a new version of UltraSinger, whose
   list names it.
 
