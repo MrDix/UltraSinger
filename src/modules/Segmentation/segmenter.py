@@ -139,11 +139,11 @@ def segment_with_model(
     """
     if melody is None and (not model_path or not os.path.isfile(model_path)):
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} segmentation model not found: "
-              f"{blue_highlighted(str(model_path))} - keeping word-based notes")
+              f"{blue_highlighted(str(model_path))} - keeping the notes as they are")
         return None
     if not vocals_path:
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} no separated vocal for model "
-              f"segmentation - keeping word-based notes")
+              f"segmentation - keeping the notes as they are")
         return None
     try:
         from modules.Segmentation.decode import decode_notes, notes_of_melody
@@ -159,7 +159,7 @@ def segment_with_model(
             vocal = load_vocal(vocals_path)
         except Exception as e:  # noqa: BLE001 - name the file and the reason, keep the chart
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} could not read the separated vocal "
-                  f"{blue_highlighted(vocals_path)} ({e!r}) - keeping word-based notes")
+                  f"{blue_highlighted(vocals_path)} ({e!r}) - keeping the notes as they are")
             return None
         if melody is None:
             print(f"{ULTRASINGER_HEAD} Segmenting notes with model "
@@ -176,7 +176,7 @@ def segment_with_model(
         notes = (decode_notes(probs, onset, analysis, **tracks, **decode_cfg) if melody is None
                  else notes_of_melody(melody, analysis, **tracks))
         if not notes:
-            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} model found no notes - keeping word-based notes")
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} model found no notes - keeping the notes as they are")
             return None
         syllables = syllables_from_segments(midi_segments, language, split_words)
         heard_starts = None
@@ -192,7 +192,7 @@ def segment_with_model(
         segments = place_lyrics(notes, syllables, without_lyrics=without_lyrics)
         if not segments:
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} lyrics could not be placed onto the "
-                  f"model notes - keeping word-based notes")
+                  f"model notes - keeping the notes as they are")
             return None
         locked = lock_pitches(segments, notes)
         freestyle = sum(1 for s in segments if s.note_type == "F")
@@ -210,5 +210,5 @@ def segment_with_model(
         return ModelSegmentation(segments, pitch_audio_path, heard_starts, frames)
     except Exception as e:  # noqa: BLE001 - fail open, never lose the chart
         print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} model segmentation failed ({e!r}) "
-              f"- keeping word-based notes")
+              f"- keeping the notes as they are")
         return None

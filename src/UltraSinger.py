@@ -899,7 +899,7 @@ def run() -> tuple[str, Score, Score]:
 
     # Model-based note segmentation: a trained model predicts the notes on the
     # separated vocal; the word segments above only provide lyrics and timing.
-    # Fails open: on any problem the word-based segments are kept.
+    # Fails open: on any problem the segments made without the model are kept.
     model_segmentation_used = False
     notes_from = note_model_choice.NONE  # the model whose notes the chart has
     segmentation_frames = None  # what the model saw on the vocal stem (for the chart confidence)
@@ -2111,7 +2111,7 @@ def _write_settings_info_file(
                 f.write(f"  Note model:               {settings.note_model}"
                         f"{f' ({note_model.problem})' if note_model.problem else ''}\n")
             if note_model.source != note_model_choice.NONE:
-                status = "applied" if model_segmentation_used else "not applied (word-based notes kept)"
+                status = "applied" if model_segmentation_used else "not applied (notes made without it were kept)"
                 source = {note_model_choice.OWN: os.path.basename(settings.segmentation_model or ""),
                           note_model_choice.REPOSITORY: f"repository {settings.segmentation_model_repo}",
                           note_model_choice.DOWNLOADED: note_model_entry.TITLE}[note_model.source]
@@ -2119,7 +2119,7 @@ def _write_settings_info_file(
                 f.write(f"  Lead-vocal pitch:         {settings.lead_vocal_pitch}\n")
                 f.write(f"  Notes without lyrics:     {settings.notes_without_lyrics}\n")
             else:
-                f.write(f"  Segmentation model:       (none, word-based notes)\n")
+                f.write(f"  Segmentation model:       (none)\n")
             if settings.pitch_context == PITCH_CONTEXT_OFF:
                 f.write("  Pitch context:            off\n")
             else:

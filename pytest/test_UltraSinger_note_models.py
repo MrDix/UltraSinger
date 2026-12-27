@@ -194,7 +194,7 @@ def test_a_model_that_comes_meanwhile_does_not_change_the_source(convert, monkey
         return choose(*args)
     monkeypatch.setattr(us.note_model_choice, "choose", once)
     _, _, info, _ = convert(store.MISSING)
-    assert "  Segmentation model:       (none, word-based notes)\n" in info
+    assert "  Segmentation model:       (none)\n" in info
 
 
 def test_the_pitch_context_does_not_run_on_its_notes(convert):
@@ -208,14 +208,14 @@ def test_the_pitch_context_does_not_run_on_its_notes(convert):
 def test_a_failure_as_the_source_keeps_the_word_based_notes(convert):
     _, printed, info, asked = convert(store.READY, melody=RuntimeError("x"))
     assert asked.segment == [] and "the conversion keeps the notes it has" in printed
-    assert "SheetSage2 (not applied (word-based notes kept))" in info and "credits" not in info
+    assert "SheetSage2 (not applied (notes made without it were kept))" in info and "credits" not in info
 
 
 def test_none_uses_no_model(convert):
     _, printed, info, asked = convert(store.READY, note_model="none", segmentation_model=MODEL_FILE,
                                       segmentation_model_repo="a/b")
     assert asked.segment == asked.melody == []
-    assert "  Segmentation model:       (none, word-based notes)\n" in info
+    assert "  Segmentation model:       (none)\n" in info
 
 
 def test_an_unavailable_choice_is_told_and_auto_goes_on(convert):
