@@ -9,11 +9,13 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
+from modules import proxy_setup
 from modules.note_models import entry, store
 
 SRC = Path(__file__).resolve().parents[3] / "src"
@@ -78,7 +80,7 @@ def server(monkeypatch):
     monkeypatch.setattr(entry, "TOTAL_BYTES", sum(file.size for file in files))
     monkeypatch.setattr(store, "RETRY_PAUSE_S", 0)
     monkeypatch.setattr(store, "CHUNK", 1000)
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(proxy_setup, "USER_PROXIES", {"no": "127.0.0.1"})
     server = _Server()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setattr(store, "HUB_URL", f"http://127.0.0.1:{server.server_port}")
@@ -132,6 +134,15 @@ def test_a_damaged_consent_file_is_no_consent(text):
     store.give_consent()
     (store.settings_dir() / store.CONSENT_FILE_NAME).write_text(text, encoding="utf-8")
     assert not store.has_consent()
+
+
+def test_a_consent_that_cannot_be_saved_is_an_error_and_no_consent(monkeypatch):
+    def full(*args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(store.os, "replace", full)
+    with pytest.raises(store.StoreError, match="could not be saved .*No space left"):
+        store.give_consent()
+    assert not store.has_consent() and list(store.settings_dir().glob("model_consents*")) == []
 
 
 def test_files_without_consent_are_not_used(server, consent):
@@ -390,56 +401,99 @@ def test_a_consent_that_cannot_be_read_is_none(server, consent, monkeypatch, err
 # ── Proxies ──────────────────────────────────────────────────────────────
 
 
-@pytest.fixture
-def proxy():
-    """A server that notes which addresses it is asked to fetch, and refuses. As a proxy
-    for hub.invalid, it sends the client on to itself, without a proxy."""
-    asked = []
+LOGIN = "Basic dXNlcjpwYS9zcw=="  # user:pa/ss
 
+
+@pytest.fixture
+def proxy(consent, monkeypatch):
+    """A server that notes what it is asked for and with which login, and refuses. As a
+    proxy for hub.invalid, it sends the client on to ``proxy.leads_to``."""
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            asked.append((self.path, self.headers.get("Proxy-Authorization")))
+            self.server.asked.append((self.path, self.headers.get("Proxy-Authorization")))
             if not self.path.startswith("http://hub.invalid/"):
                 return self.send_error(403)
             self.send_response(302)
-            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/direct")
+            self.send_header("Location", self.server.leads_to)
             self.send_header("Content-Length", "0")
             self.end_headers()
+
+        do_CONNECT = do_GET
 
         def log_message(self, *args):
             pass
 
     listening = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    listening.asked, listening.here = [], f"127.0.0.1:{listening.server_port}"
     threading.Thread(target=listening.serve_forever, daemon=True).start()
-    yield listening.server_port, asked
+    monkeypatch.setattr(store, "HUB_URL", "http://hub.invalid")
+    monkeypatch.setattr(store, "RETRY_PAUSE_S", 0)
+    monkeypatch.setattr(store, "TRIES", 1)
+    # (what the GUI wrote there when it started counts in no mode)
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.setenv(name, "hub.invalid,other.invalid")
+    yield listening
     listening.shutdown()
     listening.server_close()
 
 
-def test_the_given_proxy_and_its_exceptions_are_used_not_those_of_the_environment(server, consent, proxy, monkeypatch):
-    port, asked = proxy
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    monkeypatch.setenv("no_proxy", "127.0.0.1")
-    address = f"http://user:pa%20ss@127.0.0.1:{port}"
-    with pytest.raises(store.StoreError, match="HTTP 403"):
-        store.download(proxies={"http": address, "https": address, "no": "other.host"})
-    assert asked[0][0].startswith(store.HUB_URL) and server.asked == []
-    assert asked[0][1] == "Basic dXNlcjpwYSBzcw=="
-    monkeypatch.setenv("NO_PROXY", "")
-    monkeypatch.setenv("no_proxy", "")
-    store.download(proxies={"http": address, "https": address, "no": "other.host,127.0.0.1"})
-    assert len(asked) == 1 and _downloaded()
+@pytest.fixture(params=["given", "environment", "system settings"])
+def proxied(request, proxy, monkeypatch):
+    """The ``proxies`` of a download through ``proxy``, but for 127.0.0.1."""
+    address = f"http://user:pa%2Fss@{proxy.here}"
+    proxies = {"http": address, "https": address, "no": "127.0.0.1"}
+    if request.param == "given":
+        monkeypatch.setattr(proxy_setup, "USER_PROXIES", {"http": "http://127.0.0.1:9", "no": "hub.invalid"})
+        return proxies
+    monkeypatch.setattr(proxy_setup, "USER_PROXIES", proxies if request.param == "environment" else {})
+    if request.param == "system settings":
+        names = {"win32": ("getproxies_registry", "proxy_bypass_registry"),
+                 "darwin": ("getproxies_macosx_sysconf", "proxy_bypass_macosx_sysconf")}.get(sys.platform)
+        if not names:
+            pytest.skip("this system has no proxy settings but the environment")
+        monkeypatch.setattr(urllib.request, names[0], lambda: {"http": address, "https": address})
+        monkeypatch.setattr(urllib.request, names[1], lambda host: host.startswith("127.0.0.1"))
+    return None
 
 
-def test_a_redirect_past_the_proxy_does_not_get_its_password(server, consent, proxy, monkeypatch):
-    port, asked = proxy
-    monkeypatch.setattr(store, "HUB_URL", "http://hub.invalid")
-    address = f"http://user:secret@127.0.0.1:{port}"
+def test_a_redirect_past_the_proxy_does_not_get_its_password(proxy, proxied):
+    proxy.leads_to = f"http://{proxy.here}/direct"
     with pytest.raises(store.StoreError, match="HTTP 403"):
-        store.download(proxies={"http": address, "https": address, "no": "127.0.0.1"})
-    (through, login), (direct, none) = asked
-    assert through.startswith("http://hub.invalid/") and login.startswith("Basic ")
-    assert (direct, none) == ("/direct", None)
+        store.download(proxies=proxied)
+    (through, login), direct = proxy.asked
+    assert through.startswith("http://hub.invalid/") and login == LOGIN
+    assert direct == ("/direct", None)
+
+
+def test_a_redirect_through_the_proxy_logs_in_there_again(proxy, proxied):
+    proxy.leads_to = "http://other.invalid/file"
+    with pytest.raises(store.StoreError, match="HTTP 403"):
+        store.download(proxies=proxied)
+    assert proxy.asked[1:] == [("http://other.invalid/file", LOGIN)]
+
+
+def test_https_goes_through_a_tunnel_of_the_proxy(proxy, proxied, monkeypatch):
+    monkeypatch.setattr(store, "HUB_URL", "https://hub.invalid")
+    with pytest.raises(store.StoreError, match="Tunnel connection failed: 403") as error:
+        store.download(proxies=proxied)
+    assert proxy.asked == [("hub.invalid:443", LOGIN)] and "ss@" not in str(error.value)
+
+
+def test_no_proxy_is_used_when_none_is_wanted(proxy, server, monkeypatch):
+    monkeypatch.setattr(proxy_setup, "USER_PROXIES", {"http": f"http://{proxy.here}"})
+    store.download(proxies={})
+    assert proxy.asked == [] and _downloaded()
+
+
+@pytest.mark.parametrize("address, login", [
+    ("{}", None), ("http://{}/", None), ("user@{}", None), ("user:a/b#c@{}/", "Basic dXNlcjphL2IjYw==")])
+def test_the_forms_of_a_proxy_address(proxy, address, login):
+    proxy.leads_to = "http://other.invalid/file"
+    with pytest.raises(store.StoreError, match="HTTP 403"):
+        store.download(proxies={"http": address.format(proxy.here)})
+    assert {found for _, found in proxy.asked} == {login}
 
 
 # ── The list of files ────────────────────────────────────────────────────

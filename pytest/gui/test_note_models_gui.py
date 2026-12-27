@@ -1,5 +1,6 @@
 """The Note Models card, the window of the downloadable model and its consent, the runner and the queue file."""
 
+import json
 import os
 import subprocess
 import sys
@@ -207,7 +208,7 @@ def test_without_the_consent_nothing_is_downloaded(window):
 
 
 def test_a_download_with_progress(window, state, monkeypatch):
-    monkeypatch.setattr(proxy_setup, "USER_NO_PROXY", ".own")
+    monkeypatch.setattr(proxy_setup, "USER_PROXIES", {"http": "http://own:1", "no": ".own"})
     go, called = threading.Event(), []
 
     def download(progress, cancelled, proxies):
@@ -306,24 +307,42 @@ def test_the_exceptions_are_the_users_own_and_those_shown_now(monkeypatch):
     # (what the GUI wrote into its environment when it started is neither)
     for name in ("no_proxy", "NO_PROXY"):
         monkeypatch.setenv(name, ".own,.removed-since")
-    monkeypatch.setattr(proxy_setup, "USER_NO_PROXY", ".own")
+    monkeypatch.setattr(proxy_setup, "USER_PROXIES", {"http": "http://own:1", "no": ".own"})
     config = {"proxy_mode": "manual", "proxy_url": "http://p:1"}
     assert proxies_of(config)["no"] == ".own,localhost,127.0.0.1,::1"
     assert proxies_of({**config, "proxy_no_proxy": ".new, .own"})["no"] == ".own,.new,localhost,127.0.0.1,::1"
 
 
-@pytest.mark.parametrize("before", [
-    {"NO_PROXY": ".own"},
+OWN = {"http": "http://me:pw@own:1", "no": ".own"}
+
+
+@pytest.mark.parametrize("before, own", [
+    ({"HTTP_PROXY": OWN["http"], "NO_PROXY": ".own"}, OWN),
+    ({}, {}),
     # A GUI that the update started again inherits what the one before wrote
-    {"NO_PROXY": ".own,.removed-since", "no_proxy": ".own,.removed-since", "ULTRASINGER_USER_NO_PROXY": ".own"}])
-def test_the_users_own_exceptions_are_read_before_the_gui_writes_its_own(before):
-    code = ("import os; from modules import proxy_setup\n"
+    ({"HTTP_PROXY": "http://gui:1", "NO_PROXY": ".gui", "ULTRASINGER_USER_PROXIES": json.dumps(OWN)}, OWN),
+    ({"HTTP_PROXY": "http://gui:1", "NO_PROXY": ".gui", "ULTRASINGER_USER_PROXIES": "{}"}, {}),
+    ({"NO_PROXY": ".own", "ULTRASINGER_USER_PROXIES": "damaged"}, {"no": ".own"})])
+def test_the_users_own_proxies_are_read_before_the_gui_writes_its_own(before, own):
+    code = ("import json, os; from pathlib import Path; from modules import proxy_setup\n"
             "proxy_setup.apply_proxy_config({'proxy_mode': 'manual', 'proxy_url': 'http://p:1', 'proxy_no_proxy': '.gui'})\n"
-            "print(proxy_setup.USER_NO_PROXY, '.gui' in os.environ['NO_PROXY'], 'ULTRASINGER_USER_NO_PROXY' in os.environ)")
-    env = {name: value for name, value in os.environ.items() if name.lower() != "no_proxy"}
+            "from gui.ultrasinger_runner import child_env\n"
+            "assert os.environ['HTTP_PROXY'] == 'http://p:1' and '.gui' in os.environ['NO_PROXY']\n"
+            "assert proxy_setup.USER_PROXIES_ENV not in child_env(Path('.'))\n"
+            "print(json.dumps(proxy_setup.USER_PROXIES))")
+    env = {name: value for name, value in os.environ.items() if not name.lower().endswith("_proxy")}
     out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[2] / "src", env=env | before,
                          capture_output=True, text=True, timeout=60)
-    assert out.stdout.split() == [".own", "True", "False"], out.stderr
+    assert out.returncode == 0 and json.loads(out.stdout) == own, out.stderr
+
+
+def test_a_consent_that_cannot_be_saved_starts_no_download(window, monkeypatch):
+    def fails():
+        raise store.StoreError("the disk is full")
+    monkeypatch.setattr(store, "give_consent", fails)
+    shown = window(answer=True)
+    shown._start.click()
+    assert not shown.is_running and "the disk is full" in shown._status.text()
 
 
 def test_the_secrets_the_gui_hands_to_a_conversion_do_not_reach_the_model(monkeypatch):

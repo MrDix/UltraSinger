@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import ssl
+import sys
 import tempfile
 import time
 import urllib.error
@@ -31,6 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from modules import proxy_setup
 from modules.file_lock import LockTimeout, locked_file
 from modules.note_models import entry
 from modules.repository import cache_root
@@ -97,11 +99,18 @@ def has_consent() -> bool:
 
 
 def give_consent() -> None:
-    """Note that the user agreed to the licence. Only called for an answer of the user."""
-    path = settings_dir() / CONSENT_FILE_NAME
-    _write_json(path, {**_read_json(path), entry.MODEL_ID: {
-        "licence": entry.LICENCE, "licence_sha256": entry.LICENCE_SHA256, "version": entry.CONSENT_VERSION,
-        "time": datetime.now(timezone.utc).isoformat(timespec="seconds")}})
+    """Note that the user agreed to the licence. Only called for an answer of the user.
+
+    Raises:
+        StoreError: It could not be saved, so there is no consent.
+    """
+    try:
+        path = settings_dir() / CONSENT_FILE_NAME
+        _write_json(path, {**_read_json(path), entry.MODEL_ID: {
+            "licence": entry.LICENCE, "licence_sha256": entry.LICENCE_SHA256, "version": entry.CONSENT_VERSION,
+            "time": datetime.now(timezone.utc).isoformat(timespec="seconds")}})
+    except (OSError, RuntimeError) as e:  # (RuntimeError: no home folder)
+        raise StoreError(f"the consent to the licence of {entry.TITLE} could not be saved ({e})") from e
 
 
 # ── Files ────────────────────────────────────────────────────────────────
@@ -202,7 +211,7 @@ def remove() -> None:
                 shutil.rmtree(_root())
     except LockTimeout as e:
         raise StoreError(f"{entry.TITLE} is being downloaded or deleted already") from e
-    except OSError as e:
+    except (OSError, RuntimeError) as e:  # (RuntimeError: no home folder)
         raise StoreError(f"{entry.TITLE} could not be deleted completely ({e}): is a conversion using it?") from e
 
 
@@ -218,7 +227,7 @@ def download(progress: Callable[[int], None] = lambda done: None, cancelled: Cal
         progress: Told the bytes that are there so far, of ``entry.TOTAL_BYTES``.
         cancelled: Asked often; True stops the download and keeps what arrived.
         proxies: Proxies by scheme, and under "no" the hosts to reach without them (separated
-            by commas); None takes those of the environment.
+            by commas); none for {}; None takes the user's own, else those of the system's settings.
 
     Raises:
         NoConsent: The user has not agreed to the licence (nothing was requested then).
@@ -227,7 +236,7 @@ def download(progress: Callable[[int], None] = lambda done: None, cancelled: Cal
     """
     if not has_consent():
         raise NoConsent(f"{entry.TITLE} is only downloaded after agreeing to its licence ({entry.LICENCE})")
-    opener = urllib.request.build_opener(_Proxies(proxies) if proxies else urllib.request.ProxyHandler(proxies))
+    opener = urllib.request.build_opener(_Proxies(proxies))
     folder = model_dir()
     try:
         with _lock():
@@ -258,20 +267,39 @@ def download(progress: Callable[[int], None] = lambda done: None, cancelled: Cal
         raise StoreError(f"the files could not be written to {folder} ({e})") from e
 
 
+def _system_proxies() -> tuple[dict[str, str], Callable[[str], bool]]:
+    """The proxies by scheme and the question whether a host is reached without them: the
+    user's environment, and without any there the settings of the system (the order of
+    ``urllib.request.getproxies``, which reads the environment the GUI has written to)."""
+    own = proxy_setup.USER_PROXIES
+    if not own and sys.platform == "win32":
+        return urllib.request.getproxies_registry(), urllib.request.proxy_bypass_registry
+    if not own and sys.platform == "darwin":
+        return urllib.request.getproxies_macosx_sysconf(), urllib.request.proxy_bypass_macosx_sysconf
+    return own, lambda host: urllib.request.proxy_bypass_environment(host, own)
+
+
 class _Proxies(urllib.request.ProxyHandler):
-    """Exactly the given proxies and exceptions. (The handler of the standard library
-    takes the exceptions of the environment, which the GUI only sets when it starts.)"""
+    """The proxies of a download (see ``download``), with their own exceptions. The handler
+    of the standard library takes the exceptions of the environment, and hands the
+    proxy's password on when a redirect leads past the proxy."""
+
+    def __init__(self, proxies: dict[str, str] | None):
+        if proxies is None:
+            proxies, self._bypass = _system_proxies()
+        else:
+            self._bypass = lambda host: urllib.request.proxy_bypass_environment(host, proxies)
+        super().__init__(proxies)
 
     def proxy_open(self, req, proxy, type):  # noqa: A002 - the name of the standard library
-        if urllib.request.proxy_bypass_environment(req.host, self.proxies):
+        if self._bypass(req.host):
             return None
-        parts = urllib.parse.urlsplit(proxy if "://" in proxy else f"http://{proxy}")
-        user, _, host = parts.netloc.rpartition("@")
-        if user:
-            login = base64.b64encode(urllib.parse.unquote(user).encode()).decode("ascii")
-            # (not kept for a redirect, which can lead past the proxy)
-            req.add_unredirected_header("Proxy-authorization", f"Basic {login}")
-        req.set_proxy(host, parts.scheme)
+        scheme, _, address = proxy.partition("://") if "://" in proxy else ("http", "", proxy)
+        login, _, host = address.rpartition("@")
+        if ":" in login:
+            coded = base64.b64encode(urllib.parse.unquote(login).encode()).decode("ascii")
+            req.add_unredirected_header("Proxy-authorization", f"Basic {coded}")  # (for this request only)
+        req.set_proxy(host.split("/")[0], scheme)
         return None  # (the next handler makes the connection)
 
 

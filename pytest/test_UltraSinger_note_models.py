@@ -272,6 +272,15 @@ def test_a_download_needs_the_exact_name_of_the_licence(cli, monkeypatch):
     assert cli("--download_note_model")[0] == 0 and len(downloads) == 2  # agreed to already
 
 
+def test_a_consent_that_cannot_be_saved_starts_no_download(cli, monkeypatch):
+    def fails(path, data):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(store, "_write_json", fails)
+    monkeypatch.setattr(store, "download", lambda progress: pytest.fail("no consent"))
+    code, printed = cli("--download_note_model", "--accept_note_model_license", "CC BY-NC 4.0")
+    assert code == 1 and "could not be saved" in printed and "Permission denied" in printed
+
+
 def test_the_licence_option_alone_is_an_error_and_no_consent(cli):
     code, printed = cli("-i", "a.mp3", "--accept_note_model_license", "CC BY-NC 4.0")
     assert code == 1 and "--download_note_model" in printed and not store.has_consent()
@@ -297,8 +306,8 @@ OPTIONS = ("--note_model ", "--disable_second_pitch ", "--download_note_model ",
 def test_help_readme_and_docs(capsys):
     us.print_help()
     text, readme = capsys.readouterr().out, (REPO / "README.md").read_text(encoding="utf-8")
-    for option in OPTIONS:
-        assert f"    {option}" in text and f"    {option}" in readme
+    start, end = text.index(f"    {OPTIONS[0]}"), text.index("    --segmentation_model_token")
+    assert text[start:end] in readme and all(f"    {option}" in text[start:end] for option in OPTIONS)
     assert "#### Downloadable Note Model (`--note_model`)" in readme
     assert "(#downloadable-note-model---note_model)" in readme and "docs/note-models.md" in readme
     doc = (REPO / "docs" / "note-models.md").read_text(encoding="utf-8")

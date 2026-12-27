@@ -24,14 +24,30 @@ variables via ``apply_proxy_config``.
 
 from __future__ import annotations
 
+import json
 import os
+import urllib.request
 
-# The user's own exceptions: read when this module is loaded, before its functions write
-# those of the GUI's settings into the environment. A GUI that the update starts again
-# inherits that environment, and gets them in a variable of their own.
-USER_NO_PROXY_ENV = "ULTRASINGER_USER_NO_PROXY"
-USER_NO_PROXY = (os.environ.pop(USER_NO_PROXY_ENV, None)
-                 or os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or "")
+# Hands the user's own proxies to the GUI that the update starts again: that one
+# inherits an environment with the proxies of the GUI's settings
+USER_PROXIES_ENV = "ULTRASINGER_USER_PROXIES"
+
+
+def _user_proxies() -> dict[str, str]:
+    handed_on = os.environ.pop(USER_PROXIES_ENV, None)  # (no process started from here gets it)
+    try:
+        proxies = json.loads(handed_on or "")
+    except ValueError:
+        proxies = None
+    if isinstance(proxies, dict) and all(isinstance(value, str) for value in proxies.values()):
+        return proxies
+    return urllib.request.getproxies_environment()
+
+
+# The proxies of the user's environment by scheme, and under "no" the exceptions: read when
+# this module is loaded, before its functions write those of the GUI's settings there.
+# Never print or log them, an address can hold a password.
+USER_PROXIES = _user_proxies()
 
 _LOOPBACK_ENTRIES = ("localhost", "127.0.0.1", "::1")
 _PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy")

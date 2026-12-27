@@ -381,23 +381,23 @@ _Not all options working now!_
                             SheetSage2 once it is downloaded (see --download_note_model), else none: the notes
                             made without a model, from the word timing (or with --pitch_notes, from the pitch).
                             Another choice wins over that order; when it is not set or not downloaded, the
-                            conversion says so and goes on as with auto. A model that is set but cannot be
-                            loaded (e.g. a repository without one) is not replaced by another: the conversion
-                            keeps the notes it has.
+                            conversion says so and goes on as with auto. When the model cannot be used in the
+                            end (e.g. a repository without one), no other takes its place: the conversion keeps
+                            the notes it has. The models need the separated vocal.
     --disable_second_pitch  Do not ask SheetSage2 for a second opinion on the note pitches. Enabled by default, but
-                            only runs once SheetSage2 is downloaded, and with a segmentation model: a note takes
-                            the pitch that the melody SheetSage2 writes down has there, in the octave of the
-                            note. Not freestyle notes, notes the melody hardly covers, songs in which the two
-                            agree for less than half of the note time, and charts with the ptAKF refit
-                            (see docs/note-models.md).
+                            only runs once SheetSage2 is downloaded, and only on the notes of a segmentation model
+                            (--segmentation_model or --segmentation_model_repo): a note takes the pitch that the
+                            melody SheetSage2 writes down has there, in the octave nearest to the note. Not
+                            freestyle notes, notes the melody hardly covers, songs in which the two agree for less
+                            than half of the note time, and charts with the ptAKF refit (see docs/note-models.md).
     --download_note_model   Download SheetSage2, a third-party model that writes down the melody of a song (2.8 GB),
-                            and exit. It is licensed CC BY-NC 4.0 (non-commercial use, with attribution): the
-                            first time, the option shows the terms and downloads nothing until
-                            --accept_note_model_license is given as well. A stopped download goes on where it was.
-                            A conversion never downloads it.
-    --accept_note_model_license  The name of the licence you agree to, "CC BY-NC 4.0". Only with
-                            --download_note_model.
-    --remove_note_model     Delete the downloaded SheetSage2 and exit.
+                            and exit. It is licensed CC BY-NC 4.0 (non-commercial use, with attribution): as
+                            long as you have not agreed to that, the option only shows the terms and downloads
+                            nothing, unless --accept_note_model_license is given as well. After a stopped download,
+                            the option goes on where it was. A conversion never downloads it.
+    --accept_note_model_license  The exact name of the licence you agree to, "CC BY-NC 4.0". Only
+                            with --download_note_model; the consent is kept for later downloads.
+    --remove_note_model     Delete the files of SheetSage2, also of an unfinished download, and exit.
     --pitch_context         off|balanced|strong, default balanced. With a segmentation model and a pitch context model
                             (--pitch_context_model): move single notes by up to two semitones, from the pitch that
                             was sung to the pitch a hand-made chart would write, judged from the note's pitch

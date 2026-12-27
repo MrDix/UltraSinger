@@ -58,14 +58,14 @@ def _add_parts(layout) -> None:
 
 def proxies_of(config: dict) -> dict[str, str] | None:
     """The proxies of a download for the proxy settings and, under "no", the
-    exceptions from them; None takes the system's. The exceptions are the user's
-    own and those the settings show now, not those they showed when the GUI started."""
+    exceptions from them; None takes the user's own or the system's. The exceptions are
+    the user's own and those the settings show now, not those they showed when the GUI started."""
     mode, url = config.get("proxy_mode"), config.get("proxy_url")
     if mode == "none":
         return {}
     if mode != "manual" or not url:
         return None
-    env = proxy_setup.apply_proxy_config(config, {"no_proxy": proxy_setup.USER_NO_PROXY})
+    env = proxy_setup.apply_proxy_config(config, {"no_proxy": proxy_setup.USER_PROXIES.get("no", "")})
     return {"http": env["http_proxy"], "https": env["https_proxy"], "no": env["no_proxy"]}
 
 
@@ -216,8 +216,8 @@ class NoteModelsWindow(QDialog):
                 return
             try:
                 store.give_consent()
-            except OSError as e:
-                self.refresh(f"The consent could not be saved ({e}).")
+            except store.StoreError as e:
+                self.refresh(f"Nothing was downloaded: {e}.")
                 return
         if store.state() == store.READY:  # the files were there already
             self.refresh()
