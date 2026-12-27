@@ -13,6 +13,7 @@ from modules.Segmentation.model import CLASS_FREESTYLE, CLASS_PITCHED
 # vibrato), so the upper middle of a note's confident pitch frames matches charted
 # notes better than their median does.
 NOTE_PITCH_PERCENTILE = 60
+MIN_MELODY_FRAMES = 3  # shorter notes of another model's melody are left out
 
 
 @dataclass
@@ -122,4 +123,32 @@ def decode_notes(probs: np.ndarray, onset: np.ndarray, analysis: VocalAnalysis,
     for a, b in _regions(free):
         emit(a, b, True)
     notes.sort(key=lambda x: x.start)
+    return notes
+
+
+def notes_of_melody(melody: list[list[float]], analysis: VocalAnalysis,
+                    pitch_analysis: VocalAnalysis | None = None,
+                    check_analysis: VocalAnalysis | None = None) -> list[PredictedNote]:
+    """The notes of a melody that another model wrote down ([start s, end s, MIDI pitch]),
+    on the frame grid of this package.
+
+    They keep their pitch: the later pitch refinement may only move a note to the pitch
+    the singing has there (``check_midi``), measured on the same tracks as in ``decode_notes``.
+    """
+    n = analysis.logmel.shape[0]
+    tracks = [frame_pitch(pitch_analysis, n)] if pitch_analysis is not None else []
+    tracks.append(frame_pitch(analysis, n))
+    check = frame_pitch(check_analysis, n) if check_analysis is not None and pitch_analysis is None else None
+    notes = []
+    for start, end, pitch in melody:
+        a, b = max(round(start / FRAME_S), 0), min(round(end / FRAME_S), n)
+        if b - a < MIN_MELODY_FRAMES:
+            continue
+        sung = None
+        for midi, voiced in tracks:
+            if sung is None:
+                sung = _track_pitch(midi, voiced, a, b, NOTE_PITCH_PERCENTILE)
+        if sung is None and check is not None:
+            sung = _track_pitch(*check, a, b)
+        notes.append(PredictedNote(a * FRAME_S, b * FRAME_S, int(round(pitch)), voiced=1.0, check_midi=sung))
     return notes

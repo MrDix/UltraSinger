@@ -48,6 +48,8 @@ dependencies = [
     # Phoneme recognizer for the phoneme word starts
     "transformers",
     "huggingface_hub",
+    # Imported by the code of the downloadable note model (src/modules/note_models)
+    "mir_eval",
     # chardet 6+/7+ breaks an implicit dependency of requests and can prevent
     # UltraSinger from starting (upstream fix, rakuri255/UltraSinger#324)
     "chardet<6.0.0",
