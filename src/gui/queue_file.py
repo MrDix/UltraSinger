@@ -85,10 +85,17 @@ _NOT_IMPORTED = frozenset({
     "remote_stt_model", "remote_stt_provider", "remote_stt_gemini_model",
 })
 
+# Steps an imported file may switch off, but never on: the value that switches each one off.
+# Services on the internet: they get the lyrics or the vocals of the song and the user's API
+# key, and can cost money.
+_ONLINE_SERVICES_OFF = {
+    "remote_stt": False,
+    "llm_correct": False,
+}
 # Steps that can take their model from the model repository, which is asked with the
-# user's access token, or that use the downloaded note model: the value that switches
-# each one off. An imported file may switch them off, but never on.
+# user's access token, or that use the downloaded note model.
 _IMPORTED_OFF_ONLY = {
+    **_ONLINE_SERVICES_OFF,
     "disable_singing_aligner": True,
     "disable_chart_confidence": True,
     "pitch_context": "off",
@@ -166,8 +173,11 @@ def _checked_setting(key, value, imported: bool):
         return None, ("not imported (a value the per-song settings do not offer; "
                       "your own setting applies)")
     if imported and key in _IMPORTED_OFF_ONLY and fitted != _IMPORTED_OFF_ONLY[key]:
-        return None, ("not imported (an imported file may only switch this step off, because it can "
-                      "use a model of your repository or a downloaded one; your own setting applies)")
+        reason = ("uses an online service with your API key, which can cost money"
+                  if key in _ONLINE_SERVICES_OFF else
+                  "can use a model of your repository or a downloaded one")
+        return None, (f"not imported (an imported file may only switch this step off, because it {reason}; "
+                      "your own setting applies)")
     return fitted, None
 
 
