@@ -468,7 +468,7 @@ class TestImport:
             "cache_folder": "C:/cache",
             "language_mode": "manual",
             "language": "de",
-            "remote_stt": True,
+            "keep_numbers": True,
         }
         path = tmp_path / "queue.json"
         write_queue_file(path, [_song(settings_overrides=settings)])
@@ -476,8 +476,22 @@ class TestImport:
         assert restored.settings_overrides == settings
         [imported], problems = read_queue_file(path, imported=True)
         assert imported.settings_overrides == {"language_mode": "manual", "language": "de",
-                                               "remote_stt": True}
+                                               "keep_numbers": True}
         assert len(problems) == 8 and all("not imported" in p for p in problems)
+
+    def test_no_setting_of_an_online_service_from_an_imported_file(self, tmp_path):
+        """With a service the user has on, a file could choose another of the user's providers,
+        or let it be asked, or waited for, without end."""
+        off = set(queue_file._IMPORTED_OFF_ONLY)
+        service = {key: _DEFAULTS.get(key, "0a1b2c3d") for key in PER_SONG_SETTINGS
+                   if key.startswith(("remote_stt", "llm_")) and key not in off}
+        assert {"llm_provider_id", "llm_retry_max", "remote_stt_retry_wait", "remote_stt_timeout"} <= set(service)
+        path = tmp_path / "queue.json"
+        write_queue_file(path, [_song(settings_overrides=service)])
+        [restored], _ = read_queue_file(path)
+        assert restored.settings_overrides == service
+        [imported], _ = read_queue_file(path, imported=True)
+        assert imported.settings_overrides == {}
 
     def test_an_imported_file_sets_only_values_the_dialog_offers(self, tmp_path):
         """Such a text goes into the command line and into names of cache files: a path
@@ -486,20 +500,19 @@ class TestImport:
                 "language_mode": "manual", "language": "de", "octave_consistency": "all",
                 "pitch_context": "off", "format_version": "1.0.0", "linebreak_timing": "usdx", "pitcher": "fcpe",
                 "separator_backend": "demucs", "chart_style": "score",
-                "bpm_override": "120,5", "octave_shift": "-2", "llm_provider_id": "0a1b2c3d"}
+                "bpm_override": "120,5", "octave_shift": "-2"}
         bad = {"transcriber": "../x", "whisper_compute_type": "/../../x", "language_mode": "x",
                "language": "../../x", "octave_consistency": "x", "pitch_context": "x",
                "format_version": "9.9",
                "linebreak_timing": "x", "pitcher": "C:\\x", "separator_backend": "x",
-               "chart_style": "x", "bpm_override": "1e9", "octave_shift": "../1",
-               "llm_provider_id": "../../x"}
+               "chart_style": "x", "bpm_override": "1e9", "octave_shift": "../1"}
         path = tmp_path / "queue.json"
         write_queue_file(path, [_song(settings_overrides=good), _song(settings_overrides=bad)])
         [kept, cleaned], problems = read_queue_file(path, imported=True)
         assert kept.settings_overrides == good
         assert cleaned.settings_overrides == {}
         assert sum("a value the per-song settings do not offer" in p for p in problems) == 10
-        assert problems[-1] == "entry 2 'Artist - Song Title': 4 more settings ignored"
+        assert problems[-1] == "entry 2 'Artist - Song Title': 3 more settings ignored"
         # The saved queue keeps what the user set
         [_, restored], _ = read_queue_file(path)
         assert restored.settings_overrides == bad
@@ -570,13 +583,16 @@ class TestImport:
             assert not read_queue_file(path)[0][0].settings_left_out
 
 
-class TestStepsWithAModelOfTheRepository:
-    """The model repository is asked with the user's access token: an imported file must
-    not switch on a step that does so and that the user has switched off."""
+class TestStepsAnImportOnlySwitchesOff:
+    """The model repository is asked with the user's access token, and an online service
+    gets the user's API key and can cost money: an imported file must not switch on a step
+    that does so and that the user has switched off."""
 
-    OFF = {"disable_singing_aligner": True, "disable_chart_confidence": True, "pitch_context": "off",
+    OFF = {"remote_stt": False, "llm_correct": False, "disable_lyrics_lookup": True,
+           "disable_singing_aligner": True, "disable_chart_confidence": True, "pitch_context": "off",
            "note_model": "none", "disable_second_pitch": True}
-    ON = {"disable_singing_aligner": False, "disable_chart_confidence": False, "pitch_context": "strong",
+    ON = {"remote_stt": True, "llm_correct": True, "disable_lyrics_lookup": False,
+           "disable_singing_aligner": False, "disable_chart_confidence": False, "pitch_context": "strong",
           "note_model": "sheetsage2", "disable_second_pitch": False}
 
     def _merged(self, tmp_path, own, song, imported):
@@ -591,6 +607,27 @@ class TestStepsWithAModelOfTheRepository:
         merged, problems = self._merged(tmp_path, self.OFF, self.ON, imported=True)
         assert merged == self.OFF
         assert len(problems) == len(self.OFF) and all("may only switch this step off" in p for p in problems)
+
+    def test_the_note_says_why(self, tmp_path):
+        _, problems = self._merged(tmp_path, self.OFF, self.ON, imported=True)
+        paid = {key for key in self.OFF if any(f"'{key}'" in p and "can cost money" in p for p in problems)}
+        assert paid == {"remote_stt", "llm_correct"}
+
+    def test_no_online_service_in_the_command_line_of_an_imported_song(self, tmp_path):
+        """With keys in the user's settings, as the runner would use them."""
+        path = tmp_path / "queue.json"
+        write_queue_file(path, [_song(settings_overrides={"remote_stt": True, "llm_correct": True})])
+        [item], _ = read_queue_file(path, imported=True)
+        own = {**_DEFAULTS, "remote_stt_gemini_api_key": "key-1", "llm_api_key": "key-2"}
+        runner = UltraSingerRunner()
+
+        def used(overrides):
+            config = {**own, **overrides}
+            return ({"--remote_stt", "--llm_correct"} & set(runner.build_args(config, "song.mp3")),
+                    {"key-1", "key-2"} & set(runner.build_env(config).values()))
+
+        assert used(item.settings_overrides) == (set(), set())
+        assert used({"remote_stt": True, "llm_correct": True}) == ({"--remote_stt", "--llm_correct"}, {"key-1", "key-2"})
 
     def test_an_import_switches_them_off(self, tmp_path):
         assert self._merged(tmp_path, self.ON, self.OFF, imported=True) == (self.OFF, [])
@@ -615,7 +652,7 @@ class TestPerSongSettings:
         assert text_settings - queue_file._NOT_IMPORTED == {
             "transcriber", "whisper_compute_type", "language_mode", "language",
             "octave_consistency", "pitch_context", "format_version", "linebreak_timing", "bpm_override",
-            "octave_shift", "pitcher", "separator_backend", "chart_style", "llm_provider_id",
+            "octave_shift", "pitcher", "separator_backend", "chart_style",
             "lyrics_text", "title_note", "note_model",
         }
         assert queue_file._NOT_IMPORTED <= PER_SONG_SETTINGS
@@ -651,8 +688,6 @@ class TestPerSongSettings:
             assert values["bpm_override"].fullmatch(text), text
         for text in ("-10", "0", "+3", "10"):  # the octave field takes -10 to 10
             assert values["octave_shift"].fullmatch(text), text
-        from src.gui.models import LLMProvider
-        assert values["llm_provider_id"].fullmatch(LLMProvider().id)
         # Whatever the dialog gives, an imported file may set (but see the test below)
         for key, value in form.collect_config().items():
             if key in values and key not in queue_file._IMPORTED_OFF_ONLY:

@@ -233,6 +233,9 @@ def languages_changed_by(model: str | Path, current: str, repo: str = "") -> lis
     says. It may lack one only where the one now cannot be used either, and no
     ``repo`` is set: a file that is there keeps the one of the repository from
     being used, whether it is a model or not."""
+    # It remembers results by size and time stamp: a file written again within one tick would be missed
+    filecmp.clear_cache()
+
     def file_of(source: str, language: str) -> Path | None:
         try:
             return _local_file(source, language) if source else None
