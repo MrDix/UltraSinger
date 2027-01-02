@@ -10,8 +10,10 @@ Supports two backends:
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 from enum import Enum
 
+import demucs.audio
 import demucs.separate
 import soundfile as sf
 
@@ -87,6 +89,32 @@ DEFAULT_AUDIO_SEPARATOR_MODEL = AudioSeparatorModel.MEL_BAND_ROFORMER
 # Demucs backend
 # ---------------------------------------------------------------------------
 
+def _save_demucs_stem(wav, path, samplerate, clip="rescale", bits_per_sample=16, as_float=False, **other):
+    """Demucs' ``save_audio`` for WAV files, written with soundfile."""
+    if not str(path).lower().endswith(".wav"):
+        return demucs.audio.save_audio(wav, path, samplerate, clip=clip, bits_per_sample=bits_per_sample,
+                                       as_float=as_float, **other)
+    wav = demucs.audio.prevent_clip(wav, mode=clip)
+    subtype = "FLOAT" if as_float else f"PCM_{bits_per_sample}"
+    # (channels, samples) -> (samples, channels)
+    sf.write(str(path), wav.detach().cpu().numpy().T, samplerate, subtype=subtype)
+    return None
+
+
+@contextmanager
+def _demucs_writing_with_soundfile():
+    """Demucs writes its stems with torchaudio.save, which since torchaudio 2.9
+    needs the torchcodec package (not installed, see pyproject.toml). Inside
+    this block it writes WAV files with soundfile instead - the same samples.
+    """
+    original = demucs.separate.save_audio
+    demucs.separate.save_audio = _save_demucs_stem
+    try:
+        yield
+    finally:
+        demucs.separate.save_audio = original
+
+
 def _separate_with_demucs(
     input_file_path: str,
     output_folder: str,
@@ -106,16 +134,17 @@ def _separate_with_demucs(
     )
     # Demucs fills in the names in braces of its file name pattern
     track = "{track}" if track_folder is None else track_folder.replace("{", "{{").replace("}", "}}")
-    demucs.separate.main([
-        "--two-stems", "vocals",
-        "-d", device,
-        "--float32",
-        "-n", model.value,
-        "--out", os.path.join(output_folder, "separated"),
-        # One argument: a value of its own that starts with "-" would be read as an option
-        f"--filename={track}/{{stem}}.{{ext}}",
-        input_file_path,
-    ])
+    with _demucs_writing_with_soundfile():
+        demucs.separate.main([
+            "--two-stems", "vocals",
+            "-d", device,
+            "--float32",
+            "-n", model.value,
+            "--out", os.path.join(output_folder, "separated"),
+            # One argument: a value of its own that starts with "-" would be read as an option
+            f"--filename={track}/{{stem}}.{{ext}}",
+            input_file_path,
+        ])
     # The next model (the transcription) gets the separation's GPU memory
     release_gpu_memory()
     print(f"{ULTRASINGER_HEAD} Vocal separation complete.")

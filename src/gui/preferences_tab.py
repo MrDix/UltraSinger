@@ -4,6 +4,7 @@ This replaces the old separate Settings + Preferences tabs.
 """
 
 import logging
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
@@ -80,10 +81,15 @@ class PreferencesTab(QWidget):
     # Emitted so MainWindow can forward yt-dlp update messages to the
     # Console tab (this widget has no direct reference to it).
     log_message = Signal(str)
-    # "Train..." next to the Segmentation Model; MainWindow opens the training window.
-    training_requested = Signal()
+    # "Train..." next to a model setting, with what to train; MainWindow opens its window.
+    training_requested = Signal(str)
+    # "Manage..." in the Note Models card; MainWindow opens the window of the note model.
+    note_models_requested = Signal()
     # "Allow signing in to the video platform" was switched (and saved); MainWindow applies it
     signin_allowed_changed = Signal(bool)
+    # A trained singing aligner was not set as the one to use: why, and what to do.
+    # MainWindow shows it in the training window.
+    singing_aligner_not_set = Signal(str)
     # The settings were saved (with "Save Settings"); MainWindow updates what follows them
     settings_saved = Signal()
 
@@ -134,6 +140,7 @@ class PreferencesTab(QWidget):
 
         self._conversion_form = ConversionSettingsForm(config, allow_training=True)
         self._conversion_form.training_requested.connect(self.training_requested.emit)
+        self._conversion_form.note_models_requested.connect(self.note_models_requested.emit)
         main_layout.addWidget(self._conversion_form)
 
         # ── LLM Providers ────────────────────────────────────────────────
@@ -435,6 +442,15 @@ class PreferencesTab(QWidget):
                     or self._config.get("llm_provider_id", ""))
         self._conversion_form.set_llm_providers(providers, selected_id=selected)
 
+    def refresh_note_models(self):
+        """Show what there is of the downloadable note model (it was downloaded or deleted)."""
+        self._conversion_form.refresh_note_models()
+
+    def proxy_config(self) -> dict:
+        """The proxy settings as they are shown, also before they are saved."""
+        return {"proxy_mode": self._proxy_mode.currentData() or "system", "proxy_url": self._proxy_url.text().strip(),
+                "proxy_no_proxy": self._proxy_no_proxy.text().strip()}
+
     def get_llm_providers(self) -> list[LLMProvider]:
         """Return current LLM providers from the widget."""
         return self._llm_provider_list.get_providers()
@@ -625,9 +641,43 @@ class PreferencesTab(QWidget):
         self._save()
         self.log_message.emit(f"[GUI] Pitch context model set to {path}")
 
-    def set_training_running(self, running: bool):
-        """Show on the Train button whether a model training is running."""
-        self._conversion_form.set_training_running(running)
+    def _languages_changed_by(self, model: str) -> list[str]:
+        """The other languages whose words would be aligned with another model if the
+        folder of the singing aligner ``model`` was set."""
+        from modules.Speech_Recognition.singing_aligner import languages_changed_by
+
+        config = self._conversion_form.collect_config()
+        return languages_changed_by(model, config["singing_aligner_model"], config["segmentation_model_repo"])
+
+    def set_singing_aligner_model(self, model: str):
+        """Use the folder of the (freshly trained) singing aligner ``model`` and save. The
+        setting stays as it is when that would change the model of another language."""
+        folder = os.path.dirname(model)
+        changed = self._languages_changed_by(model)
+        if changed:
+            current = self._conversion_form.collect_config()["singing_aligner_model"]
+            self.singing_aligner_not_set.emit(
+                f"Singing aligner trained and saved in {folder}, but not in use yet: Singing Aligner Models in "
+                f"the settings stays {current or 'empty'}, because the new folder has another model, or none, for "
+                f"other languages ({', '.join(changed)}). To use the new model, put the files you want for all "
+                f"languages in one folder and choose that folder in the settings.")
+            return
+        self._use_singing_aligner_folder(folder)
+
+    def _use_singing_aligner_folder(self, folder: str):
+        self._conversion_form.set_singing_aligner_model(folder)
+        self._save()
+        self.log_message.emit(f"[GUI] Singing aligner models set to {folder}")
+
+    def offer_singing_aligner_model(self, model: str):
+        """Use the folder of the existing singing aligner ``model`` when none is set and
+        that changes no other language."""
+        if not (self._conversion_form.collect_config()["singing_aligner_model"] or self._languages_changed_by(model)):
+            self._use_singing_aligner_folder(os.path.dirname(model))
+
+    def set_training_running(self, kind: str, running: bool):
+        """Show on the Train button of ``kind`` whether a training of that kind is running."""
+        self._conversion_form.set_training_running(kind, running)
 
     def _save(self):
         """Save current settings to config."""

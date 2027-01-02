@@ -135,11 +135,14 @@ set "VENV_MOVED="
 set "NEW_VENV="
 
 :: Set PyTorch index to CUDA in pyproject.toml
-:: (uv.toml cannot override named indexes used by [tool.uv.sources])
-echo Configuring PyTorch index for CUDA...
+:: (uv.toml cannot override named indexes used by [tool.uv.sources]):
+:: the CUDA build that has kernels for this GPU (cu128, or cu126 for GPUs
+:: older than compute capability 7.5)
+call install\helpers\cuda_variant.bat
+echo Configuring PyTorch index for CUDA ^(!CUDA_VARIANT!^)...
 :: Use .NET WriteAllText to avoid UTF-8 BOM that breaks TOML parsing
 :: (PowerShell 5.x Set-Content -Encoding UTF8 adds a BOM)
-powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/cpu','whl/cu128'; [IO.File]::WriteAllText('pyproject.toml', $c)"
+powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/(cpu|cu\d+)','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
 
 :: Regenerate lockfile with CUDA PyTorch index and the newest yt-dlp
 :: (video platforms change often, so the yt-dlp pinned in uv.lock soon fails
@@ -212,6 +215,23 @@ if !errorlevel! equ 0 (
     echo Protecting CUDA configuration from git resets...
     git update-index --skip-worktree pyproject.toml
     git update-index --skip-worktree uv.lock
+)
+:: install\update.bat puts this build back if an update leaves pyproject.toml
+:: without its CUDA index
+:: (through a temporary file of its own, so no other path is used; a folder
+:: in place of the record is not written into)
+set "GPU_BUILD_TMP=.ultrasinger-gpu-build.!RANDOM!!RANDOM!.tmp"
+if not exist ".ultrasinger-gpu-build\" (
+    (echo !CUDA_VARIANT!)> "!GPU_BUILD_TMP!" 2>nul
+    REM the staging file is checked before it replaces the record (a full disk
+    REM can leave it short)
+    findstr /x /c:"!CUDA_VARIANT!" "!GPU_BUILD_TMP!" >nul 2>&1 && move /y "!GPU_BUILD_TMP!" ".ultrasinger-gpu-build" >nul 2>&1
+    if exist "!GPU_BUILD_TMP!" del /q "!GPU_BUILD_TMP!" 2>nul
+)
+findstr /x /c:"!CUDA_VARIANT!" ".ultrasinger-gpu-build" >nul 2>&1
+if errorlevel 1 (
+    echo Warning: could not record the CUDA build in .ultrasinger-gpu-build; the
+    echo next update records it, once it can be written.
 )
 
 echo.

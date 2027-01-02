@@ -8,6 +8,9 @@ venv
 
 # local uv config (CPU/CUDA PyTorch index override)
 uv.toml
+# the GPU build of PyTorch this installation uses (written by the GPU installers)
+.ultrasinger-gpu-build
+.ultrasinger-gpu-build.*
 
 # python
 **__pycache__

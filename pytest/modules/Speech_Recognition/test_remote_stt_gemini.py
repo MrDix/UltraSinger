@@ -88,7 +88,7 @@ class _GeminiTestCase(unittest.TestCase):
 
 class TestProviders(unittest.TestCase):
     def test_choices_and_word_times(self):
-        self.assertEqual(PROVIDERS, ("openai-compatible", "gemini"))
+        self.assertEqual(PROVIDERS, ("gemini", "openai-compatible"))  # the default first
         self.assertTrue(gives_word_times(PROVIDER_OPENAI_COMPATIBLE))
         self.assertFalse(gives_word_times(PROVIDER_GEMINI))
 

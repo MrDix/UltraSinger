@@ -10,12 +10,20 @@ chart, 71 % have exactly its pitch and 16 % are one semitone off.
 
 With `--pitch_context`, a second small model looks at every pitched note and
 decides whether the charted pitch is one or two semitones beside the sung one.
-The step is **off by default** and meant for comparing charts with and
-without it.
+The step is on by default with the strength `balanced`; without a segmentation
+model or a pitch context model it does nothing. `--pitch_context off` switches it
+off, to compare charts with and without it.
 
 > **No model is shipped.** You train your own on your UltraStar song library.
 > The model is derived from your library — keep it private and outside this
 > repository. The training tool refuses to write into the repository.
+
+When the [downloadable note model](note-models.md) is installed, it gives a second
+opinion on the pitches after this step, unless `--disable_second_pitch` is given. It
+only changes notes where its melody covers them, none when the two melodies
+agree for less than half of the note time, and like this step it leaves freestyle
+notes and charts with the ptAKF refit alone
+([the rules](note-models.md#what-it-is-used-for)).
 
 ---
 
@@ -35,7 +43,7 @@ uv run python tools/train_pitch_context.py --data "D:\SegTrain" --out "D:\SegTra
 
 # 4) Use both: the pitch context step only runs for the notes of a segmentation model
 uv run python src/UltraSinger.py -i "song.mp3" --segmentation_model "D:\SegTrain\model.pt" ^
-    --pitch_context balanced --pitch_context_model "D:\SegTrain\pitch_context.npz"
+    --pitch_context_model "D:\SegTrain\pitch_context.npz"
 ```
 
 Step 2 is only for those without a segmentation model. Any segmentation model
@@ -52,7 +60,7 @@ the same access token, cached, and only kept when it arrived complete and
 loads as a pitch context model:
 
 ```commandline
-uv run python src/UltraSinger.py -i "song.mp3" --segmentation_model_repo owner/models-repo --pitch_context balanced
+uv run python src/UltraSinger.py -i "song.mp3" --segmentation_model_repo owner/models-repo
 ```
 
 In the GUI, leave **Pitch Context Model** empty and set **Model Repository**:
@@ -62,11 +70,14 @@ the file `pitch_context.npz` in the root of that repository is used.
 repository. This option is for the command line only; the GUI has no field
 for it.
 
-In the GUI, steps 1 to 3 can be done in the training window (**Train...** next to
-the Segmentation Model setting): **Start Training** extracts the examples and trains
-the segmentation model, **Train Pitch Context Model** then trains this model from the
-same work folder and sets it as Pitch Context Model. Choose where to save it under
-**Model File** first (for example `pitch_context.npz` in the work folder); the field
+In the GUI, steps 1 to 3 can be done in two training windows. **Train...** next to
+the Segmentation Model setting opens the segmentation training: its **Start Training**
+extracts the examples to the work folder and trains the segmentation model.
+**Train...** next to the Pitch Context Model setting opens the window **Train Pitch
+Context Model**, which shows only what this model needs: the same **Work Folder** (with
+the extracted examples), **Exclude Songs** and its own **Model File**. Its **Train Pitch
+Context Model** trains this model and sets it as Pitch Context Model. Only one training
+runs at a time. Choose where to save it under **Model File** first (for example `pitch_context.npz` in the work folder); the field
 starts empty on purpose. Settings → Experimental Features → **Pitch Context Model**
 (the file) and **Pitch Context** (Off / Balanced / Strong) use the model. Both are
 also in the settings of a single song, so one song can be converted with and
@@ -123,9 +134,10 @@ trained: one model file serves both.
 
 ## Where it runs
 
-The step is the last one that changes pitches: after the octave corrections,
-the pitch refinement and the optional split at vocal runs, before the golden
-notes, the chart and the game score. It compares the notes with the pitch
+The step runs after the octave corrections, the pitch refinement and the
+optional split at vocal runs, before the golden notes, the chart and the game
+score. Only the second opinion of the [downloadable note model](note-models.md)
+changes pitches after it (off with `--disable_second_pitch`). It compares the notes with the pitch
 track of the stem their pitches come from (the lead vocal when the
 [lead-vocal pitch](segmentation-model.md) is used, else the vocal stem).
 
@@ -318,6 +330,6 @@ to train a new one.
 
 | CLI | GUI | Default | Meaning |
 |---|---|---|---|
-| `--pitch_context off\|balanced\|strong` | Pitch Context | off | Strength of the step |
+| `--pitch_context off\|balanced\|strong` | Pitch Context | balanced | Strength of the step. The default is silent when a model is missing; a strength that is given says so |
 | `--pitch_context_model <file>` | Pitch Context Model | | The trained model file (`.npz`) |
 | `--pitch_context_model_repo owner/repo[/path]` | (command line only) | `pitch_context.npz` of the repository of `--segmentation_model_repo` | Another model file in a repository, used when no local file is set. The GUI has no field for it: its Model Repository supplies the default file `pitch_context.npz` |

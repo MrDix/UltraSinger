@@ -330,6 +330,40 @@ class TestGpuMemoryAfterSeparation:
         separation._separate_with_demucs(str(song), str(tmp_path), DemucsModel.HTDEMUCS)
         assert released == [True]
 
+    def test_demucs_stems_are_written_without_torchaudio(self, tmp_path, song, monkeypatch):
+        """torchaudio.save needs the torchcodec package since torchaudio 2.9; it is not installed."""
+        import numpy as np
+        import torch
+
+        stems = {"vocals": torch.linspace(-0.5, 0.5, 2 * 441).reshape(2, 441),
+                 "no_vocals": torch.full((2, 441), 2.0)}  # too loud: Demucs scales it down
+
+        def main(args):
+            assert separation.demucs.separate.save_audio is not original
+            for name, wav in stems.items():
+                separation.demucs.separate.save_audio(wav, str(tmp_path / f"{name}.wav"), samplerate=44100,
+                                                      bitrate=320, preset=2, clip="rescale", as_float=True,
+                                                      bits_per_sample=16)
+
+        original = separation.demucs.separate.save_audio
+        monkeypatch.setattr(separation.demucs.separate, "main", main)
+        monkeypatch.setattr("torchaudio.save", lambda *args, **kwargs: 1 / 0)
+        separation._separate_with_demucs(str(song), str(tmp_path), DemucsModel.HTDEMUCS)
+
+        assert separation.demucs.separate.save_audio is original  # put back
+        vocals, rate = sf.read(str(tmp_path / "vocals.wav"), dtype="float32")
+        assert rate == 44100 and sf.info(str(tmp_path / "vocals.wav")).subtype == "FLOAT"
+        np.testing.assert_array_equal(vocals, stems["vocals"].numpy().T)
+        loud, _ = sf.read(str(tmp_path / "no_vocals.wav"), dtype="float32")
+        assert loud.shape == (441, 2) and 0.9 < float(np.abs(loud).max()) <= 1.0
+
+    def test_demucs_writer_is_put_back_after_an_error(self, tmp_path, song, monkeypatch):
+        original = separation.demucs.separate.save_audio
+        monkeypatch.setattr(separation.demucs.separate, "main", lambda args: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            separation._separate_with_demucs(str(song), str(tmp_path), DemucsModel.HTDEMUCS)
+        assert separation.demucs.separate.save_audio is original
+
     def test_released_after_the_model_load_and_after_the_demixing(self, tmp_path, song, swallowing_separator):
         # On Windows the GPU memory counts toward the memory the system can commit,
         # and the stems are written in the main memory

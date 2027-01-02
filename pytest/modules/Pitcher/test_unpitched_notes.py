@@ -320,6 +320,45 @@ class TestAsRap(unittest.TestCase):
         self.assertEqual([(s.note_type, s.note) for s in result],
                          [(":", "D4"), ("F", "D4"), ("F", "D4"), (":", "G4")])
 
+    def test_notes_without_lyrics_hold_no_word_on(self):
+        """A run of notes without lyrics after a sung word is no hold of it: the word is judged alone."""
+        from modules.Pitcher.unpitched_notes import holds_on
+        word = _note(0.0, 0.5, word="la ", note="C4")
+        free = _note(0.5, 1.0, word="~ ", note="C4", note_type="F")
+        free.no_lyrics = True
+        self.assertFalse(holds_on(word, free))
+        self.assertTrue(holds_on(word, _note(0.5, 1.0, word="~ ", note="D4")))
+        word.line_break_after = True
+        self.assertFalse(holds_on(word, _note(0.5, 1.0, word="~ ", note="D4")))
+
+    @staticmethod
+    def _word_and_run(no_lyrics):
+        """A sung word, a short breathy word, then a run of freestyle notes sung on pitches."""
+        segments = [_note(0.0, 1.0, word="la ", note="D4"), _note(1.0, 1.3, word="ah ", note="F4")]
+        for k, note in enumerate(("E4", "G4", "A4", "G4", "E4")):
+            # (freestyle notes of the lyrics: a backing vocal with words of its own)
+            run = _note(1.3 + 0.4 * k, 1.7 + 0.4 * k, word="~ " if no_lyrics else "oh ", note=note, note_type="F")
+            run.no_lyrics = no_lyrics
+            segments.append(run)
+        return segments
+
+    def test_notes_without_lyrics_neither_lengthen_a_passage_nor_take_its_pitch(self):
+        from unittest.mock import patch
+        import modules.Pitcher.unpitched_notes as un
+        times, has_pitch, loud = _frames((0.0, 1.0, True, True), (1.0, 1.3, False, True), (1.3, 3.3, True, True))
+        judged = [False, True] + [False] * 5  # the breathy word (0.3 s) judged without a pitch
+        with patch.object(un, "judge_notes", lambda spans, evidence: list(judged)):
+            # freestyle notes of the lyrics lengthen its passage past the shortest one ...
+            self.assertTrue(find_unpitched_notes(self._word_and_run(False), times, has_pitch, loud)[1])
+            # ... notes without lyrics do not: alone it is too short to be a passage
+            self.assertFalse(find_unpitched_notes(self._word_and_run(True), times, has_pitch, loud)[1])
+        # next to a passage, freestyle notes of the lyrics go to its pitch; notes without lyrics keep theirs
+        moved = as_freestyle(self._word_and_run(False), judged)
+        self.assertEqual({s.note for s in moved[1:]}, {"D4"})
+        kept = as_freestyle(self._word_and_run(True), judged)
+        self.assertEqual([s.note for s in kept[2:]], ["E4", "G4", "A4", "G4", "E4"])
+        self.assertTrue(all(s.no_lyrics for s in kept[2:]))
+
     def test_a_syllable_with_an_earlier_freestyle_continuation_stays_freestyle(self):
         """Any freestyle note of a syllable from before keeps the syllable's flagged notes freestyle;
         other syllables of the run become rap notes."""

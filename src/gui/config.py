@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import unicodedata
 import tempfile
 import time
 from pathlib import Path
@@ -34,6 +35,10 @@ _DEFAULTS = {
     "whisper_batch_size": 0,  # 0 = Auto: UltraSinger scales it to GPU VRAM
     "whisper_compute_type": "",
     "whisper_align_model": "",
+    # Word alignment models fine-tuned on singing (on when there is one for the
+    # language: in this folder, or in the model repository)
+    "disable_singing_aligner": False,
+    "singing_aligner_model": "",
     # VAD / ASR (tuned for singing)
     "vad_onset": 0.35,
     "vad_offset": 0.20,
@@ -51,6 +56,8 @@ _DEFAULTS = {
     "disable_onset_correction": False,
     "disable_phoneme_word_starts": False,
     "disable_heard_word_starts": False,
+    "disable_notes_without_lyrics": False,
+    "disable_held_note_joining": False,
     "disable_denoise_track_noise": False,
     "denoise_nr": 20,
     "denoise_nf": -80,
@@ -61,6 +68,10 @@ _DEFAULTS = {
     "vocal_runs_threshold": 1.0,
     "pitch_change_split": True,
     "pitch_notes": False,
+    # Where the notes come from: "auto", "own" (segmentation_model), "repository",
+    # "sheetsage2" (the downloadable note model) or "none" (the word timing)
+    "note_model": "auto",
+    "disable_second_pitch": False,  # no second opinion of the downloaded note model on the pitches
     "segmentation_model": "",
     "segmentation_model_repo": "",
     "segmentation_model_token": "",  # stored in system keyring, never written to config.json
@@ -68,7 +79,7 @@ _DEFAULTS = {
     "lead_vocal_pitch": True,
     # Note pitches from their musical context: "off", "balanced" or "strong";
     # needs a trained pitch context model (tools/train_pitch_context.py)
-    "pitch_context": "off",
+    "pitch_context": "balanced",
     "pitch_context_model": "",
     # Chart confidence: rate the finished chart of a segmentation model (on when a
     # chart confidence model is there: a local file, or chart_confidence.npz of the
@@ -82,11 +93,15 @@ _DEFAULTS = {
     "training_model": "",
     "training_epochs": 30,
     "training_pitch_context_model": "",
+    "training_aligner_language": "en",
+    "training_aligner_folder": "",
     "keep_numbers": False,
     # Lyrics Lookup
     "disable_lyrics_lookup": False,
     # The user's own lyrics of one song (per-song setting; no song gets a global value)
     "lyrics_text": "",
+    # Text added after the title of one song in its folder name and #TITLE (per-song setting)
+    "title_note": "",
     "disable_reference_lyrics": False,
     "disable_synced_lyrics_check": False,
     # Freestyle detection
@@ -107,9 +122,10 @@ _DEFAULTS = {
     "llm_retry_max": 3,
     # Remote speech-to-text (Whisper alternative; the notes are timed locally)
     "remote_stt": False,
-    # "openai-compatible" (base URL + model below) or "gemini" (a hosted
-    # multimodal model; text only, the local transcription still runs)
-    "remote_stt_provider": "openai-compatible",
+    # "gemini" (a hosted multimodal model; text only, the local transcription
+    # still runs; the default: it heard sung lyrics best) or "openai-compatible"
+    # (base URL + model below). A saved value is kept (see load_config).
+    "remote_stt_provider": "gemini",
     "remote_stt_gemini_model": "gemini-flash-latest",
     "remote_stt_api_base_url": "https://api.groq.com/openai/v1",
     "remote_stt_api_key": "",  # stored in system keyring, never written to config.json
@@ -339,6 +355,13 @@ def _ensure_config_dir() -> None:
         logger.info("Created secure config directory: %s", _CONFIG_DIR)
 
 
+def ensure_config_dir() -> Path:
+    """The settings directory, made (private to the user) when missing: for
+    the files of the conversions in it as well."""
+    _ensure_config_dir()
+    return _CONFIG_DIR
+
+
 def _secure_existing_files(config: dict) -> None:
     """Restrict the settings and cookie files to their owner (POSIX).
 
@@ -367,6 +390,33 @@ def octave_consistency_choice(value) -> str:
     if value is True:
         return "all"
     return value if value in ("all", "off") else "model"
+
+
+# Characters a title note cannot hold, replaced by a space: control characters (e.g. NUL,
+# which no command line can hold), lone surrogates and line or paragraph separators.
+# Format characters (e.g. the zero-width joiner of an emoji sequence) are kept.
+_NOT_IN_A_NOTE = ("Cc", "Cs", "Zl", "Zp")
+
+
+def clean_title_note(value) -> str:
+    """The title note of a song as the conversion gets it (as
+    modules.os_helper.clean_title_note): on one line, without control characters
+    (e.g. NUL, which no command line can hold) and surrounding or repeated spaces."""
+    if not isinstance(value, str):
+        return ""
+    text = "".join(" " if unicodedata.category(char) in _NOT_IN_A_NOTE else char for char in value)
+    return " ".join(text.split())
+
+
+# The remote speech-to-text providers (as modules.Speech_Recognition.remote_stt.PROVIDERS)
+REMOTE_STT_PROVIDERS = ("gemini", "openai-compatible")
+
+
+def remote_stt_provider_choice(value) -> str:
+    """The remote speech-to-text provider of a setting: "gemini" or
+    "openai-compatible"; any other value (e.g. hand-edited) is the default,
+    so that what the settings show and what a conversion uses agree."""
+    return value if value in REMOTE_STT_PROVIDERS else _DEFAULTS["remote_stt_provider"]
 
 
 # The download limits of a video link: whole numbers, 0 = no limit
@@ -521,6 +571,12 @@ def load_config() -> dict:
     # provider list gets one: a list the user has emptied stays empty.
     if "llm_providers" not in stored:
         _migrate_single_llm_to_provider(config)
+
+    # Remote speech-to-text switched on before there was a choice of provider used
+    # the OpenAI-compatible endpoint: it keeps it (the default is the hosted model now)
+    if stored.get("remote_stt") is True and "remote_stt_provider" not in stored:
+        config["remote_stt_provider"] = "openai-compatible"
+    config["remote_stt_provider"] = remote_stt_provider_choice(config.get("remote_stt_provider"))
 
     # Migrate the legacy on/off "octave_consistency" switch
     config["octave_consistency"] = octave_consistency_choice(config.get("octave_consistency"))

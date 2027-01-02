@@ -2,6 +2,9 @@
 
 import unittest
 from unittest.mock import patch, MagicMock
+
+import pytest
+
 from src.modules.Speech_Recognition.TranscribedData import TranscribedData
 from src.modules.Speech_Recognition.Whisper import (
     convert_to_transcribed_data,
@@ -11,6 +14,16 @@ from src.modules.Speech_Recognition.Whisper import (
     transcribe_with_whisper,
     WhisperModel,
 )
+
+
+@pytest.fixture(autouse=True)
+def _cuda_build(monkeypatch):
+    """Every test starts from a CUDA build of PyTorch, also where the ROCm build is
+    installed (Whisper then leaves the GPU); the ROCm tests set torch.version.hip themselves."""
+    import torch
+
+    monkeypatch.setattr(torch.version, "hip", None, raising=False)
+
 
 class ConvertToTranscribedDataTest(unittest.TestCase):
     def test_convert_to_transcribed_data(self):
@@ -273,9 +286,10 @@ class DetectLanguageFromAudioTest(unittest.TestCase):
 
         self.assertEqual(result, "en")
 
+    @patch("ctranslate2.get_supported_compute_types", return_value={"float16", "int8", "float32"})
     @patch("faster_whisper.WhisperModel")
     @patch("whisperx.load_audio")
-    def test_uses_the_compute_type_of_the_transcription(self, mock_load_audio, mock_fw_model_cls):
+    def test_uses_the_compute_type_of_the_transcription(self, mock_load_audio, mock_fw_model_cls, _supported):
         import numpy as np
         mock_load_audio.return_value = np.zeros(16000, dtype=np.float32)
         mock_fw_model_cls.return_value.detect_language.return_value = ("de", 0.9, [("de", 0.9)])
@@ -285,9 +299,10 @@ class DetectLanguageFromAudioTest(unittest.TestCase):
         detect_language_from_audio("/fake/audio.wav", device="cuda")
         self.assertEqual(mock_fw_model_cls.call_args.kwargs["compute_type"], "float16")
 
+    @patch("ctranslate2.get_supported_compute_types", return_value={"float16", "int8", "float32"})
     @patch("faster_whisper.WhisperModel")
     @patch("whisperx.load_audio")
-    def test_gpu_without_float16_falls_back(self, mock_load_audio, mock_fw_model_cls):
+    def test_gpu_without_float16_falls_back(self, mock_load_audio, mock_fw_model_cls, _supported):
         """On older GPUs without efficient float16 the detection must still
         work, or the synced-lyrics fast path is lost."""
         import numpy as np
@@ -295,7 +310,7 @@ class DetectLanguageFromAudioTest(unittest.TestCase):
         model = MagicMock()
         model.detect_language.return_value = ("de", 0.9, [("de", 0.9)])
 
-        def create(name, device, compute_type):
+        def create(name, device, device_index, compute_type):
             if compute_type == "float16":
                 raise ValueError("Requested float16 compute type, but the target device or backend "
                                  "do not support efficient float16 computation.")
@@ -685,6 +700,138 @@ class TranscribeWithWhisperReleasesModelsTest(unittest.TestCase):
 
         self.assertIsNone(kept_frames[0].f_locals["model_a"])
         self.assertIsNone(models[0]())
+
+
+class WhisperOnRocmTest(unittest.TestCase):
+    """With the ROCm (AMD) build of PyTorch the Whisper model, which runs in
+    CTranslate2, uses the CPU with int8; the alignment keeps the GPU."""
+
+    def setUp(self):
+        import torch
+
+        rocm = patch.object(torch.version, "hip", "7.2.26015", create=True)
+        rocm.start()
+        self.addCleanup(rocm.stop)
+
+    def test_device_and_compute_type(self):
+        from src.modules.Speech_Recognition.Whisper import whisper_device
+
+        self.assertEqual(whisper_device("cuda", None), ("cpu", "int8"))
+        self.assertEqual(whisper_device("cuda", "float16"), ("cpu", "int8"))
+        self.assertEqual(whisper_device("cpu", None), ("cpu", "int8"))
+        self.assertEqual(whisper_device("cpu", "float32"), ("cpu", "float32"))
+
+    def test_cuda_build_keeps_the_gpu(self):
+        import torch
+        from src.modules.Speech_Recognition.Whisper import whisper_device
+
+        with patch.object(torch.version, "hip", None, create=True), \
+                patch("ctranslate2.get_supported_compute_types", return_value={"float16", "int8", "float32"}):
+            self.assertEqual(whisper_device("cuda", None), ("cuda", "float16"))
+            self.assertEqual(whisper_device("cuda", "int8"), ("cuda", "int8"))
+
+
+    @patch("whisperx.load_audio")
+    @patch("faster_whisper.WhisperModel")
+    def test_language_detection_on_the_cpu(self, mock_model_class, mock_load_audio):
+        mock_model_class.return_value.detect_language.return_value = ("en", 0.9, [("en", 0.9)])
+        with patch("builtins.print"):
+            detect_language_from_audio("/fake/audio.wav", device="cuda")
+        mock_model_class.assert_called_once_with("tiny", device="cpu", device_index=0, compute_type="int8")
+
+    def test_transcription_on_the_cpu_and_alignment_on_the_gpu(self):
+        import numpy as np
+
+        pipeline = MagicMock()
+        pipeline.transcribe.return_value = {"segments": [{"text": "hello"}], "language": "en"}
+        with patch("whisperx.load_model", return_value=pipeline) as load_model, \
+                patch("whisperx.load_audio", return_value=np.zeros(16000, dtype=np.float32)), \
+                patch("whisperx.load_align_model", return_value=(MagicMock(), {})) as load_align_model, \
+                patch("whisperx.align", return_value={"segments": []}), \
+                patch("torch.cuda.empty_cache"), patch("builtins.print"):
+            transcribe_with_whisper("/fake/audio.wav", WhisperModel.TINY, device="cuda", language="en",
+                                    compute_type="float16")
+        self.assertEqual(load_model.call_args.kwargs["device"], "cpu")
+        self.assertEqual(load_model.call_args.kwargs["compute_type"], "int8")
+        self.assertEqual(load_align_model.call_args.kwargs["device"], "cuda")
+
+
+class WhisperGpuIndexTest(unittest.TestCase):
+    """Whisper and the VAD model of WhisperX run on the GPU the start chose
+    (another one than GPU 0 when the PyTorch build does not support GPU 0)."""
+
+    def test_transcription_on_the_chosen_gpu(self):
+        import numpy as np
+
+        pipeline = MagicMock()
+        pipeline.transcribe.return_value = {"segments": [{"text": "hello"}], "language": "en"}
+        with patch("whisperx.load_model", return_value=pipeline) as load_model, \
+                patch("whisperx.load_audio", return_value=np.zeros(16000, dtype=np.float32)), \
+                patch("whisperx.load_align_model", return_value=(MagicMock(), {})), \
+                patch("whisperx.align", return_value={"segments": []}), \
+                patch("torch.cuda.is_available", return_value=True), \
+                patch("torch.cuda.current_device", return_value=1), \
+                patch("torch.cuda.empty_cache"), patch("builtins.print"):
+            transcribe_with_whisper("/fake/audio.wav", WhisperModel.TINY, device="cuda", language="en",
+                                    compute_type="float16")
+        self.assertEqual((load_model.call_args.kwargs["device"], load_model.call_args.kwargs["device_index"]),
+                         ("cuda", 1))
+
+    @patch("whisperx.load_audio")
+    @patch("faster_whisper.WhisperModel")
+    def test_language_detection_on_the_chosen_gpu(self, mock_model_class, mock_load_audio):
+        mock_model_class.return_value.detect_language.return_value = ("en", 0.9, [("en", 0.9)])
+        with patch("torch.cuda.is_available", return_value=True), \
+                patch("torch.cuda.current_device", return_value=1), patch("builtins.print"):
+            detect_language_from_audio("/fake/audio.wav", device="cuda", compute_type="float16")
+        mock_model_class.assert_called_once_with("tiny", device="cuda", device_index=1, compute_type="float16")
+
+    def test_the_cpu_has_index_0(self):
+        from src.modules.Speech_Recognition.Whisper import _index
+
+        with patch("torch.cuda.is_available", return_value=True), \
+                patch("torch.cuda.current_device", return_value=1):
+            self.assertEqual((_index("cpu"), _index("cuda")), (0, 1))
+
+
+class WhisperComputeTypeTest(unittest.TestCase):
+    """The default on a GPU is float16, where the GPU computes it efficiently."""
+
+    def _default(self, **supported):
+        import torch
+        from src.modules.Speech_Recognition.Whisper import whisper_device
+
+        with patch.object(torch.version, "hip", None, create=True), \
+                patch("torch.cuda.is_available", return_value=True), \
+                patch("torch.cuda.current_device", return_value=1), \
+                patch("ctranslate2.get_supported_compute_types", **supported) as asked:
+            device, compute_type = whisper_device("cuda", None)
+        # the GPU the start chose
+        asked.assert_called_once_with("cuda", 1)
+        self.assertEqual(device, "cuda")
+        return compute_type
+
+    def test_float16(self):
+        self.assertEqual(self._default(return_value={"float16", "int8_float16", "int8", "float32"}), "float16")
+
+    def test_gpu_without_efficient_float16(self):
+        """Compute capability 6.1: int8, as the error message of the transcription used to ask for."""
+        self.assertEqual(self._default(return_value={"int8", "int8_float32", "float32"}), "int8")
+
+    def test_gpu_with_float32_only(self):
+        self.assertEqual(self._default(return_value={"float32"}), "float32")
+
+    def test_unknown_stays_float16(self):
+        self.assertEqual(self._default(side_effect=RuntimeError("CUDA driver")), "float16")
+        self.assertEqual(self._default(return_value=set()), "float16")
+
+    def test_the_cpu_and_a_given_type_ask_nothing(self):
+        from src.modules.Speech_Recognition.Whisper import whisper_device
+
+        with patch("ctranslate2.get_supported_compute_types") as asked:
+            self.assertEqual(whisper_device("cpu", None), ("cpu", "int8"))
+            self.assertEqual(whisper_device("cuda", "float32"), ("cuda", "float32"))
+        asked.assert_not_called()
 
 
 if __name__ == "__main__":

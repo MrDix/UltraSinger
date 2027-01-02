@@ -697,6 +697,49 @@ class TestAlignLyricsToAudio:
         assert "Lyrics alignment:" in out and "lines at their LRC time (whole song, free end)" in out
         assert "Reference alignment:" in out
 
+    def test_a_squeezed_line_that_is_not_heard_is_left_out(self, capsys):
+        # line 6 is not sung: its two words land within a quarter of a second next to line 7
+        segments = lrc_segments(12)
+        sung = [None if i == 6 else s["start"] for i, s in enumerate(segments)]
+        model, audio = fake_song(segments, sung, 45.0)
+        heard = [(w, t + 0.1 * k, t + 0.1 * k + 0.05) for seg, t in zip(segments, sung) if t is not None
+                 for k, w in enumerate(seg["text"].split())]
+
+        before, _ = align_with(model, audio, segments)
+        capsys.readouterr()
+        not_heard = []
+        words, _ = align_with(model, audio, segments, heard_words=heard, not_heard=not_heard)
+
+        assert len(before) == 24 and len(words) == 22
+        assert not_heard == [6]
+        assert "gg" not in [w["word"] for w in words]
+        assert [w["line_end"] for w in words] == [False, True] * 11
+        out = capsys.readouterr().out
+        assert "squeezed in where the transcription heard none of their words" in out
+        assert "at the end that the recording does not have" not in out
+
+    def test_a_line_that_is_not_heard_with_times_from_the_transcription(self, capsys):
+        # plain lyrics: the times of the lines come from the heard words, and a line without any is left out
+        segments = lrc_segments(12)
+        model, audio = fake_song(segments, [s["start"] for s in segments], 45.0)
+        heard = [(w, seg["start"] + 0.1 * k, seg["start"] + 0.1 * k + 0.05) for i, seg in enumerate(segments)
+                 if i != 6 for k, w in enumerate(seg["text"].split())]
+        not_heard = []
+        words, _ = align_with(model, audio, segments, line_time="time from the transcription", heard_words=heard,
+                              not_heard=not_heard)
+        assert len(words) == 22 and "gg" not in [w["word"] for w in words]
+        assert not_heard == [6]
+        out = capsys.readouterr().out
+        assert "where the transcription heard none of their words" in out
+        assert "squeezed in" not in out
+
+    def test_heard_words_are_not_used_without_line_times(self):
+        segments = lrc_segments(12)
+        sung = [None if i == 6 else s["start"] for i, s in enumerate(segments)]
+        model, audio = fake_song(segments, sung, 45.0)
+        words, _ = align_with(model, audio, segments, line_time=None, heard_words=[("zz", 1.0, 1.1)])
+        assert len(words) == 24
+
     def test_pieces_first_then_the_whole_song(self):
         segments = lrc_segments(20)
         model, audio = fake_song(segments, [s["start"] for s in segments], 70.0)

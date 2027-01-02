@@ -17,16 +17,28 @@ note onto the ptAKF beat-tone sequence:
     3. Split runs at pitch changes via dynamic programming (a split must
        gain more hits than ``_SPLIT_PENALTY``).
     4. Merge adjacent short segments back when no hits are lost
-       (playability smoothing, ``min_note_ms``).
+       (playability smoothing, ``min_note_ms``), then when none is lost on
+       Medium (a tone that flutters between two semitones), and leave out
+       the short ones that remain, but for the first one of a note.
 
 The first sub-note keeps the syllable text, the rest become "~"
 continuations.  Freestyle and rap notes pass through unchanged.
+
+The game's detector often hears a voice an octave low (on one song, 14 % of
+the beats), and the game ignores the octave when it scores. So each piece
+keeps the pitch class the refit chose, in the octave of the note it was cut
+from, whose pitch the octave passes before have settled: on one song, the
+notes an octave off the sung pitch fell from 58 to 12 at the same score.
+Fill notes (sung where no note is) take the octave nearest the note before
+them; they hold no word on, so they are written as freestyle "~" notes in
+lines of their own (inside a word they are left out).
 
 Benchmark (10 songs): Medium score 72.8% -> 90.0%, Easy 81.1% -> 94.2%.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import statistics
 from functools import lru_cache
@@ -50,6 +62,37 @@ _TOL = 0.0
 _MIN_SEG_BEATS = 2
 _SPLIT_PENALTY = 0.25
 _PTAKF_TONE_OFFSET = 36  # ptAKF tone 0 = C2 = MIDI 36
+# Pieces shorter than min_note_ms that the score-neutral smoothing left:
+# - A short piece joins a piece right next to it when no beat is lost on
+#   Medium, where a semitone beside the note still counts (see
+#   _join_short_pieces): a tone that flutters between two semitones stays one
+#   note, a step that lasts stays a step.
+# - Of the short pieces that are left, only the first one of a note stays (it
+#   starts the note's syllable); the others are left out.
+# On the benchmark (100 songs, score chart style) the notes under 0.1 s fell
+# from 35.6 % to 11.6 % of the pitched notes (714 -> 537 notes per song), the
+# notes' time in agreement with hand-made charts rose by 3.8 points and their
+# pitch agreement by 1.0. The game score on the vocal stem went from 96.4 to
+# 95.9 % on Medium and from 97.6 to 96.9 % on Easy; on Hard, which counts only
+# the exact semitone, from 90.5 to 75.2 %: the flutter that is one note now
+# was hit beat by beat before. Enforcing the length for every note costs more
+# than it gains: leaving out short first pieces too took 1.7 points on Medium
+# and 1.2 points of the word starts within 0.1 s, joining every short piece
+# to a neighbour at any loss 5.9 points on Medium.
+_MEDIUM_TOL = 1
+# The game's detector mishears a tone as another pitch class (a fourth or a
+# fifth off: a harmonic or a subharmonic), most of all high notes, which lie
+# above its range (from C6, MIDI 84, on). Where the note that is refit is sure
+# of its pitch (two pitch tracks agree on it, see _sure_source) or lies that
+# high, a beat that the detector hears _SOURCE_MIN_DIFF semitones or more
+# from the note's pitch class counts as heard on the note's. Smaller steps
+# are the melody within the note and stay the detector's. On the benchmark,
+# hand-made charts had the pitch class of the sure note in 94 % of the pieces
+# a fourth or more off it (and the detector's in 6 %); the pitch agreement
+# with them rose by 0.5 points more, while the game score, measured with the
+# same detector on the vocal stem, fell by another 1.2 points on Medium.
+_SOURCE_MIN_DIFF = 5
+_DETECTOR_TOP_MIDI = 84
 
 
 def _fold(diff: int) -> int:
@@ -74,13 +117,21 @@ def _best_class(beat_tones: list[int], tol: float = _TOL) -> tuple[int, int]:
 
 
 def _segment_midi(beat_tones: list[int], cls: int) -> int:
-    """Absolute MIDI note for a segment: median of the tones matching the
-    chosen pitch class (keeps the real octave for readability)."""
+    """Absolute MIDI note for a segment: pitch class ``cls`` in the octave
+    of the median of the tones matching it (keeps the real octave for
+    readability; the median of tones in two octaves lies between them, and
+    halfway between two octaves the lower one is taken)."""
     matching = [bt for bt in beat_tones
                 if bt >= 0 and abs(_fold(bt - cls)) <= _TOL]
     if not matching:
         matching = [bt for bt in beat_tones if bt >= 0]
-    return int(statistics.median(matching)) + _PTAKF_TONE_OFFSET
+        return int(statistics.median(matching)) + _PTAKF_TONE_OFFSET
+    return cls + 12 * math.ceil((statistics.median(matching) - cls) / 12 - 0.5) + _PTAKF_TONE_OFFSET
+
+
+def _in_octave_of(midi: int, target: int) -> int:
+    """``midi`` moved by whole octaves to the octave nearest ``target`` (the pitch class stays)."""
+    return midi + 12 * round((target - midi) / 12)
 
 
 def _segment_beat_tones(beat_tones: list[int]) -> list[tuple[int, int, int]]:
@@ -186,6 +237,91 @@ def _smooth_segments(
     return segs
 
 
+def _best_class_medium(beat_tones: list[int]) -> tuple[int, int]:
+    """Of the pitch classes heard on a beat, the one with the most hits on
+    Medium (of those, the one with the most exact hits), and its hits on
+    Medium. (A class between two tones that are heard would hit both on
+    Medium, and is sung on no beat.)"""
+    heard = sorted({bt % 12 for bt in beat_tones if bt >= 0}) or [0]
+    best = max(heard, key=lambda c: (_hits_for_class(beat_tones, c, _MEDIUM_TOL), _hits_for_class(beat_tones, c)))
+    return best, _hits_for_class(beat_tones, best, _MEDIUM_TOL)
+
+
+def _join_short_pieces(
+    segments: list[tuple[int, int, int]],
+    beat_tones: list[int],
+    min_note_beats: float,
+) -> list[tuple[int, int, int]]:
+    """Join the pieces shorter than ``min_note_beats`` to a piece right next
+    to them when that loses no hit on Medium (to the longer one when both
+    sides do). The joined piece gets the pitch class that hits the most of
+    its beats on Medium: a tone that flutters between two semitones becomes
+    one note on the semitone it is on most."""
+    if min_note_beats <= 0:
+        return segments
+    segs = list(segments)
+
+    def medium_hits(off: int, length: int, midi: int) -> int:
+        return _hits_for_class(beat_tones[off:off + length], midi - _PTAKF_TONE_OFFSET, _MEDIUM_TOL)
+
+    while len(segs) > 1:
+        best = None
+        for k, (off, length, midi) in enumerate(segs):
+            if length >= min_note_beats:
+                continue
+            for nb in (k - 1, k + 1):
+                if not 0 <= nb < len(segs):
+                    continue
+                noff, nlen, nmidi = segs[nb]
+                # (only pieces without an unvoiced gap between them, as in _smooth_segments)
+                if noff != off + length and off != noff + nlen:
+                    continue
+                lo, hi = min(off, noff), max(off + length, noff + nlen)
+                cls, hits = _best_class_medium(beat_tones[lo:hi])
+                loss = medium_hits(off, length, midi) + medium_hits(noff, nlen, nmidi) - hits
+                if loss <= 0 and (best is None or (loss, -nlen) < best[0]):
+                    best = ((loss, -nlen), k, nb, (lo, hi - lo, _segment_midi(beat_tones[lo:hi], cls)))
+        if best is None:
+            break
+        _, k, nb, joined = best
+        a, b = sorted((k, nb))
+        segs[a] = joined
+        del segs[b]
+    return segs
+
+
+def _sure_source(orig: MidiSegment, midi: int) -> bool:
+    """Whether the pitch class of the note that is refit is kept where the
+    detector hears another one far from it (see ``_SOURCE_MIN_DIFF``): two
+    pitch tracks agree on its pitch class (the octave passes may have moved
+    the note by octaves since), or it lies above the detector's range."""
+    return midi >= _DETECTOR_TOP_MIDI or bool(
+        orig.pitch_locked and orig.check_midi is not None and abs(_fold(orig.check_midi - midi)) <= 1)
+
+
+def _tones_near_source(beat_tones: list[int], midi: int) -> list[int]:
+    """``beat_tones`` with the tones ``_SOURCE_MIN_DIFF`` semitones or more
+    from the pitch class of ``midi`` (octaves apart count as the same) put
+    on it (a note below the detector's range: in its lowest octave)."""
+    tone = midi - _PTAKF_TONE_OFFSET
+    if tone < 0:
+        tone %= 12
+    return [tone if bt >= 0 and abs(_fold(bt - tone)) >= _SOURCE_MIN_DIFF else bt for bt in beat_tones]
+
+
+def _drop_short_pieces(
+    segments: list[tuple[int, int, int]],
+    min_note_beats: float,
+    keep_first: bool = True,
+) -> list[tuple[int, int, int]]:
+    """The pieces of a note without those shorter than ``min_note_beats``
+    (with ``keep_first``, the first piece stays: it starts the note's
+    syllable)."""
+    if min_note_beats <= 0:
+        return segments
+    return [seg for k, seg in enumerate(segments) if (k == 0 and keep_first) or seg[1] >= min_note_beats]
+
+
 def _continuation_word(word: str) -> str:
     """Continuation syllable marker matching the word's spacing style."""
     return "~ " if word.endswith(" ") else "~"
@@ -287,10 +423,61 @@ def _plan_fill_segments(
                 run = grid_tones[run_start:i]
                 parts = _segment_beat_tones(run)
                 parts = _smooth_segments(parts, run, min_note_beats)
+                parts = _join_short_pieces(parts, run, min_note_beats)
+                parts = _drop_short_pieces(parts, min_note_beats, keep_first=False)
                 fills.extend((run_start + off, length, midi)
                              for off, length, midi in parts)
             run_start = None
     return fills
+
+
+def _fill_cuts_a_word(before: list | None, after: list | None) -> bool:
+    """Whether a run of fill notes between the planned notes ``before`` and
+    ``after`` (None: no note there) would stand inside a word: the note before
+    does not end its word (no space at its end, no line break after it), or
+    the note after holds the word before on (its text starts with "~", and it
+    is no note without lyrics). Its lines of its own would cut the word in two."""
+    if before is not None and not before[3].endswith(" ") and not before[5]:
+        return True
+    return after is not None and after[3].lstrip().startswith("~") and not after[7]
+
+
+def _fill_lines(planned: list[list]) -> tuple[list[list], int]:
+    """The fill notes of ``planned`` (sorted by beat; a fill note holds its MIDI
+    pitch) as freestyle "~" notes without lyrics (the writer puts them in
+    lines of their own), each in the octave nearest the note before it. A run
+    of fill notes inside a word (see ``_fill_cuts_a_word``) is left out: it
+    would cut the word in two lines. Returns the notes and the number of fill
+    notes kept."""
+    out: list[list] = []
+    kept = 0
+    prev_midi = None  # pitch of the note before (a kept fill note counts)
+    k = 0
+    while k < len(planned):
+        if not planned[k][6]:
+            # (a note without lyrics is sung on its pitch: it counts, unlike a
+            # freestyle or rap note without one)
+            if planned[k][4] not in ("F", "R", "G") or planned[k][7]:
+                prev_midi = int(librosa.note_to_midi(planned[k][2]))
+            out.append(planned[k])
+            k += 1
+            continue
+        run_end = k
+        while run_end + 1 < len(planned) and planned[run_end + 1][6]:
+            run_end += 1
+        before = out[-1] if out else None
+        after = planned[run_end + 1] if run_end + 1 < len(planned) else None
+        if _fill_cuts_a_word(before, after):
+            k = run_end + 1
+            continue
+        for fill in planned[k:run_end + 1]:
+            midi = fill[2] if prev_midi is None else _in_octave_of(fill[2], prev_midi)
+            prev_midi = midi
+            fill[2] = librosa.midi_to_note(midi)
+            out.append(fill)
+            kept += 1
+        k = run_end + 1
+    return out, kept
 
 
 def refit_notes_ptakf(
@@ -313,9 +500,13 @@ def refit_notes_ptakf(
         vocal_audio_path: Path to the vocal-only audio file.
         bpm: Real BPM for beat/time conversion.
         min_note_ms: Segments shorter than this are merged back into a
-            neighbour when the merge is score-neutral.
+            neighbour when the merge is score-neutral, or loses no beat on
+            Medium (see ``_join_short_pieces``); those that are left are
+            left out, but for the first one of a note (see
+            ``_drop_short_pieces``). 0 keeps every segment.
         fill: Also chart sung regions outside all existing notes (ad-libs,
-            vocalises, melisma tails) as "~" notes.
+            vocalises, melisma tails) as freestyle "~" notes in lines of
+            their own (not inside a word, see ``_fill_lines``).
         fill_min_ms: Minimum length of an uncharted voiced run before it
             is filled (guards against separation bleed and noise).
         language: Optional language code used to hyphenate multi-syllable
@@ -423,7 +614,8 @@ def _refit(
     # its fractional beat position falls below the new GAP epsilon
     # (verified end-to-end: max beat-time deviation dropped from ~34 ms,
     # i.e. a full beat, to the intended epsilon of ~9 ms).
-    planned: list[tuple[int, int, str, str, str, bool]] = []
+    # [start_beat, duration, note, word, type, line break after, fill, no lyrics]
+    planned: list[list] = []
     covered: set[int] = set()
     refit_count = 0
     freestyled_count = 0
@@ -432,11 +624,14 @@ def _refit(
         covered.update(range(note.start_beat, note.start_beat + note.duration))
 
         if orig.note_type in ("F", "R", "G"):
-            planned.append((note.start_beat, note.duration, orig.note,
-                            orig.word, orig.note_type, orig.line_break_after))
+            planned.append([note.start_beat, note.duration, orig.note,
+                            orig.word, orig.note_type, orig.line_break_after, False, orig.no_lyrics])
             continue
 
         beat_tones = [beat_tone(note.start_beat + off) for off in range(note.duration)]
+        orig_midi = int(librosa.note_to_midi(orig.note))
+        if _sure_source(orig, orig_midi):
+            beat_tones = _tones_near_source(beat_tones, orig_midi)
         parts = _segment_beat_tones(beat_tones)
         if not parts:
             # No voiced ptAKF beat anywhere in this note: it is unhittable
@@ -444,23 +639,27 @@ def _refit(
             # it stays visible with its lyric but is excluded from scoring —
             # honest for the player too, since there is nothing singable
             # underneath.
-            planned.append((note.start_beat, note.duration, orig.note,
-                            orig.word, "F", orig.line_break_after))
+            planned.append([note.start_beat, note.duration, orig.note,
+                            orig.word, "F", orig.line_break_after, False, orig.no_lyrics])
             freestyled_count += 1
             continue
         parts = _smooth_segments(parts, beat_tones, min_note_beats)
+        parts = _join_short_pieces(parts, beat_tones, min_note_beats)
+        parts = _drop_short_pieces(parts, min_note_beats)
 
         refit_count += 1
         words = _distribute_syllables(orig.word, len(parts), language)
         for k, (off, length, midi) in enumerate(parts):
-            planned.append((
+            planned.append([
                 note.start_beat + off,
                 length,
-                librosa.midi_to_note(midi),
+                librosa.midi_to_note(_in_octave_of(midi, orig_midi)),
                 words[k],
                 orig.note_type,
                 orig.line_break_after and k == len(parts) - 1,
-            ))
+                False,
+                False,
+            ])
 
     # --- fill phase: chart sung regions outside all existing notes
     fill_count = 0
@@ -472,14 +671,13 @@ def _refit(
         min_fill_beats = max(1, int(round(fill_min_ms / 1000.0 / spb)))
         for start_beat, length, midi in _plan_fill_segments(
                 grid, min_fill_beats, min_note_beats):
-            planned.append((start_beat, length, librosa.midi_to_note(midi),
-                            "~ ", ":", False))
-            fill_count += 1
+            planned.append([start_beat, length, midi, "~ ", "F", False, True, True])
         planned.sort(key=lambda p: p[0])
+        planned, fill_count = _fill_lines(planned)
 
     # --- emit phase
     new_segments: list[MidiSegment] = []
-    for idx, (start_beat, duration, note_name, word, note_type, brk) in enumerate(planned):
+    for idx, (start_beat, duration, note_name, word, note_type, brk, _, no_lyrics) in enumerate(planned):
         start, end = seg_times(start_beat, duration, is_first=idx == 0)
         new_segments.append(MidiSegment(
             note=note_name,
@@ -488,6 +686,7 @@ def _refit(
             word=word,
             note_type=note_type,
             line_break_after=brk,
+            no_lyrics=no_lyrics,
         ))
 
     fill_info = f", {blue_highlighted(str(fill_count))} fill notes" if fill else ""

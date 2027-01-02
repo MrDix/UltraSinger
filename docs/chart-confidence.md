@@ -122,8 +122,8 @@ Both are also in the settings of a single song in the GUI.
 why it did nothing:
 
 - there is no model (no file is set and the repository has none),
-- the notes are not from a segmentation model (none is set, or its step fell
-  back to the word-based notes),
+- the notes are not from a segmentation model (none is set, or its step failed
+  and the conversion kept the notes it had),
 - the notes were refit to the games' pitch detection (`--ptakf_refit`, which
   the `score` chart style switches on): the estimator is trained on the notes
   of the segmentation model as the default chart style makes them,
@@ -261,6 +261,12 @@ scikit-learn predicts (to six decimal places, checked on every training row).
   the table was built. A song where the two differ by more than
   `--max-target-mismatch` (1 point) is left out: its hand-made chart did not
   line up with the audio the same way both times.
+
+**In the GUI**, **Train...** next to the Chart Confidence Model field
+(Settings → Experimental Features) does not train: it explains this section in
+short, with the command line. The app cannot make the two tables, so it offers
+no training of this model; the model meant for everyone is
+`chart_confidence.npz` of the model repository, used when the field is empty.
 
 **The charts to learn from.** A generated chart must come from a conversion
 whose segmentation model never saw the song, or the estimator learns what the

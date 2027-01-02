@@ -126,6 +126,7 @@ apostrophes and punctuation are ignored.
 | `lyrics_agree_pct` | The same, counted only where both charts have a note. The difference to `lyrics_agreement_pct` is the time the generated chart leaves out. |
 | `lyrics_words_found_pct` | Reference words that occur in the generated lyrics, in order (low = transcription errors, a different song version or missing lines). |
 | `word_start_100_pct` / `word_start_250_pct` | Found words whose generated start lies within 100 / 250 ms of the reference start. |
+| `line_first_early_500_pct` | Of the found words that start a line of the generated chart, those that start more than 500 ms before the same word of the reference. A first word stretched back over the end of the line before shows here. |
 
 ### Lines and style
 
@@ -145,10 +146,18 @@ line starts can still match generated line starts.
 | `median_line_ms_gen` / `median_line_ms_ref` | Median line length, from the first note's start to the last note's end. |
 | `line_start_250_pct` / `line_start_500_pct` | Reference line starts (start of the line's first note, after the offset fit) with a generated line start within 250 / 500 ms. A line start of an appended second voice counts too. |
 | `line_start_precision_500_pct` | Generated line starts with a reference line start within 500 ms. |
+| `tilde_pct_gen` / `tilde_pct_ref` | Share of the pitched notes that are `~` notes (a note whose text starts with `~`: it holds the syllable before it on). |
+| `tilde_same_pitch_pct_gen` / `_ref` | Of the `~` notes, those on the pitch of the note before with a rest shorter than 0.3 s: one sung tone cut in two. Hand-made charts hardly ever do this. |
+| `tilde_after_rest_pct_gen` / `_ref` | Of the `~` notes, those after a rest of 0.3 s or more: a hold that holds nothing on. |
+| `tilde_line_start_pct_gen` / `_ref` | Of the lines, those that begin with a pitched `~` note (freestyle `~` lines, notes without lyrics, do not count). |
+| `jumps_10_pct_gen` / `_ref` | Of the neighbouring pitched notes at most 1 s apart, those 10 or more semitones apart (octaves not folded: they show on screen). |
 
 Together with `note_count_ratio` and `median_note_ms`, the style numbers tell a
 chart that is done *differently* (longer lines, more notes per word) from one
 that is done *wrong*.
+
+The `~` and jump numbers use the first voice of the reference (and the one voice of
+the generated chart), like the other style numbers.
 
 **Similarity of two occurrences** (0–100): one line is laid onto the other at the
 time shift that pairs the start of one of its first three notes with one of the

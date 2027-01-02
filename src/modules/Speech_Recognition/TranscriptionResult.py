@@ -12,3 +12,9 @@ class TranscriptionResult:
 
     transcribed_data: list[TranscribedData]
     detected_language: str
+    # What the words were aligned with (see singing_aligner.words_tag): "" = the default model,
+    # None = not one model for all of them, the result is not to be cached
+    aligner: str | None = ""
+    # The language of that alignment: a given one, whatever language was detected.
+    # "" in results of earlier versions
+    aligned_language: str = ""

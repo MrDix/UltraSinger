@@ -85,8 +85,10 @@ local CTC alignment. Measured on the 89-song benchmark (share of words that
 start more than 1 s off): remote text 5.5 % -> 3.7 %, LRCLIB plain lyrics
 6.5 % -> 5.0 % (4.8 % with the words of a local transcription). For the
 plain-lyrics anchors the service is now also asked when LRCLIB plain lyrics
-were found; it is asked once per song, and never when synced lyrics made
-the notes. A service that rejects the `verbose_json` request (HTTP 400, or
+were found; it is asked once per song, and not when synced lyrics aligned at
+the first attempt (synced lyrics that align only after the fallback
+transcription corrected the language still make the notes, after the audio
+was sent). A service that rejects the `verbose_json` request (HTTP 400, or
 422 as many self-hosted servers answer) is asked once more for the text
 alone.
 
@@ -348,8 +350,15 @@ lyrics clearly better than the local transcriber: 21.3 % against 26.9 %
 ### 8.2 Provider choice
 
 `remote_stt_provider` (`--remote_stt_provider`, GUI: "Provider") is
-`openai-compatible` (default; everything above, unchanged for existing
-configs) or `gemini`. The provider is chosen explicitly rather than guessed
+`gemini` (the default, since it gave the best results; remote speech-to-text
+itself stays off by default) or `openai-compatible` (everything above). A
+saved GUI setting keeps its provider; a GUI config that had remote
+speech-to-text switched on before the provider existed keeps
+`openai-compatible`, and the GUI always passes the provider explicitly. On the
+command line, `--remote_stt` without `--remote_stt_provider`, without a key of
+the hosted model but with one of the OpenAI-compatible endpoint keeps that
+endpoint (`remote_stt_provider_kept_for_key`) and says so next to the option
+line at the start. The provider is chosen explicitly rather than guessed
 from the base URL host: the request, the response and the behaviour in the
 pipeline differ, and a self-hosted or proxied endpoint would defeat a host
 check. With `gemini`, the request goes to the fixed host
@@ -421,7 +430,7 @@ transcription; the remote text itself goes from 3.7 % to 5.5 % without line
 anchors. So with this provider the pipeline runs as without remote
 speech-to-text — the local transcription runs, checks synced lyrics and
 places the lines of plain lyrics with its words, and no audio is sent when
-found lyrics make the notes — and only when no found lyrics could be aligned
+found lyrics align at the first attempt — and only when no found lyrics could be aligned
 is the model asked: its lines are aligned like plain lyrics, placed by the
 words of the local transcription (`_align_remote_text` takes them when the
 remote answer has none), and replace the local transcription's text. When the

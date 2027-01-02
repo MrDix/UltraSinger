@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import yt_dlp
@@ -16,14 +16,22 @@ from yt_dlp.networking.exceptions import network_exceptions
 from yt_dlp.postprocessor.common import PostProcessor
 from yt_dlp.utils import ContentTooShortError
 
-from modules.os_helper import sanitize_filename, get_unused_song_output_dir
+from modules.os_helper import get_unused_song_output_dir, song_basename
 from modules import os_helper
 from modules.ProcessData import MediaInfo
 from modules.Audio.bpm import get_bpm_from_file
 from modules.console_colors import ULTRASINGER_HEAD, gold_highlighted, red_highlighted
 from modules.Image.image_helper import save_image
 from modules.musicbrainz_client import SongInfo, search_musicbrainz
-from modules.name_matching import artist_from_channel, is_live_video, with_live_mark
+from modules.name_matching import (
+    artist_from_channel,
+    is_special_version,
+    strip_title_additions,
+    with_cover_mark,
+    with_live_mark,
+)
+from modules.song_lookup import look_up
+from modules.song_name_memory import video_key
 from modules.ffmpeg_helper import separate_audio_video
 
 
@@ -374,6 +382,12 @@ def video_title_from_info(info: dict, verbose: bool = True) -> tuple[str, str, s
         *language* is the ISO 639-1 code from yt-dlp metadata (e.g. "en"),
         or empty string if unavailable.
     ``verbose`` reports a suffix stripped from the track.
+
+    Without artist and track metadata, a title "A - B" is read as artist A
+    and title B, unless the channel is named after B and not after A ("Title
+    - Artist" on the artist's own channel, see ``ordered_by_channel``): the
+    song database and the name of a song that it does not find both depend
+    on it.
     """
     video_title = (info.get("title") or "").strip()
     artist = (info.get("artist") or "").strip()
@@ -384,30 +398,110 @@ def video_title_from_info(info: dict, verbose: bool = True) -> tuple[str, str, s
     channel = (info.get("channel") or "").strip()
     if "-" in video_title:
         parts = video_title.split("-", 1)
-        return parts[0].strip(), parts[1].strip(), video_title, language
+        artist, title = ordered_by_channel(parts[0].strip(), parts[1].strip(), channel)
+        return artist, title, video_title, language
     # "ArtistVEVO" or "Artist - Topic" is no artist name the lookups would find
     return artist_from_channel(channel), video_title, video_title, language
 
 
-def find_song(artist: str, title: str, video_title: str, quick: bool = False,
-              duration: float | None = None, description: str = "") -> SongInfo:
-    """The song of a video, from the ``artist`` and ``title`` of
-    ``video_title_from_info`` as the song database names them (``quick`` and
-    ``duration``, the length of the video in seconds: see
-    ``search_musicbrainz``). The title of a live recording, by the video
-    title or the video's ``description``, gets " (Live)" (see
-    ``with_live_mark``)."""
-    song_info = search_musicbrainz(title, artist, quick=quick, duration=duration)
+def ordered_by_channel(artist: str, title: str, channel: str) -> tuple[str, str]:
+    """``artist`` and ``title`` of a video title "artist - title", swapped
+    when the video's ``channel`` is named after the title and not after the
+    artist: "Title - Artist" on the channel "Artist" (or "ArtistVEVO", see
+    ``artist_from_channel``); the artist then goes without what the video
+    title adds ("(Official Video)", which the cover and live marks still
+    read from the video title). A channel named after neither (a label, a
+    collection) or after both changes nothing.
 
+    "Named after" is strict (see ``_same_name``): "Blue Sky Music" or "Blue
+    Sky Live" is no channel of an artist "Blue Sky", and a curator channel
+    "HOME" is not named after the song "Home". The artist counts as the
+    channel's also when one of several artists is ("A feat. B", "A & B",
+    "A, B", "A x B", "A and B")."""
+    channel_artist = artist_from_channel(channel)
+    if not channel_artist or not artist or not title:
+        return artist, title
+    title_artist = strip_title_additions(title) or title
+    if _same_name(title_artist, channel_artist) and not any(
+            _same_name(part, channel_artist) for part in [artist, *_COLLABORATION_RE.split(artist)]):
+        return title_artist, artist
+    return artist, title
+
+
+# What joins the names of several artists
+_COLLABORATION_RE = re.compile(r"\s*(?:,|&|\+|\b(?:x|and|featuring|feat|ft)\b\.?)\s*", re.IGNORECASE)
+
+
+def _same_name(name: str, channel_artist: str) -> bool:
+    """Whether ``name`` is the artist name of a channel (without its
+    additions, see ``artist_from_channel``): the same letters and digits,
+    case, spaces and punctuation aside (a name without any is no name),
+    except that a one-word channel name in capitals only ("HOME", a curator
+    rather than an artist "Home") needs the name in capitals as well. A
+    longer channel name in capitals ("MAIN SINGER") is an artist's."""
+    plain = _plain(name)
+    if not plain or plain != _plain(channel_artist):
+        return False
+    letters = [c for c in channel_artist if c.isalpha()]
+    if len(channel_artist.split()) == 1 and len(letters) > 1 and all(c.isupper() for c in letters):
+        return all(c.isupper() for c in name if c.isalpha())
+    return True
+
+
+def _plain(name: str) -> str:
+    """The letters and digits of a name (channel names often drop the
+    spaces: "SomeArtistVEVO")."""
+    return re.sub(r"[\W_]+", "", name.casefold())
+
+
+def find_song(artist: str, title: str, video_title: str,
+              duration: float | None = None, description: str = "", video_id: str = "", *,
+              quiet: bool = False, images: bool = True,
+              on_name: Callable[[SongInfo], None] | None = None,
+              stop: Callable[[], bool] | None = None) -> SongInfo:
+    """The song of a video, from the ``artist`` and ``title`` of
+    ``video_title_from_info`` as the song database names them (``duration``,
+    the length of the video in seconds: see
+    ``search_musicbrainz``). A cover keeps the cover mark of the video
+    title or the ``title`` ("(Somebody Vocal Cover)", see
+    ``with_cover_mark``), whether the song database knows the song or not.
+    The title of a live recording, by the video title or the video's
+    ``description``, gets " (Live)" (see ``with_live_mark``).
+
+    The lookup is that of ``song_lookup.look_up`` for the video
+    ``video_id`` (its key, see ``song_name_memory.video_key``): not made
+    again within a day, nor by two UltraSinger processes at once, and a name
+    found for the video before stands in when the song database does not
+    answer (``quiet``, ``images``, ``on_name``, called with the song named
+    as here, and ``stop``: see ``search_musicbrainz``)."""
+    named = None
+    if on_name is not None:
+        def named(song):
+            on_name(named_song(song, video_title, title, description, verbose=False))
+    song_info = look_up(video_id, title, artist, duration, quiet=quiet, images=images, on_name=named,
+                        stop=stop, search=search_musicbrainz)
+    return named_song(song_info, video_title, title, description, verbose=not quiet)
+
+
+def named_song(song_info: SongInfo, video_title: str, title: str, description: str,
+                verbose: bool = True) -> SongInfo:
+    """The song found for a video, its title with the marks of the video (see
+    ``find_song``); ``verbose`` reports them."""
     # The song database may re-introduce suffixes that were already stripped
     # from the yt-dlp metadata (e.g. "(live)" when the video is not actually
     # live). Cross-check its title against the video title as well.
-    song_info.title = strip_unmatched_suffixes(song_info.title, video_title, verbose=not quick)
+    song_info.title = strip_unmatched_suffixes(song_info.title, video_title, verbose=verbose)
+    # A cover keeps its mark: someone else sings it, and its song folder is another one
+    cover_title = with_cover_mark(song_info.title, video_title, title)
+    if cover_title != song_info.title:
+        if verbose:
+            print(f"{ULTRASINGER_HEAD} The video is a cover: {gold_highlighted(cover_title)}")
+        song_info.title = cover_title
     # A live recording keeps its mark: its notes and lyrics are not those of the
     # studio version, and its song folder is another one
     live_title = with_live_mark(song_info.title, video_title, description)
     if live_title != song_info.title:
-        if not quick:
+        if verbose:
             print(f"{ULTRASINGER_HEAD} The video is a live recording: {gold_highlighted(live_title)}")
         song_info.title = live_title
     return song_info
@@ -649,17 +743,20 @@ def _remove_failed_song_folder(folder: str, basename: str):
 def download_from_video_platform(input_url: str, output_folder_path: str, cookiefile: str = None, *,
                                   keep_audio_in_video: bool = False,
                                   po_token: str = None,
-                                  limits: DownloadLimits = DownloadLimits()) -> tuple[str, str, str, MediaInfo]:
-    """Download from the video platform"""
+                                  limits: DownloadLimits = DownloadLimits(),
+                                  title_note: str | None = None) -> tuple[str, str, str, MediaInfo]:
+    """Download from the video platform. The song folder and its files are named
+    after the song found, with ``title_note`` after the title (see
+    ``os_helper.noted_title``); the returned MediaInfo has the title without it."""
     info = get_video_info(input_url, cookiefile, po_token)
     (artist, title, video_title, yt_language) = video_title_from_info(info)
     description = info.get("description") or ""
 
     # Get additional data for song, with the length of the video (see search_musicbrainz)
     song_info = find_song(artist, title, video_title, duration=info.get("duration") or None,
-                          description=description)
+                          description=description, video_id=video_key(info))
 
-    basename_without_ext = sanitize_filename(f"{song_info.artist} - {song_info.title}")
+    basename_without_ext = song_basename(song_info.artist, song_info.title, title_note)
     song_output = os.path.join(output_folder_path, basename_without_ext)
     song_output = get_unused_song_output_dir(song_output)
     os_helper.create_folder(song_output)
@@ -685,10 +782,10 @@ def download_from_video_platform(input_url: str, output_folder_path: str, cookie
         raise error
 
     # The cover from the song database shows the studio release: a live
-    # recording gets the video's thumbnail, and the cover from the song
-    # database only when there is no thumbnail
+    # recording or a cover gets the video's thumbnail, and the cover from the
+    # song database only when there is no thumbnail
     has_database_cover = song_info.cover_url is not None and song_info.cover_image_data is not None
-    live = is_live_video(video_title, song_info.title, description)
+    live = is_special_version(video_title, song_info.title, description)
     thumbnail_url = info.get("thumbnail") or None
     cover_url = None
     if live:

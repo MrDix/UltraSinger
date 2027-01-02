@@ -5,6 +5,9 @@ word (or syllable) becomes a note, which is then split where the pitch changes.
 Where words are mistimed, missing or not sung as written, the notes end up in the
 wrong place.
 
+Without a model of your own you can download one that others trained, see
+[downloadable note model](note-models.md).
+
 With `--segmentation_model`, a small neural network looks at the **separated
 vocal** instead and predicts, frame by frame (16 ms):
 
@@ -56,7 +59,7 @@ In the GUI: Settings → Experimental Features → **Segmentation Model**.
 ### Training in the GUI
 
 **Train...** next to the Segmentation Model field (Settings → Experimental Features)
-opens the training window, which runs the same two steps: choose the song library, a work
+opens the window **Train Segmentation Model**, which runs the same two steps: choose the song library, a work
 folder for the extracted data (outside the UltraSinger folder), optionally a `songs.json`
 of songs to exclude (e.g. a chart benchmark sample) and where to save the model, then
 **Start Training**. The window shows the extraction and training progress and the log;
@@ -65,10 +68,11 @@ You can close the window while the training runs — it continues in the backgro
 the button reads **Training...** until it has finished. When the model is ready, it is
 set as Segmentation Model in the settings automatically.
 
-**Train Pitch Context Model** in the same window trains a
-[pitch context model](pitch-context-model.md) from the training data already extracted to
-the work folder (no GPU, a few minutes) and sets it as Pitch Context Model in the settings.
-Only one training runs at a time.
+**Train...** next to the Pitch Context Model field opens a window of its own that trains a
+[pitch context model](pitch-context-model.md) from the training data this window has
+extracted to the work folder (no GPU, a few minutes) and sets it as Pitch Context Model in
+the settings. Both windows share the Work Folder and Exclude Songs. Only one training runs
+at a time: while one runs, the other window says so and does not start.
 
 ### Using a model from a GitHub repository
 
@@ -114,6 +118,7 @@ The same repository serves the pitch context model
 segmentation.pt                  the segmentation model
 pitch_context.npz                the pitch context model
 chart_confidence.npz             the chart confidence model
+singing_aligner_en.npz           the word alignment model for singing in English (one per language)
 plugins/my_source.lyrics.py      a plugin: a lyrics source
 plugins/my_source/words.json     a file a plugin ships for itself
 ```
@@ -129,6 +134,10 @@ plugins/my_source/words.json     a file a plugin ships for itself
   cached and checked the same way and only kept when it loads as a chart
   confidence model. A repository without the file is no error: the conversion
   says in one line that there is no model.
+* `singing_aligner_<language>.npz` in the repository root is used to align the
+  words of songs in that language when the local `--singing_aligner_model` has
+  no file for it (see [singing-aligner.md](singing-aligner.md)). A repository
+  without the file is no error.
 * The folder `plugins` holds the plugins of all kinds side by side. The kind of
   a plugin is the ending of its file name:
 
@@ -254,7 +263,7 @@ on the validation songs.
 * The model sees the vocal exactly as the pipeline separates it. Train and
   convert with the same separation model (the default is Mel-Band-Roformer).
 * If the model file is missing, no vocal separation is available, or the step
-  fails, UltraSinger keeps the word-based notes and prints a warning. The
+  fails, UltraSinger keeps the notes it has and prints a warning. The
   settings info file shows whether the model was applied.
 * Pitch-change splitting, syllable merging, the timing refinement (which
   snaps note starts to audio onsets) and the GAP sweep (which shifts all notes
@@ -280,5 +289,5 @@ on the validation songs.
   e.g. a fourth or fifth off on a harmonic.
 * The notes carry the pitch that was sung. An optional second model, trained
   from the same extracted examples, moves single notes to the pitch a
-  hand-made chart would write (`--pitch_context`, off by default): see
+  hand-made chart would write (`--pitch_context`, `balanced` by default): see
   [pitch-context-model.md](pitch-context-model.md).

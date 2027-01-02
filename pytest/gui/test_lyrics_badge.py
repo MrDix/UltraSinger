@@ -247,3 +247,31 @@ def test_probe_stopped_during_the_song_lookup_asks_for_no_lyrics():
         worker.run()
     lyrics.assert_not_called()
     assert shown == []
+
+
+def test_the_badge_takes_the_name_found_before_when_the_song_database_does_not_answer(tmp_path):
+    """The song database named the video in a conversion; when it is busy for the badge, the
+    badge looks the lyrics up under that name, not under the one in the video title."""
+    from modules import musicbrainz_client
+
+    class Clock:
+        now = 0.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    info = {"title": "Song Title - Band (Official Video)", "channel": "Label Records", "id": "vid1",
+            "duration": 215, "formats": []}
+    with _Services(_recording("Band", "Song Title"), _lyrics("Band", "Song Title", 214)) as services:
+        _conversion(info, str(tmp_path))
+        assert (tmp_path / "Band - Song Title").is_dir()
+        services.take()
+        busy = musicbrainzngs.NetworkError("HTTP 503", HTTPError("u", 503, "busy", {}, None))
+        with patch("musicbrainzngs.search_recordings", side_effect=busy), \
+                patch.object(musicbrainz_client, "time", Clock()):
+            assert _badge(info) == SYNCED
+        asked = [params for kind, params in services.take() if kind == "lyrics"]
+    assert asked and asked[0].get("artist_name") == "Band" and asked[0].get("track_name") == "Song Title"

@@ -51,16 +51,22 @@ class Settings:
     pitch_notes = False  # Generate notes from pitch contour instead of word timing
     segmentation_model = None  # Path to a trained note segmentation model (.pt, see tools/train_segmentation.py); None = word-based notes
     segmentation_model_repo = None  # GitHub repository "owner/repo[/path]" to download the model from (cached locally); used when segmentation_model is not set. Its repository is also the one of the pitch context model and of the plugins
+    note_model = "auto"  # auto|own|repository|sheetsage2|none: where the notes come from; auto = segmentation_model, else segmentation_model_repo, else the downloaded SheetSage2 (see modules.note_models), else the word timing
+    second_pitch = True  # With a segmentation model and SheetSage2 downloaded: give its notes the pitch SheetSage2 hears (nothing happens without the download)
     segmentation_model_token = None  # Access token for a private model repository, or set ULTRASINGER_MODEL_TOKEN env var
     repository_plugins = False  # Download the plugins folder of the model repository and load its plugins (code that runs on this computer; only for a repository the user controls)
+    notes_without_lyrics = True  # With a segmentation model: notes in a gap of the lyrics may stay without lyrics (freestyle "~" notes in lines of their own) instead of pulling the next word onto them
+    join_held_repeats = True  # Join a "~" note to the note before it when it repeats its pitch without a rest
     lead_vocal_pitch = True  # With a segmentation model: note pitches from a lead-vocal stem (karaoke separation) when it kept most of the singing
-    pitch_context = "off"  # off|balanced|strong: move segmentation-model notes by up to 2 semitones to the pitch their musical context suggests (needs pitch_context_model)
+    pitch_context = "balanced"  # off|balanced|strong: move segmentation-model notes by up to 2 semitones to the pitch their musical context suggests (needs pitch_context_model)
+    pitch_context_asked = False  # --pitch_context was given: say so when the step cannot run (the default cannot for everyone without a model, which is no message)
     pitch_context_model = None  # Path to a trained pitch context model (.npz, see tools/train_pitch_context.py); None = pitch_context.npz of the model repository, if one is set
     pitch_context_model_repo = None  # Repository "owner/repo[/path]" of the pitch context model, when it is not pitch_context.npz in the repository of segmentation_model_repo
     chart_confidence = True  # With a segmentation model and a chart confidence model: rate the finished chart (expected agreement with a hand-made chart, doubtful lines); the chart itself is never changed
     chart_confidence_model = None  # Path to a trained chart confidence model (.npz, see tools/train_chart_confidence.py); None = chart_confidence.npz of the model repository, if one is set
     lyrics_lookup = True  # Look up reference lyrics from LRCLIB and correct Whisper transcription
     lyrics_file = None  # Text file with the lyrics of the song (plain lines or LRC), used instead of a lookup; None = the file next to the input file under its name (.lrc, .txt), if there is one
+    title_note = None  # Text added after the title (one space between) in the song folder name, its file names and the chart's #TITLE only, e.g. "[confidence on]"; every lookup, the audio tags and the other outputs keep the title without it
     lyrics_sources_dir = None  # Folder of the user's own lyrics sources (Python files with find_lyrics); None = lyrics_sources in the settings folder
     disable_reference_lyrics = False  # Disable reference-lyrics-first pipeline (forced alignment with LRCLIB synced lyrics)
     keep_audio_in_video = False  # Keep full audio (vocals+instrumental) embedded in the output video
@@ -86,8 +92,8 @@ class Settings:
     # ptAKF chart refit (score-first chart: note boundaries/pitches from the game's detector)
     ptakf_refit = False  # Resolved from chart_style (singable->False, score->True) unless an explicit flag is passed
     ptakf_refit_explicit = False  # True once an explicit refit override flag was seen
-    ptakf_refit_min_note_ms: float = 100.0  # Merge refit notes shorter than this when score-neutral
-    ptakf_refit_fill = True  # Also chart sung regions outside all notes (ad-libs, vocalises) as "~" notes (enabled by default)
+    ptakf_refit_min_note_ms: float = 100.0  # Merge refit notes shorter than this when no beat is lost on Medium, leave out the rest
+    ptakf_refit_fill = True  # Also chart sung regions outside all notes (ad-libs, vocalises) as freestyle "~" notes in lines of their own (enabled by default)
     ptakf_refit_fill_min_ms: float = 300.0  # Minimum uncharted voiced run length before it is filled
 
     # Golden notes (bonus notes worth double score in-game)
@@ -117,6 +123,8 @@ class Settings:
     whisper_model = WhisperModel.LARGE_V2  # Multilingual model tiny|base|small|medium|large-v1|large-v2|large-v3
     # English-only model tiny.en|base.en|small.en|medium.en
     whisper_align_model = None   # Model for other languages from huggingface.co e.g -> "gigant/romanian-wav2vec2"
+    singing_aligner = True  # Align words with a model fine-tuned on singing, for the languages there is one for (else the default model)
+    singing_aligner_model = None  # Folder with such models (singing_aligner_<language>.npz, see tools/train_singing_aligner.py) or one file; None = those of the model repository, if one is set
     whisper_batch_size = None  # None = auto: scaled to GPU VRAM (16 / 8 / 4); set an int to override
     whisper_compute_type = None   # change to "int8" if low on GPU mem (may reduce accuracy)
     keep_numbers = False
@@ -159,10 +167,14 @@ class Settings:
     # forced-alignment model; the remote times only place the lines (see
     # docs/remote-stt-design.md).
     remote_stt = False  # Enable remote STT as a lyrics-source fallback
-    # "openai-compatible" (/audio/transcriptions at remote_stt_api_base_url) or
-    # "gemini" (a hosted multimodal model: text only, its lines placed by the
-    # words of the local transcription, which then runs as without remote STT)
-    remote_stt_provider: str = "openai-compatible"
+    # "gemini" (the default: a hosted multimodal model, text only, its lines
+    # placed by the words of the local transcription, which then runs as without
+    # remote STT) or "openai-compatible" (/audio/transcriptions at remote_stt_api_base_url)
+    remote_stt_provider: str = "gemini"
+    remote_stt_provider_given = False  # --remote_stt_provider was on the command line
+    # The provider was not given and only a key of the OpenAI-compatible endpoint is set:
+    # remote STT kept that endpoint (the default provider before) instead of the hosted model
+    remote_stt_provider_kept_for_key = False
     remote_stt_gemini_model: str = "gemini-flash-latest"  # model id for the "gemini" provider
     # its own key (never the one of the other provider), or set the
     # ULTRASINGER_REMOTE_STT_GEMINI_API_KEY env var

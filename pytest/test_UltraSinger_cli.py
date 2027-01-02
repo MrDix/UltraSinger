@@ -271,6 +271,25 @@ class TestInteractiveMode(unittest.TestCase):
             us.check_requirements()
             self.assertEqual(us.settings.pytorch_device, "cpu")
 
+    def _check_with_gpu(self, unusable):
+        with patch.object(us.settings, "force_cpu", False), \
+                patch.object(us.settings, "pytorch_device", "cpu"), \
+                patch.object(us.settings, "whisper_batch_size", 4), \
+                patch.object(us, "check_gpu_support", return_value="cpu" if unusable else "cuda"), \
+                patch.object(us, "gpu_unusable", return_value=unusable), \
+                patch.object(us, "is_ffmpeg_available", return_value=True), \
+                patch.object(us, "get_ffmpeg_and_ffprobe_paths", return_value=("ffmpeg", "ffprobe")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            us.check_requirements()
+            return us.settings.pytorch_device, us.settings.force_cpu
+
+    def test_gpu_the_installed_build_cannot_run_forces_the_cpu(self):
+        """PyTorch still reports such a GPU: the separation would take it by itself."""
+        self.assertEqual(self._check_with_gpu(unusable=True), ("cpu", True))
+
+    def test_usable_gpu_forces_nothing(self):
+        self.assertEqual(self._check_with_gpu(unusable=False), ("cuda", False))
+
 
 class TestLogLevels(unittest.TestCase):
     """What the modules log is printed with its level, by which the GUI's console finds it."""

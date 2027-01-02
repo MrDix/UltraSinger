@@ -84,14 +84,109 @@ REM before its pull. pytest/test_install_scripts.py checks that the beginning
 REM stays unchanged.
 REM ---------------------------------------------------------------------------
 set "PULLED=1"
+set "UNRECORDED_WARNED="
 set "KEEP_BACKUP="
 set "CUDA_VARIANT="
+REM The CUDA build the CUDA installer and every update record in
+REM .ultrasinger-gpu-build ^(the CPU installer removes it^). A stopped update or
+REM a failed write can leave pyproject.toml without its CUDA index; the file
+REM then tells which build to put back.
+set "SAVED_BUILD="
+REM Only a first line of "cu" and digits counts.
+if exist ".ultrasinger-gpu-build" set /p SAVED_BUILD=<".ultrasinger-gpu-build" 2>nul
+set "SAVED_REST="
+if defined SAVED_BUILD if "!SAVED_BUILD:~0,2!"=="cu" set "SAVED_REST=!SAVED_BUILD:~2!"
+if not defined SAVED_REST set "SAVED_BUILD="
+REM what is left after removing every digit must be nothing
+for %%D in (0 1 2 3 4 5 6 7 8 9) do if defined SAVED_REST set "SAVED_REST=!SAVED_REST:%%D=!"
+if defined SAVED_REST set "SAVED_BUILD="
+set "RECOVERY_BACKUP="
+if not defined IS_CUDA if defined SAVED_BUILD (
+    set "IS_CUDA=1"
+    echo pyproject.toml has no CUDA index, but this installation uses the !SAVED_BUILD! build
+    echo of PyTorch ^(an earlier update did not finish^): the update puts it back. To stay
+    echo on the CPU build, delete .ultrasinger-gpu-build and run the update again.
+    REM The part before the pull took this for a CPU installation and saved
+    REM nothing: the files as pulled are saved now, so a failure below goes back
+    REM to them ^(and the record^), and the next update tries again.
+    if not defined BACKUP_DIR (
+        set "RECOVERY_BACKUP=1"
+        set "BACKUP_DIR=%TEMP%\ultrasinger_update_!RANDOM!!RANDOM!"
+        mkdir "!BACKUP_DIR!" >nul 2>&1
+        set "SAVED_BOTH="
+        REM a copy that fails (a full disk) can leave a short file: its result counts
+        copy /y pyproject.toml "!BACKUP_DIR!\" >nul 2>&1 && copy /y uv.lock "!BACKUP_DIR!\" >nul 2>&1 && set "SAVED_BOTH=1"
+        if not defined SAVED_BOTH (
+            echo Error: could not save pyproject.toml and uv.lock before putting the
+            echo CUDA build back, so they were left as pulled.
+            rmdir /s /q "!BACKUP_DIR!" 2>nul
+            set "BACKUP_DIR="
+            goto :restore_and_fail
+        )
+    )
+)
 if defined IS_CUDA call :read_previous_pyproject
+if not defined CUDA_VARIANT if defined SAVED_BUILD set "CUDA_VARIANT=!SAVED_BUILD!"
 if not defined CUDA_VARIANT set "CUDA_VARIANT=cu128"
+REM The default CUDA build no longer runs on every GPU it used to: an older
+REM GPU moves to the build that still has kernels for it, and a GPU newer
+REM than the cu126 build supports moves to cu128. A cu126 chosen by hand for a
+REM GPU both builds support stays. ULTRASINGER_PYTORCH_INDEX chooses the
+REM build by hand, as for the install.
+if defined IS_CUDA if defined ULTRASINGER_PYTORCH_INDEX (
+    set "CUDA_VARIANT=!ULTRASINGER_PYTORCH_INDEX!"
+    echo Using the !CUDA_VARIANT! build of PyTorch ^(ULTRASINGER_PYTORCH_INDEX^).
+)
+REM The index the installation had goes back into pyproject.toml before the
+REM GPU is checked: a run stopped during the check leaves a CUDA installation
+REM that the next update recognises. The record of the build must hold it
+REM before the check starts.
+if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX (
+    call :record_gpu_build
+    if errorlevel 1 call :warn_unrecorded
+    powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/cpu','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
+)
+if defined IS_CUDA if not defined ULTRASINGER_PYTORCH_INDEX if exist "%~dp0helpers\cuda_variant.bat" (
+    set "PREVIOUS_VARIANT=!CUDA_VARIANT!"
+    call "%~dp0helpers\cuda_variant.bat"
+    set "GPU_VARIANT=!CUDA_VARIANT!"
+    set "CUDA_VARIANT=!PREVIOUS_VARIANT!"
+    if "!PREVIOUS_VARIANT!"=="cu128" if "!CUDA_CAPABILITY!"=="0" (
+        echo Note: nvidia-smi did not report the compute capability of the GPU, so the
+        echo cu128 build of PyTorch is kept. If UltraSinger says at its start that the
+        echo build does not support the GPU, run the update again after
+        echo   set ULTRASINGER_PYTORCH_INDEX=cu126
+    )
+    if "!PREVIOUS_VARIANT!"=="cu128" if "!GPU_VARIANT!"=="cu126" (
+        set "CUDA_VARIANT=cu126"
+        echo This GPU needs the cu126 build of PyTorch ^(the cu128 build no longer supports it^).
+    )
+    REM The move must leave no GPU without kernels: with a GPU older than
+    REM compute capability 7.5 beside it, cu126 stays: UltraSinger then runs
+    REM on the GPU the build supports.
+    if "!PREVIOUS_VARIANT!"=="cu126" if !CUDA_CAPABILITY! GTR 90 (
+        if !CUDA_LOWEST_CAPABILITY! GEQ 75 (
+            set "CUDA_VARIANT=cu128"
+            echo This GPU needs the cu128 build of PyTorch ^(the cu126 build does not support it^).
+        ) else (
+            echo Note: the cu126 build of PyTorch is kept for the older GPU of this machine
+            echo ^(another GPU is older than compute capability 7.5^); it
+            echo does not support the newest one. To use the newest GPU, run the update again after
+            echo   set ULTRASINGER_PYTORCH_INDEX=cu128
+        )
+    )
+)
 
 if defined IS_CUDA (
     echo Re-applying the CUDA PyTorch index ^(!CUDA_VARIANT!^)...
-    powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/cpu','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
+    call :record_gpu_build
+    if errorlevel 1 call :warn_unrecorded
+    powershell -NoProfile -Command "$c = [IO.File]::ReadAllText('pyproject.toml'); $c = $c -replace 'whl/(cpu|cu\d+)','whl/!CUDA_VARIANT!'; [IO.File]::WriteAllText('pyproject.toml', $c)"
+    findstr /c:"whl/!CUDA_VARIANT!" pyproject.toml >nul 2>&1
+    if errorlevel 1 (
+        echo Error: could not write the CUDA index ^(!CUDA_VARIANT!^) into pyproject.toml.
+        goto :restore_and_fail
+    )
 )
 
 echo Resolving dependencies with the newest yt-dlp...
@@ -161,6 +256,38 @@ if defined ULTRASINGER_RESTART_GUI (
 pause
 exit /b 0
 
+:warn_unrecorded
+REM The code is already pulled: stopping now would leave it beside the old
+REM packages. The record only lets a later update that stops half-way find
+REM the CUDA build again, so this update goes on without it.
+if defined UNRECORDED_WARNED exit /b 0
+set "UNRECORDED_WARNED=1"
+echo Warning: could not record the CUDA build ^(!CUDA_VARIANT!^) in .ultrasinger-gpu-build.
+echo The update goes on; if a later update stops half-way, it may not find the
+echo right CUDA build again. Make .ultrasinger-gpu-build a writable file to fix this.
+exit /b 0
+
+:record_gpu_build
+REM Records CUDA_VARIANT in .ultrasinger-gpu-build: written to a temporary file
+REM of its own that then replaces the record, so a run stopped while writing
+REM leaves the previous record intact and no other path is used. Exits with 1
+REM when the record does not hold it (also when a folder is in its place).
+if "!SAVED_BUILD!"=="!CUDA_VARIANT!" exit /b 0
+if exist ".ultrasinger-gpu-build\" (
+    echo .ultrasinger-gpu-build is a folder - remove it so the CUDA build can be recorded.
+    exit /b 1
+)
+set "GPU_BUILD_TMP=.ultrasinger-gpu-build.!RANDOM!!RANDOM!.tmp"
+(echo !CUDA_VARIANT!)> "!GPU_BUILD_TMP!" 2>nul
+REM the staging file is checked before it replaces the record (a full disk
+REM can leave it short)
+findstr /x /c:"!CUDA_VARIANT!" "!GPU_BUILD_TMP!" >nul 2>&1 && move /y "!GPU_BUILD_TMP!" ".ultrasinger-gpu-build" >nul 2>&1
+if exist "!GPU_BUILD_TMP!" del /q "!GPU_BUILD_TMP!" 2>nul
+findstr /x /c:"!CUDA_VARIANT!" ".ultrasinger-gpu-build" >nul 2>&1
+if errorlevel 1 exit /b 1
+set "SAVED_BUILD=!CUDA_VARIANT!"
+exit /b 0
+
 :read_previous_pyproject
 REM The pyproject.toml of the installation, as copied before the pull. It gives
 REM the CUDA variant of the PyTorch index to put back - cu128 unless the user
@@ -172,11 +299,12 @@ for /f "delims=" %%V in ('powershell -NoProfile -Command "$m = [regex]::Match([I
 REM Only the index line is carried over to the new pyproject.toml: say so, and
 REM keep the copy, when the file had other local changes - that is, when it is
 REM not the file of a recent commit with just the index line changed. Recent
-REM commits are the one before this pull (ORIG_HEAD) and the two HEAD was on
+REM commits are the current one (a run stopped after its pull left that
+REM file), the one before this pull (ORIG_HEAD) and the two HEAD was on
 REM before its latest moves: an update that failed after its pull put back
 REM the file of the commit before that pull.
 set "KEEP_BACKUP=1"
-for %%R in (ORIG_HEAD HEAD@{1} HEAD@{2}) do if defined KEEP_BACKUP call :compare_with_commit %%R
+for %%R in (HEAD ORIG_HEAD HEAD@{1} HEAD@{2}) do if defined KEEP_BACKUP call :compare_with_commit %%R
 del "!BACKUP_DIR!\pyproject.base" "!BACKUP_DIR!\numstat.txt" 2>nul
 if defined KEEP_BACKUP (
     echo Note: pyproject.toml has local changes besides the CUDA index. The
@@ -197,13 +325,15 @@ for /f "usebackq tokens=1,2" %%A in ("!BACKUP_DIR!\numstat.txt") do if "%%A %%B"
 exit /b 0
 
 :restore_and_fail
-if defined IS_CUDA (
+if defined IS_CUDA if defined BACKUP_DIR (
     echo.
     echo Update failed - restoring the previous CUDA configuration...
     copy /y "!BACKUP_DIR!\pyproject.toml" pyproject.toml >nul 2>&1
     copy /y "!BACKUP_DIR!\uv.lock" uv.lock >nul 2>&1
-    git update-index --skip-worktree pyproject.toml 2>nul
-    git update-index --skip-worktree uv.lock 2>nul
+    REM files saved after the pull were not protected: protection would make
+    REM the next pull refuse an upstream change to them
+    if not defined RECOVERY_BACKUP git update-index --skip-worktree pyproject.toml 2>nul
+    if not defined RECOVERY_BACKUP git update-index --skip-worktree uv.lock 2>nul
     if not defined KEEP_BACKUP rmdir /s /q "!BACKUP_DIR!" 2>nul
 )
 if defined PULLED (

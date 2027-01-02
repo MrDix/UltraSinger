@@ -64,6 +64,7 @@ STRENGTHS = {
     "strong": (1.0, 0.0),
 }
 STRENGTH_CHOICES = (STRENGTH_OFF, *STRENGTHS)
+DEFAULT_STRENGTH = "balanced"  # (Settings.pitch_context and the GUI)
 
 VOICED_CONFIDENCE = 0.7  # pitch frames below this confidence are not voiced
 MIN_HZ = 40.0

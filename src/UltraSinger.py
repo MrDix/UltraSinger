@@ -26,6 +26,12 @@ if sys.platform == "win32":
             except Exception:
                 pass
 
+# With the ROCm build of PyTorch and several AMD GPUs: use the one with the
+# most memory. Must run before anything initializes the GPU.
+from modules.DeviceDetection.rocm_device import select_rocm_device
+
+select_rocm_device(argv=sys.argv[1:])
+
 import librosa
 import soundfile as sf
 
@@ -53,7 +59,7 @@ from modules.Audio.video_platform import (
     strip_unmatched_suffixes,
 )
 from modules.Audio.bpm import get_bpm_from_file
-from modules.name_matching import is_live_video, with_live_mark
+from modules.name_matching import is_special_version, with_cover_mark, with_live_mark
 
 from modules.console_colors import (
     ULTRASINGER_HEAD,
@@ -71,8 +77,10 @@ from modules.Midi.midi_creator import (
     correct_global_octave,
     correct_octave_outliers,
     enforce_octave_consistency,
+    segment_midis,
     snap_isolated_octave_spikes,
     correct_vocal_center,
+    join_held_repeats,
     create_midi_file,
 )
 from modules.Confidence import pipeline_numbers
@@ -83,10 +91,13 @@ from modules.Pitcher.Pitcher import (
 )
 from modules.Pitcher.pitched_data import PitchedData
 from modules.Pitcher.pitch_change_splitter import split_notes_and_words_at_pitch_changes
+from modules.note_models import choice as note_model_choice, entry as note_model_entry, store as note_model_store
 from modules.Pitcher.pitch_context import (
+    DEFAULT_STRENGTH as PITCH_CONTEXT_DEFAULT,
     STRENGTH_CHOICES as PITCH_CONTEXT_STRENGTHS,
     STRENGTH_OFF as PITCH_CONTEXT_OFF,
 )
+from modules.Speech_Recognition import singing_aligner
 from modules.Speech_Recognition.TranscriptionResult import TranscriptionResult
 from modules.Speech_Recognition.hyphenation import (
     hyphenate_each_word,
@@ -107,6 +118,7 @@ from modules.Speech_Recognition.text_language import CONFIDENT_AUDIO_LANGUAGE, c
 from modules.Speech_Recognition.remote_stt import (
     GEMINI_API_BASE_URL,
     PROVIDER_GEMINI,
+    PROVIDER_OPENAI_COMPATIBLE,
     PROVIDERS as REMOTE_STT_PROVIDERS,
     gemini_model_id,
     gives_word_times,
@@ -132,6 +144,7 @@ from modules.ProcessData import ProcessData, ProcessDataPaths, MediaInfo
 from modules.DeviceDetection.device_detection import (
     auto_whisper_batch_size,
     check_gpu_support,
+    gpu_unusable,
     release_gpu_memory,
 )
 from modules.Image.image_helper import save_image
@@ -230,8 +243,7 @@ def run() -> tuple[str, Score, Score]:
     if settings.llm_correct_lyrics:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'LLM lyric correction enabled (model: {settings.llm_model})')}")
     if settings.remote_stt:
-        remote_url, remote_model = _remote_stt_endpoint()
-        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Remote speech-to-text enabled ({settings.remote_stt_provider}, model: {remote_model}) — audio will be sent to {remote_url}')}")
+        _print_remote_stt_option()
     if settings.syllable_split:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Syllable-level note splitting enabled')}")
     if settings.vocal_gap_fill:
@@ -242,17 +254,33 @@ def run() -> tuple[str, Score, Score]:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Line break timing: {settings.linebreak_timing}')}")
     if not settings.split_lines:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Line splitting disabled')}")
+    if not settings.notes_without_lyrics:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} "
+              f"{cyan_highlighted('Every model note gets lyrics (no notes without lyrics)')}")
+    if not settings.join_held_repeats:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} "
+              f"{cyan_highlighted('Hold notes on the pitch of the note before are not joined')}")
     if settings.disable_reference_lyrics:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Reference-lyrics-first pipeline disabled')}")
     if settings.pitch_notes:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Pitch-based note generation enabled (notes from pitch contour)')}")
-    if settings.segmentation_model:
+    # Where the notes come from is decided here, once: the installation of the
+    # downloadable model can change while the conversion runs
+    note_model = _note_model()
+    if note_model.problem:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} {note_model.problem} - "
+              f"{_note_model_name(note_model.source)}")
+    if note_model.source == note_model_choice.OWN:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Model-based note segmentation: {os.path.basename(settings.segmentation_model)}')}")
-    elif settings.segmentation_model_repo:
+    elif note_model.source == note_model_choice.REPOSITORY:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Model-based note segmentation: model from repository {settings.segmentation_model_repo}')}")
-    if settings.pitch_context != PITCH_CONTEXT_OFF:
-        pitch_context_model = _pitch_context_model_name() or "no model file set"
-        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Note pitches from their musical context ({settings.pitch_context}): {pitch_context_model}')}")
+    elif note_model.source == note_model_choice.DOWNLOADED:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Notes from {note_model_entry.TITLE}')}")
+    elif settings.note_model == note_model_choice.NONE:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('No note model')}")
+    if (settings.pitch_context != PITCH_CONTEXT_OFF and not _pitch_context_cannot_apply()
+            and not _pitch_context_model_optional()):  # (told once the repository had the model)
+        _print_pitch_context_option()
     if settings.repository_plugins:
         if _model_repository():
             print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Plugins from repository {_model_repository()}')}")
@@ -268,9 +296,17 @@ def run() -> tuple[str, Score, Score]:
 
     if settings.chart_confidence and settings.chart_confidence_model:
         print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Chart confidence: {os.path.basename(settings.chart_confidence_model)}')}")
+    if settings.whisper_align_model:
+        pass  # a model of the user's own aligns the words, a singing aligner is not used
+    elif not settings.singing_aligner:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted('Words are aligned with the default model (no singing aligner)')}")
+    elif settings.singing_aligner_model:
+        print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Singing aligner: {os.path.basename(os.path.normpath(settings.singing_aligner_model))}')}")
 
     # (the numbers the steps note about their work are those of this conversion)
     pipeline_numbers.reset()
+    singing_aligner.configure(settings.singing_aligner, settings.singing_aligner_model, _model_repository(),
+                              settings.segmentation_model_token)
 
     # (before anything is downloaded or made)
     lyrics_of_option = _check_lyrics_options()
@@ -548,7 +584,7 @@ def run() -> tuple[str, Score, Score]:
         # provider that replaces it, give their lines times; there are none when the transcription was skipped
         # for synced lyrics found before it that failed to align. The text of
         # synced lyrics of another recording waits for these words: they place
-        # its lines, and sing what it does not have
+        # its lines, and (those of the local transcription) sing what it does not have
         if (not reference_first_used and process_data.plain_lyrics and not settings.disable_reference_lyrics
                 and not (process_data.synced_lyrics_other_recording and not process_data.transcription_words
                          and remote_transcription is None)):
@@ -854,7 +890,7 @@ def run() -> tuple[str, Score, Score]:
     heard_word_starts_result = None
     if settings.heard_word_starts:
         heard_word_starts_result = ("not run, the model segmentation was not used"
-                                    if settings.segmentation_model or settings.segmentation_model_repo
+                                    if note_model.source != note_model_choice.NONE
                                     else "not run, it needs a segmentation model")
 
     # Create audio chunks after transcribed_data is finalized
@@ -863,8 +899,9 @@ def run() -> tuple[str, Score, Score]:
 
     # Model-based note segmentation: a trained model predicts the notes on the
     # separated vocal; the word segments above only provide lyrics and timing.
-    # Fails open: on any problem the word-based segments are kept.
+    # Fails open: on any problem the segments made without the model are kept.
     model_segmentation_used = False
+    notes_from = note_model_choice.NONE  # the model whose notes the chart has
     segmentation_frames = None  # what the model saw on the vocal stem (for the chart confidence)
     # Audio the note pitches come from. The steps below that compare the notes
     # with the singing (refinement, ptAKF refit, game score) use the same audio,
@@ -873,8 +910,11 @@ def run() -> tuple[str, Score, Score]:
         process_data.process_data_paths.vocals_audio_file_path
         or process_data.process_data_paths.whisper_audio_path
     )
+    # The melody the downloaded note model wrote down, once it was needed: its
+    # notes here, or the pitches of the notes of another model below
+    melody = None
     if (
-        (settings.segmentation_model or settings.segmentation_model_repo)
+        note_model.source != note_model_choice.NONE
         and not settings.ignore_audio
         and settings.use_separated_vocal
         and process_data.midi_segments
@@ -883,8 +923,10 @@ def run() -> tuple[str, Score, Score]:
 
         # A local model file wins; otherwise fetch (or reuse the cached copy of)
         # the model from the configured repository.
-        model_path = settings.segmentation_model
-        if not model_path:
+        model_path = settings.segmentation_model if note_model.source == note_model_choice.OWN else None
+        if note_model.source == note_model_choice.DOWNLOADED:
+            melody = _melody_of_song(process_data, "the conversion keeps the notes it has")
+        elif note_model.source == note_model_choice.REPOSITORY:
             from modules.Segmentation.model_source import fetch_model
             model_path = fetch_model(settings.segmentation_model_repo, settings.segmentation_model_token)
         heard_words = None
@@ -901,11 +943,14 @@ def run() -> tuple[str, Score, Score]:
             force_cpu=settings.force_cpu,
             split_words=settings.hyphenation,
             heard_words=heard_words,
-        ) if model_path else None
+            without_lyrics=settings.notes_without_lyrics,
+            **({} if melody is None else {"melody": melody}),
+        ) if model_path or melody is not None else None
         if model_result:
             process_data.midi_segments = model_result.segments
             note_pitch_audio = model_result.pitch_audio_path
             model_segmentation_used = True
+            notes_from = note_model.source
             segmentation_frames = getattr(model_result, "frames", None)
             heard_starts = getattr(model_result, "heard_starts", None)
             if heard_starts is not None:
@@ -932,6 +977,8 @@ def run() -> tuple[str, Score, Score]:
 
     # Correct global octave shift (e.g. sub-harmonic detection)
     process_data.midi_segments = correct_global_octave(process_data.midi_segments)
+    # (where the notes were measured, for the notes of a held tone: see enforce_octave_consistency)
+    measured_midis = segment_midis(process_data.midi_segments)
 
     # Correct local octave outliers (whole phrases, so a run into the low or high
     # end of a wide-range song is not folded toward its middle; model notes are
@@ -947,7 +994,8 @@ def run() -> tuple[str, Score, Score]:
     # Per-note Viterbi octave assignment for a consistent melody line (by
     # default for model notes, after their phrase-aware outlier pass above)
     if octave_consistency_wanted(settings.octave_consistency, model_segmentation_used):
-        process_data.midi_segments = enforce_octave_consistency(process_data.midi_segments)
+        process_data.midi_segments = enforce_octave_consistency(process_data.midi_segments,
+                                                                measured=measured_midis)
 
     # Safety-net: shift notes toward vocal centre if still concentrated
     # outside the expected range (catches 100%-consistent wrong-octave)
@@ -1161,14 +1209,26 @@ def run() -> tuple[str, Score, Score]:
 
     # Note pitches from their musical context — a trained model moves single
     # notes of the segmentation model by up to two semitones, from the pitch
-    # that was sung to the pitch a hand-made chart would write. The last step
-    # that changes pitches: after the octave steps, the refinement and the
-    # split at vocal runs, before the golden notes, the chart and the game
-    # score. Off by default.
+    # that was sung to the pitch a hand-made chart would write. After the
+    # octave steps, the refinement and the split at vocal runs; only the second
+    # opinion below changes pitches after it. "balanced" by default; without
+    # its model nothing happens.
     pitch_context_result = None
+    midis_before_context = segment_midis(process_data.midi_segments)
     if settings.pitch_context != PITCH_CONTEXT_OFF:
         pitch_context_result = _note_pitches_from_context(
-            process_data, note_pitch_audio, model_segmentation_used, notes_refit)
+            process_data, note_pitch_audio, notes_from, notes_refit)
+
+    # A second opinion on the pitches of the segmentation model's notes: the
+    # melody SheetSage2 writes down. Only for users who downloaded it.
+    second_pitch_result = None
+    if settings.second_pitch and notes_from in (note_model_choice.OWN, note_model_choice.REPOSITORY):
+        second_pitch_result = _second_opinion_on_pitches(process_data, midis_before_context, notes_refit)
+
+    # A "~" that repeats the pitch of the note before it without a rest only
+    # cuts one sung tone in two: joined to that note, on the final pitches
+    if held_note_joining_wanted(settings.join_held_repeats, settings.ignore_audio):
+        process_data.midi_segments, _ = join_held_repeats(process_data.midi_segments)
 
     # Golden notes — mark long held notes the singing stays on, spread over
     # the song, as golden ("*") bonus notes. Runs last, on the final note
@@ -1239,7 +1299,7 @@ def run() -> tuple[str, Score, Score]:
     # hand-made one, and which of its lines are doubtful. Only told (log, a
     # JSON file next to the chart, the info file): the chart stays as it is.
     chart_confidence_result = _chart_confidence(
-        process_data, ultrastar_file_output, segmentation_frames, model_segmentation_used, notes_refit,
+        process_data, ultrastar_file_output, segmentation_frames, notes_from, notes_refit,
         uscore_result)
 
     # Create Midi
@@ -1276,7 +1336,9 @@ def run() -> tuple[str, Score, Score]:
             synced_lyrics_check=process_data.synced_lyrics_check,
             plain_from_synced=process_data.plain_lyrics_from_synced,
             model_segmentation_used=model_segmentation_used,
+            note_model=note_model,
             pitch_context_result=pitch_context_result,
+            second_pitch_result=second_pitch_result,
             chart_confidence_result=chart_confidence_result,
             phoneme_word_starts_result=phoneme_word_starts_result,
             heard_word_starts_result=heard_word_starts_result,
@@ -1311,19 +1373,53 @@ def _stem_pitch_track(process_data: ProcessData, stem_path: str) -> PitchedData 
         # stereo stems that reached the pitch detection far too loud
         cache_path = os.path.join(
             cache_folder, f"swiftf0_separated_{conversion_cache.content_key(stem_path)}.json")
+        pitched_data = None
         if not settings.skip_cache_pitch_detection and check_file_exists(cache_path):
-            with open(cache_path, encoding=FILE_ENCODING) as file:
-                pitched_data = PitchedData.from_json(file.read())
-        else:
+            pitched_data = conversion_cache.read_result(cache_path, PitchedData)
+        if pitched_data is None:
             pitched_data = get_pitch_with_file(stem_path)
-            with open(cache_path, "w", encoding=FILE_ENCODING) as file:
-                file.write(pitched_data.to_json())
+            conversion_cache.write_result(cache_path, pitched_data)
     except (OSError, ValueError, RuntimeError) as e:
         print(f"{ULTRASINGER_HEAD} Warning: no pitch track of {stem_path} ({e}); "
               "the notes are not compared with it")
         pitched_data = None
     process_data.stem_pitch_tracks[stem_path] = pitched_data
     return pitched_data
+
+
+def _singing_aligner_info() -> str:
+    """What the settings info file says about the alignment model for singing."""
+    if not settings.singing_aligner:
+        return "off"
+    if settings.whisper_align_model:
+        return "not used (--whisper_align_model is set)"
+    models = singing_aligner.used_models()
+    models += [f"{name} (words of the cached transcription)" for name in singing_aligner.cached_models()]
+    return ", ".join(models) or "not used (default model)"
+
+
+def _reusable_transcription(path: str) -> TranscriptionResult | None:
+    """The cached transcription at ``path``, unless it cannot be read or its
+    words were aligned with another model than this conversion has for the
+    language of that alignment."""
+    cached = conversion_cache.read_result(path, TranscriptionResult)
+    if cached is None:
+        return None
+    # Results of earlier versions do not tell it: the words are aligned in the given language, if there is one
+    language = cached.aligned_language or settings.language or cached.detected_language
+    if not singing_aligner.accept_cached(cached.aligner, language, settings.whisper_align_model):
+        print(f"{ULTRASINGER_HEAD} The words of the cached transcription were aligned with another model: "
+              f"transcribing again")
+        return None
+    print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached transcribed data")
+    return cached
+
+
+def _write_transcription(path: str, result: TranscriptionResult) -> None:
+    """Keep the transcription for the next conversion, unless its words may be
+    of two alignment models."""
+    if result.aligner is not None:
+        conversion_cache.write_result(path, result)
 
 
 def _model_repository() -> str | None:
@@ -1335,6 +1431,82 @@ def _model_repository() -> str | None:
     from modules.repository import repository_of
 
     return repository_of(settings.segmentation_model_repo)
+
+
+def _note_model() -> note_model_choice.NoteModel:
+    """Where the notes of this conversion are to come from (``--note_model``).
+    Asked once, at the start: what it answers can change meanwhile."""
+    return note_model_choice.choose(settings.note_model, settings.segmentation_model, settings.segmentation_model_repo)
+
+
+def _note_model_name(source: str) -> str:
+    """What the messages say about the source of the notes."""
+    return {
+        note_model_choice.OWN: "the notes come from the segmentation model file",
+        note_model_choice.REPOSITORY: "the notes come from the segmentation model of the repository",
+        note_model_choice.DOWNLOADED: f"the notes come from {note_model_entry.TITLE}",
+        note_model_choice.NONE: "the notes are made without a model",
+    }[source]
+
+
+def _melody_of_song(process_data: ProcessData, otherwise: str) -> list[list[float]] | None:
+    """The vocal melody SheetSage2 writes down for the song. None when it
+    cannot; the message then tells why and what the conversion does
+    (``otherwise``)."""
+    from modules.note_models.melody import melody_notes
+
+    paths = process_data.process_data_paths
+    try:
+        if not paths.vocals_audio_file_path or not paths.instrumental_audio_file_path:
+            raise ValueError("it needs the separated vocal and accompaniment")
+        notes = melody_notes(paths.vocals_audio_file_path, paths.instrumental_audio_file_path,
+                             paths.cache_folder_path, force_cpu=settings.force_cpu)
+        if not notes:
+            raise ValueError("it found no vocal melody")
+    except Exception as e:  # noqa: BLE001 - fail open, never lose the chart
+        reason = str(e) if type(e) in (ValueError, note_model_store.StoreError, note_model_store.NoConsent) else repr(e)
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} {note_model_entry.TITLE} could not be used: "
+              f"{reason} - {otherwise}")
+        return None
+    return notes
+
+
+def _second_opinion_on_pitches(process_data: ProcessData, midis_before_context: list[int | None],
+                               notes_refit: bool) -> "SecondPitchResult | str | None":
+    """Give the notes of the segmentation model the pitches of the melody
+    SheetSage2 writes down (``modules.note_models.second_pitch``), in place.
+
+    Returns what it did, or why it did nothing; None without a message when
+    SheetSage2 is not (completely) downloaded, as for most users.
+    """
+    state = note_model_store.state()
+    if state in (note_model_store.MISSING, note_model_store.UNFINISHED):
+        return None
+    reason = None
+    if state != note_model_store.READY:
+        reason = note_model_choice.why_not_ready()
+    elif notes_refit:
+        # (as for the pitch context: these pitches are meant to be the ones the games hear)
+        reason = "the notes are refit to the games' pitch detection (ptAKF refit)"
+    if reason:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} no second opinion on the note pitches: {reason}")
+        return f"not applied, {reason}"
+    melody = _melody_of_song(process_data, "the note pitches stay as they are")
+    if melody is None:
+        return f"not applied, {note_model_entry.TITLE} could not be used"
+    notes_before = [segment.note for segment in process_data.midi_segments]
+    try:
+        from modules.note_models.second_pitch import apply_second_pitch
+
+        result = apply_second_pitch(process_data.midi_segments, midis_before_context, melody)
+    except Exception as e:  # noqa: BLE001 - fail open, never lose the chart
+        for segment, note in zip(process_data.midi_segments, notes_before, strict=True):
+            segment.note = note
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the second opinion on the note pitches failed: "
+              f"{e!r} - the note pitches stay as they are")
+        return f"not applied, it failed ({type(e).__name__})"
+    print(f"{ULTRASINGER_HEAD} Second opinion on the note pitches ({note_model_entry.TITLE}): {result}")
+    return result
 
 
 def _pitch_context_repo_spec() -> str | None:
@@ -1358,6 +1530,38 @@ def _pitch_context_model_name() -> str | None:
     return f"repository {describe(spec)}" if spec else None
 
 
+def _pitch_context_by_default() -> bool:
+    """Whether the pitch context step is on only because that is the default
+    (``--pitch_context`` was not given)."""
+    return settings.pitch_context == PITCH_CONTEXT_DEFAULT and not settings.pitch_context_asked
+
+
+def _pitch_context_model_optional() -> bool:
+    """Whether the repository of the segmentation model may have a pitch context
+    model or not, and nobody asked for the step: no message without the model."""
+    return (_pitch_context_by_default() and not settings.pitch_context_model
+            and not settings.pitch_context_model_repo)
+
+
+def _print_pitch_context_option() -> None:
+    model = _pitch_context_model_name() or "no model file set"
+    print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} "
+          f"{cyan_highlighted(f'Note pitches from their musical context ({settings.pitch_context}): {model}')}")
+
+
+def _pitch_context_cannot_apply() -> str | None:
+    """Why the pitch context step, on by default, has nothing to work with:
+    no segmentation model or no model of its own is set. None when it has, or
+    when the step was asked for (then it tells what is missing)."""
+    if not _pitch_context_by_default():
+        return None
+    if not (settings.segmentation_model or settings.segmentation_model_repo):
+        return "no segmentation model is set"
+    if settings.note_model == note_model_choice.NONE:
+        return "the notes are made without a model"
+    return None if _pitch_context_model_name() else "no pitch context model is set"
+
+
 def _repository_plugins_dir():
     """The local copy of the plugins folder of the repository (see
     ``modules.repository_plugins``). None unless the user asked for the
@@ -1370,13 +1574,14 @@ def _repository_plugins_dir():
 
 
 def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
-                               model_segmentation_used: bool, notes_refit: bool = False) -> "PitchContextResult":
+                               notes_from: str, notes_refit: bool = False) -> "PitchContextResult":
     """Run the pitch context step (``--pitch_context``) where it applies; the
     notes that move are changed in place.
 
     Only for the notes of the segmentation model: the step is trained and
     measured on their pitches, the upper middle of the pitch frames inside a
-    note. Not for notes the ptAKF refit made (``notes_refit``; the score chart
+    note. When the step is on by default only, not being able to run is no
+    message: most users have no model for it. Not for notes the ptAKF refit made (``notes_refit``; the score chart
     style switches the refit on unless ``--disable_ptakf_refit`` is given):
     their pitches are meant to be the ones the games' pitch detection hears.
     A refit that was asked for but kept the notes as they were (it fails
@@ -1385,13 +1590,20 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
     """
     from modules.Pitcher.pitch_context import PitchContextResult, correct_note_pitches
 
-    reason = None
-    if not model_segmentation_used:
+    by_default = _pitch_context_by_default()
+    reason = _pitch_context_cannot_apply()
+    if reason:
+        return PitchContextResult(False, reason=reason)
+    if notes_from == note_model_choice.NONE:
         reason = "the notes are not from a segmentation model"
+    elif notes_from == note_model_choice.DOWNLOADED:
+        # (the step corrects sung pitches; these are the charted ones already)
+        reason = f"{note_model_entry.TITLE} writes the pitches of a chart by itself"
     elif notes_refit:
         reason = "the notes are refit to the games' pitch detection (ptAKF refit)"
     if reason:
-        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} pitch context not applied: {reason}")
+        if not by_default:
+            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} pitch context not applied: {reason}")
         return PitchContextResult(False, reason=reason)
     # A local model file wins; otherwise fetch (or reuse the cached copy of)
     # the model from the repository, if one is set.
@@ -1400,17 +1612,22 @@ def _note_pitches_from_context(process_data: ProcessData, note_pitch_audio: str,
     if repo_spec:
         from modules.Pitcher.pitch_context_source import fetch_pitch_context_model
 
+        # (the repository of the segmentation model need not have the model of a default)
+        optional = _pitch_context_model_optional()
         try:
-            model_path = fetch_pitch_context_model(repo_spec, settings.segmentation_model_token)
+            model_path = fetch_pitch_context_model(repo_spec, settings.segmentation_model_token, optional=optional)
         except Exception as e:  # noqa: BLE001 - the step is an improvement, never a requirement
             print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} the pitch context model could not be "
                   f"fetched ({e!r})")
             model_path = None
         if not model_path:
             reason = f"no model could be had from the {_pitch_context_model_name()}"
-            print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} pitch context not applied: {reason} "
-                  f"- the note pitches stay as they are")
+            if not optional:
+                print(f"{ULTRASINGER_HEAD} {gold_highlighted('Warning:')} pitch context not applied: {reason} "
+                      f"- the note pitches stay as they are")
             return PitchContextResult(False, reason=reason)
+        if optional:
+            _print_pitch_context_option()
     # The stem is only pitched for a model file that is there (without one the step says so)
     track = None
     if model_path and os.path.isfile(model_path):
@@ -1437,7 +1654,7 @@ def _chart_confidence_model_name() -> str | None:
 
 
 def _chart_confidence(process_data: ProcessData, ultrastar_file_output: str, segmentation_frames,
-                      model_segmentation_used: bool, notes_refit: bool,
+                      notes_from: str, notes_refit: bool,
                       uscore_result: "dict[str, dict] | None") -> "ChartConfidence | str | None":
     """Rate the finished chart (see ``modules.Confidence``): the result, the
     reason why there is none, or None when the step is off or no model is set
@@ -1457,8 +1674,10 @@ def _chart_confidence(process_data: ProcessData, ultrastar_file_output: str, seg
         from modules.Confidence.chart_confidence import estimate
 
         reason = None
-        if settings.ignore_audio or not model_segmentation_used:
+        if settings.ignore_audio or notes_from == note_model_choice.NONE:
             reason = "the notes are not from a segmentation model"
+        elif notes_from == note_model_choice.DOWNLOADED:
+            reason = f"it rates the notes of a segmentation model, these are from {note_model_entry.TITLE}"
         elif segmentation_frames is None:
             reason = "what the segmentation model saw could not be kept"
         elif notes_refit:
@@ -1547,16 +1766,35 @@ def _write_metadata_tags(process_data: ProcessData) -> None:
         )
         if os.path.exists(cover_candidate):
             cover_path = cover_candidate
+    # The cover of an UltraStar txt input keeps the name its chart refers to
+    chart = getattr(process_data, "parsed_file", None)
+    if cover_path is None and chart is not None and getattr(chart, "cover", None):
+        # (only a file inside the song folder: the name comes from the chart, which
+        # may point anywhere, e.g. with "..", and the file is embedded in the audio)
+        song_folder = os.path.realpath(settings.output_folder_path)
+        chart_cover = os.path.realpath(os.path.join(song_folder, chart.cover))
+        try:
+            inside = os.path.commonpath([song_folder, chart_cover]) == song_folder
+        except ValueError:  # another drive
+            inside = False
+        if inside and chart_cover != song_folder and os.path.isfile(chart_cover):
+            cover_path = chart_cover
 
     # Collect all output audio files
     audio_ext = media.audio_extension or "ogg"
     output_files = []
 
-    # Main audio
+    # Main audio: the file in the song folder (for an UltraStar txt input it keeps
+    # the name its chart refers to, not the song folder's name)
     main_audio = os.path.join(
         settings.output_folder_path,
         process_data.basename + "." + audio_ext,
     )
+    copied_audio = process_data.process_data_paths.audio_output_file_path
+    if copied_audio and os.path.isfile(copied_audio) and os.path.normcase(
+            os.path.dirname(os.path.abspath(copied_audio))) == os.path.normcase(
+            os.path.abspath(settings.output_folder_path)):
+        main_audio = copied_audio
     if os.path.exists(main_audio):
         output_files.append(main_audio)
 
@@ -1632,6 +1870,14 @@ def octave_consistency_wanted(setting: bool | None, model_segmentation_used: boo
     return model_segmentation_used if setting is None else setting
 
 
+def held_note_joining_wanted(setting: bool, ignore_audio: bool) -> bool:
+    """Whether to join the "~" notes on the pitch of the note before
+    (``join_held_repeats``). Not when an UltraStar txt is re-pitched
+    (``ignore_audio``): its writer keeps every note line of the original and
+    needs one pitch for each, so the notes must not be fewer."""
+    return setting and not ignore_audio
+
+
 def _limit_text(value: int, unit: str) -> str:
     """A download limit as the settings info file shows it, e.g. "1080p"; 0 is none."""
     return f"{value}{unit}" if value else "no limit"
@@ -1662,7 +1908,9 @@ def _write_settings_info_file(
         synced_lyrics_check: "SyncedLyricsCheck | str | None" = None,
         plain_from_synced: bool = False,
         model_segmentation_used: bool = False,
+        note_model: note_model_choice.NoteModel = note_model_choice.NoteModel(note_model_choice.NONE),
         pitch_context_result: "PitchContextResult | None" = None,
+        second_pitch_result: "SecondPitchResult | str | None" = None,
         chart_confidence_result: "ChartConfidence | str | None" = None,
         phoneme_word_starts_result: str | None = None,
         heard_word_starts_result: str | None = None,
@@ -1689,6 +1937,8 @@ def _write_settings_info_file(
             f.write("[Input / Output]\n")
             f.write(f"  Input:                    {settings.input_file_path}\n")
             f.write(f"  Output folder:            {settings.output_folder_path}\n")
+            if settings.title_note:
+                f.write(f"  Title note:               {settings.title_note}\n")
             f.write(f"  Format version:           {settings.format_version.value}\n")
             f.write(f"  Line break timing:        {settings.linebreak_timing}\n")
             f.write(f"  Line splitting:           {settings.split_lines}\n")
@@ -1706,6 +1956,7 @@ def _write_settings_info_file(
             f.write(f"  Whisper batch size:       {settings.whisper_batch_size}\n")
             f.write(f"  Whisper compute type:     {settings.whisper_compute_type or 'auto'}\n")
             f.write(f"  Whisper align model:      {settings.whisper_align_model or '(default)'}\n")
+            f.write(f"  Singing aligner:          {_singing_aligner_info()}\n")
             f.write(f"  Separator backend:        {settings.separator_backend.value}\n")
             if settings.separator_backend == SeparatorBackend.AUDIO_SEPARATOR:
                 model_name = settings.audio_separator_model.value if hasattr(settings.audio_separator_model, 'value') else settings.audio_separator_model
@@ -1847,6 +2098,7 @@ def _write_settings_info_file(
             f.write(f"  Syllable split:           {settings.syllable_split}\n")
             f.write(f"  Vocal gap fill:           {settings.vocal_gap_fill}\n")
             f.write(f"  Pitch-change split:       {settings.pitch_change_split}\n")
+            f.write(f"  Join same-pitch holds:    {settings.join_held_repeats}\n")
             f.write(f"  Reference lyrics:         {not settings.disable_reference_lyrics}\n")
             f.write(f"  Pitcher backend:          {settings.pitcher}\n")
             f.write(f"  Pitch-based notes:        {settings.pitch_notes}\n")
@@ -1855,20 +2107,34 @@ def _write_settings_info_file(
             consistency_note = (" (default for the segmentation-model notes)"
                                 if model_segmentation_used and settings.octave_consistency is None else "")
             f.write(f"  Octave consistency:       {consistency}{consistency_note}\n")
-            if settings.segmentation_model or settings.segmentation_model_repo:
-                status = "applied" if model_segmentation_used else "not applied (word-based notes kept)"
-                source = (os.path.basename(settings.segmentation_model) if settings.segmentation_model
-                          else f"repository {settings.segmentation_model_repo}")
+            if settings.note_model != note_model_choice.AUTO:
+                f.write(f"  Note model:               {settings.note_model}"
+                        f"{f' ({note_model.problem})' if note_model.problem else ''}\n")
+            if note_model.source != note_model_choice.NONE:
+                status = "applied" if model_segmentation_used else "not applied (notes made without it were kept)"
+                source = {note_model_choice.OWN: os.path.basename(settings.segmentation_model or ""),
+                          note_model_choice.REPOSITORY: f"repository {settings.segmentation_model_repo}",
+                          note_model_choice.DOWNLOADED: note_model_entry.TITLE}[note_model.source]
                 f.write(f"  Segmentation model:       {source} ({status})\n")
                 f.write(f"  Lead-vocal pitch:         {settings.lead_vocal_pitch}\n")
+                f.write(f"  Notes without lyrics:     {settings.notes_without_lyrics}\n")
             else:
-                f.write(f"  Segmentation model:       (none, word-based notes)\n")
+                f.write(f"  Segmentation model:       (none)\n")
             if settings.pitch_context == PITCH_CONTEXT_OFF:
                 f.write("  Pitch context:            off\n")
             else:
                 pitch_context_model = _pitch_context_model_name() or "no model file"
                 f.write(f"  Pitch context:            {settings.pitch_context} ({pitch_context_model}): "
                         f"{pitch_context_result or 'not applied'}\n")
+            if second_pitch_result is not None:
+                f.write(f"  Second pitch opinion:     {note_model_entry.TITLE}: {second_pitch_result}\n")
+            elif not settings.second_pitch:
+                f.write("  Second pitch opinion:     off\n")
+            # The attribution the licence asks for, where the model had a part in the notes
+            if (second_pitch_result is not None and not isinstance(second_pitch_result, str)
+                    or note_model.source == note_model_choice.DOWNLOADED and model_segmentation_used):
+                for line in note_model_entry.credit_lines():
+                    f.write(f"  Note model credits:       {line}\n")
             if not settings.chart_confidence:
                 f.write("  Chart confidence:         off\n")
             elif chart_confidence_result is None:
@@ -1910,6 +2176,7 @@ def _write_settings_info_file(
             f.write(f"  Force CPU:                {settings.force_cpu}\n")
             f.write(f"  Force Whisper CPU:        {settings.force_whisper_cpu}\n")
             import torch
+            f.write(f"  PyTorch build:            {torch.__version__}\n")
             f.write(f"  cuDNN deterministic:      {torch.backends.cudnn.deterministic}\n")
             f.write(f"  cuDNN benchmark:          {torch.backends.cudnn.benchmark}\n")
             f.write(f"  Deterministic algorithms: {torch.are_deterministic_algorithms_enabled()}\n")
@@ -2461,7 +2728,8 @@ def InitProcessData():
             audio_file_path,
             ultrastar_class,
             audio_extension,
-        ) = parse_ultrastar_txt(settings.input_file_path, settings.output_folder_path)
+        ) = parse_ultrastar_txt(settings.input_file_path, settings.output_folder_path,
+                                title_note=settings.title_note)
         process_data = from_ultrastar_txt(ultrastar_class)
         process_data.basename = basename
         process_data.process_data_paths.audio_output_file_path = audio_file_path
@@ -2492,6 +2760,7 @@ def InitProcessData():
             po_token=settings.yt_po_token,
             limits=DownloadLimits(settings.download_rate_limit, settings.max_video_resolution,
                                   settings.max_video_fps),
+            title_note=settings.title_note,
         )
     else:
         # Audio/Video File
@@ -2504,7 +2773,7 @@ def InitProcessData():
         # named, by the video's artist/title instead of the temporary
         # intercepted filename.
         yt_artist, yt_title, yt_video_title, yt_language, yt_duration = None, None, None, None, None
-        video_description, video_thumbnail_url = "", None
+        video_description, video_thumbnail_url, video_id = "", None, ""
         if settings.video_url:
             try:
                 from modules.Audio.video_platform import get_video_info, video_title_from_info
@@ -2514,6 +2783,8 @@ def InitProcessData():
                 yt_duration = info.get("duration") or None
                 video_description = info.get("description") or ""
                 video_thumbnail_url = info.get("thumbnail") or None
+                from modules.song_name_memory import video_key
+                video_id = video_key(info)
                 print(
                     f"{ULTRASINGER_HEAD} Video platform metadata: "
                     f"{yt_artist} - {yt_title}"
@@ -2530,7 +2801,7 @@ def InitProcessData():
             process_data.process_data_paths.audio_output_file_path,
             process_data.media_info,
         ) = infos_from_audio_video_input_file(yt_artist, yt_title, yt_video_title, yt_duration,
-                                              video_description, video_thumbnail_url)
+                                              video_description, video_thumbnail_url, video_id=video_id)
 
         if yt_language and not process_data.media_info.language:
             process_data.media_info.language = yt_language
@@ -2748,6 +3019,7 @@ def _align_plain_lyrics(process_data, language: str, allowed_notes, remote_trans
         align_model_name=settings.whisper_align_model,
         transcription_words=heard_words,
         words_from="remote transcription" if remote_words else "transcription",
+        word_times=not remote_words,
     )
     return segments, placement, remote_words
 
@@ -3037,6 +3309,7 @@ def CreateUltraStarTxt(process_data: ProcessData):
             settings.APP_VERSION,
             linebreak_timing=settings.linebreak_timing,
             split_lines=settings.split_lines,
+            title_note=settings.title_note,
         )
     else:
         # The cover in the song folder: the original's, or one found online when it was missing
@@ -3046,6 +3319,9 @@ def CreateUltraStarTxt(process_data: ProcessData):
             process_data.midi_segments,
             cover=chart.cover if chart else None,
             cover_url=chart.coverUrl if chart else None,
+            # (the chart's own title, with the title note)
+            title=(os_helper.noted_title(chart.title, settings.title_note)
+                   if chart and os_helper.clean_title_note(settings.title_note) else None),
         )
 
     # Calc Points
@@ -3157,10 +3433,10 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
                                                      f"{settings.language}_p{QWEN3_PIECE_SECONDS}_tl_rg_"
                                                      f"kn{int(settings.keep_numbers)}_aligned_{audio_key}.json")
         if not settings.skip_cache_transcription and check_file_exists(qwen3_path):
-            settings.transcriber_used = f"qwen3 ({QWEN3_MODEL})"
-            print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached transcribed data")
-            with open(qwen3_path, encoding=FILE_ENCODING) as file:
-                return TranscriptionResult.from_json(file.read())
+            cached = _reusable_transcription(qwen3_path)
+            if cached is not None:
+                settings.transcriber_used = f"qwen3 ({QWEN3_MODEL})"
+                return cached
         if settings.force_whisper_cpu:
             choice = TranscriberChoice("whisper", reason="--force_whisper_cpu keeps the transcription on the CPU")
         else:
@@ -3178,8 +3454,7 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
                 choice = TranscriberChoice("whisper", reason=str(e))
             if transcription_result is not None:
                 settings.transcriber_used = f"qwen3 ({QWEN3_MODEL})"
-                with open(qwen3_path, "w", encoding=FILE_ENCODING) as file:
-                    file.write(transcription_result.to_json())
+                _write_transcription(qwen3_path, transcription_result)
                 return transcription_result
             # What the attempt left on the GPU; the error, and with it its frames, is gone by now
             release_gpu_memory()
@@ -3193,8 +3468,9 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
     # was found as sung_language finds it (transcriptions in a rare language found in a silent intro are not reused)
     transcription_config = f"whisper_{settings.whisper_model.value}_{whisper_device}_{whisper_align_model_string}_{settings.whisper_batch_size}_{settings.whisper_compute_type}_{settings.language or 'sung'}_vad{settings.vad_onset}_{settings.vad_offset}_nst{settings.no_speech_threshold}_unmuted_kn{int(settings.keep_numbers)}_aligned_{audio_key}"
     transcription_path = os.path.join(cache_folder_path, f"{transcription_config}.json")
-    cached_transcription_available = check_file_exists(transcription_path)
-    if settings.skip_cache_transcription or not cached_transcription_available:
+    if not settings.skip_cache_transcription and check_file_exists(transcription_path):
+        transcription_result = _reusable_transcription(transcription_path)
+    if transcription_result is None:
         transcription_result = transcribe_with_whisper(
             audio_path,
             settings.whisper_model,
@@ -3208,13 +3484,7 @@ def transcribe_audio(cache_folder_path: str, audio_path: str) -> TranscriptionRe
             vad_offset=settings.vad_offset,
             no_speech_threshold=settings.no_speech_threshold,
         )
-        with open(transcription_path, "w", encoding=FILE_ENCODING) as file:
-            file.write(transcription_result.to_json())
-    else:
-        print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached transcribed data")
-        with open(transcription_path) as file:
-            json = file.read()
-            transcription_result = TranscriptionResult.from_json(json)
+        _write_transcription(transcription_path, transcription_result)
     return transcription_result
 
 
@@ -3225,6 +3495,7 @@ def infos_from_audio_video_input_file(
         duration: float | None = None,
         description: str = "",
         thumbnail_url: str | None = None,
+        video_id: str = "",
 ) -> tuple[str, str, str, MediaInfo]:
     """Infos from audio/video input file
 
@@ -3236,27 +3507,39 @@ def infos_from_audio_video_input_file(
     the length of the --video_url video, or else the length of the file.
     The cover of a live recording is the video's thumbnail (at
     ``thumbnail_url``, from the video's info), as for a video URL input.
+    The lookup is that of ``song_lookup.look_up`` for the --video_url
+    video (its key ``video_id``, see ``song_name_memory.video_key``): not
+    made again within a day, and a name found for the video before is taken
+    when the song database does not answer (which is then waited for a
+    minute only).
     """
     basename = os.path.basename(settings.input_file_path)
     basename_without_ext = os.path.splitext(basename)[0]
+    # The title in the file name ("Artist - Title.ext")
+    file_title = basename_without_ext.split(" - ", 1)[1] if " - " in basename_without_ext else basename_without_ext
 
     if not title:
         artist, title = None, None
         if " - " in basename_without_ext:
-            artist, title = basename_without_ext.split(" - ", 1)
-        else:
-            title = basename_without_ext
+            artist = basename_without_ext.split(" - ", 1)[0]
+        title = file_title
 
-    song_info = search_musicbrainz(title, artist or None,
-                                   duration=duration or get_duration(settings.input_file_path))
-    if video_title:
-        # As for a video URL input (-i): the song lookup may re-introduce
-        # suffixes that the video title does not have; a live recording is
-        # marked as such
-        song_info.title = with_live_mark(strip_unmatched_suffixes(song_info.title, video_title), video_title,
-                                         description)
-    # Metadata titles may contain characters that are invalid in paths (e.g. "?" or "/")
-    basename_without_ext = os_helper.sanitize_filename(f"{song_info.artist} - {song_info.title}")
+    from modules.song_lookup import look_up
+    # Not looked up again for the video within a day, nor while another UltraSinger
+    # looks it up; a name found for it before stands in when there is no answer
+    song_info = look_up(video_id, title, artist or None,
+                        duration or get_duration(settings.input_file_path), search=search_musicbrainz)
+    # As for a video URL input (-i, see find_song): the song lookup may
+    # re-introduce suffixes that the video title (without a video: the file
+    # name) does not have; a cover keeps the cover mark of the video title, of
+    # the title it was looked up with or of the file name; a live recording is
+    # marked as such (by the video, or without one by the file name)
+    song_info.title = strip_unmatched_suffixes(song_info.title, video_title or file_title)
+    song_info.title = with_cover_mark(song_info.title, video_title, title, file_title)
+    song_info.title = with_live_mark(song_info.title, video_title or file_title, description)
+    # Metadata titles may contain characters that are invalid in paths (e.g. "?" or "/");
+    # the title note only goes into the names (song_info keeps the title for lookups)
+    basename_without_ext = os_helper.song_basename(song_info.artist, song_info.title, settings.title_note)
 
     song_folder_output_path = os.path.join(settings.output_folder_path, basename_without_ext)
     song_folder_output_path = get_unused_song_output_dir(song_folder_output_path)
@@ -3291,10 +3574,11 @@ def infos_from_audio_video_input_file(
         )
 
     # Todo: Read ID3 tags
-    # As for a video URL input: a live recording's cover is the video's
-    # thumbnail, the song database's only when there is no thumbnail
+    # As for a video URL input: the cover of a live recording or of a cover
+    # is the video's thumbnail, the song database's only when there is no
+    # thumbnail (without the video's metadata, the file name tells)
     cover_url, cover_from_video, thumbnail_tried = song_info.cover_url, False, False
-    if settings.video_url and video_title and is_live_video(video_title, song_info.title, description):
+    if settings.video_url and is_special_version(video_title or file_title, song_info.title, description):
         from modules.Audio.video_platform import download_thumbnail
         thumbnail_tried = True
         downloaded_url = download_thumbnail(
@@ -3337,9 +3621,11 @@ def pitch_audio(
     audio_key = conversion_cache.content_key(process_data_paths.processing_audio_path)
     pitching_config = f"{settings.pitcher}_{settings.ignore_audio}_aligned_{audio_key}"
     pitched_data_path = os.path.join(process_data_paths.cache_folder_path, f"{pitching_config}.json")
-    cache_available = check_file_exists(pitched_data_path)
+    pitched_data = None
+    if not settings.skip_cache_pitch_detection and check_file_exists(pitched_data_path):
+        pitched_data = conversion_cache.read_result(pitched_data_path, PitchedData)
 
-    if settings.skip_cache_pitch_detection or not cache_available:
+    if pitched_data is None:
         if settings.pitcher == "fcpe":
             from modules.Pitcher.Pitcher import get_pitch_with_file_fcpe
             pitched_data = get_pitch_with_file_fcpe(
@@ -3350,14 +3636,9 @@ def pitch_audio(
                 process_data_paths.processing_audio_path
             )
 
-        pitched_data_json = pitched_data.to_json()
-        with open(pitched_data_path, "w", encoding=FILE_ENCODING) as file:
-            file.write(pitched_data_json)
+        conversion_cache.write_result(pitched_data_path, pitched_data)
     else:
         print(f"{ULTRASINGER_HEAD} {green_highlighted('cache')} reusing cached pitch data")
-        with open(pitched_data_path) as file:
-            json = file.read()
-            pitched_data = PitchedData.from_json(json)
 
     return pitched_data
 
@@ -3382,6 +3663,10 @@ def main(argv: list[str]) -> None:
 def check_requirements() -> None:
     if not settings.force_cpu:
         settings.pytorch_device = check_gpu_support()
+        if gpu_unusable():
+            # A GPU the installed PyTorch build cannot run on: the libraries
+            # that look for a GPU themselves would still take it
+            settings.force_cpu = True
 
     # Resolve the automatic Whisper batch size now that the device (and
     # its VRAM) is known. An explicit --whisper_batch_size wins.
@@ -3478,6 +3763,58 @@ def _option_limit(opt: str, arg: str) -> int:
     return value
 
 
+def _manage_note_model(opts: list[tuple[str, str]]) -> None:
+    """Download or delete the note model where the options ask for it, and exit then.
+
+    The licence is only agreed to by naming it: ``--accept_note_model_license``
+    without the exact name, or a download without the option (and without an
+    earlier consent), shows what there is to agree to and downloads nothing.
+    """
+    asked = dict(opts)
+    if "--remove_note_model" not in asked and "--download_note_model" not in asked:
+        if "--accept_note_model_license" in asked:
+            print(f"{ULTRASINGER_HEAD} {red_highlighted('Error:')} --accept_note_model_license only goes with "
+                  f"--download_note_model")
+            sys.exit(1)
+        return
+    try:
+        if "--remove_note_model" in asked:
+            note_model_store.remove()
+            print(f"{ULTRASINGER_HEAD} {note_model_entry.TITLE} is deleted")
+            sys.exit()
+        if asked.get("--accept_note_model_license") == note_model_entry.LICENCE:
+            note_model_store.give_consent()
+        elif not note_model_store.has_consent():
+            print(f"{ULTRASINGER_HEAD} {note_model_entry.TITLE} consists of two works "
+                  f"({note_model_entry.size_text(note_model_entry.TOTAL_BYTES)}):")
+            for line in note_model_entry.credit_lines():
+                print(f"  {line}")
+            print(f"{note_model_entry.CONDITIONS}\nBy accepting the licence you declare: {note_model_entry.CONSENT}\n"
+                  f"To accept and download: --download_note_model --accept_note_model_license "
+                  f"\"{note_model_entry.LICENCE}\"")
+            sys.exit(1)
+        print(f"{ULTRASINGER_HEAD} Downloading {note_model_entry.TITLE} "
+              f"({note_model_entry.size_text(note_model_entry.TOTAL_BYTES)}) to {note_model_store.model_dir()}")
+        told = -1
+
+        def progress(done: int) -> None:
+            nonlocal told
+            percent = done * 100 // note_model_entry.TOTAL_BYTES
+            if percent > told:
+                told = percent
+                print(f"\r{percent} %", end="", flush=True)
+
+        note_model_store.download(progress)
+        print(f"\n{ULTRASINGER_HEAD} {note_model_entry.TITLE} is ready")
+    except note_model_store.StoreError as e:
+        print(f"\n{ULTRASINGER_HEAD} {red_highlighted('Error:')} {e}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print(f"\n{ULTRASINGER_HEAD} Stopped; the next --download_note_model goes on from here")
+        sys.exit(1)
+    sys.exit()
+
+
 def init_settings(argv: list[str]) -> Settings:
     """Init settings"""
     # settings is a reused module singleton: every run starts from the class
@@ -3493,6 +3830,7 @@ def init_settings(argv: list[str]) -> Settings:
     if len(opts) == 0:
         print_help()
         sys.exit()
+    _manage_note_model(opts)
     for opt, arg in opts:
         if opt == "-h":
             print_help()
@@ -3538,6 +3876,12 @@ def init_settings(argv: list[str]) -> Settings:
                 sys.exit(1)
         elif opt in ("--whisper_align_model"):
             settings.whisper_align_model = arg
+        elif opt == "--disable_singing_aligner":
+            settings.singing_aligner = False
+        elif opt == "--singing_aligner_model":
+            # A missing path is not fatal: the words are aligned with the default model
+            # and a warning tells (e.g. a stale path in a saved GUI config).
+            settings.singing_aligner_model = arg or None
         elif opt in ("--whisper_batch_size"):
             if arg.strip().lower() == "auto":
                 settings.whisper_batch_size = None
@@ -3592,6 +3936,7 @@ def init_settings(argv: list[str]) -> Settings:
         elif opt in ("--force_cpu"):
             settings.force_cpu = True
             os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+            os.environ["HIP_VISIBLE_DEVICES"] = "-1"  # the ROCm build
         elif opt in ("--force_whisper_cpu"):
             settings.force_whisper_cpu = True
         elif opt == "--linebreak_timing":
@@ -3604,6 +3949,10 @@ def init_settings(argv: list[str]) -> Settings:
             settings.linebreak_timing = arg
         elif opt == "--disable_line_splitting":
             settings.split_lines = False
+        elif opt == "--disable_notes_without_lyrics":
+            settings.notes_without_lyrics = False
+        elif opt == "--disable_held_note_joining":
+            settings.join_held_repeats = False
         elif opt in ("--format_version"):
             if arg == FormatVersion.V0_3_0.value:
                 settings.format_version = FormatVersion.V0_3_0
@@ -3695,6 +4044,14 @@ def init_settings(argv: list[str]) -> Settings:
             settings.segmentation_model = arg
         elif opt == "--segmentation_model_repo":
             settings.segmentation_model_repo = arg or None
+        elif opt == "--note_model":
+            if arg.strip().lower() not in note_model_choice.NOTE_MODEL_CHOICES:
+                print(f"{ULTRASINGER_HEAD} {red_highlighted('Error:')} Unknown note model '{arg}'. "
+                      f"Use: {blue_highlighted(', '.join(note_model_choice.NOTE_MODEL_CHOICES))}")
+                sys.exit(1)
+            settings.note_model = arg.strip().lower()
+        elif opt == "--disable_second_pitch":
+            settings.second_pitch = False
         elif opt == "--segmentation_model_token":
             settings.segmentation_model_token = arg or None
         elif opt == "--repository_plugins":
@@ -3705,6 +4062,7 @@ def init_settings(argv: list[str]) -> Settings:
                       f"Use: {blue_highlighted(', '.join(PITCH_CONTEXT_STRENGTHS))}")
                 sys.exit(1)
             settings.pitch_context = arg.strip().lower()
+            settings.pitch_context_asked = True
         elif opt == "--pitch_context_model":
             # A missing file is not fatal: the step warns and leaves the note pitches
             # as they are (e.g. a stale path in a saved GUI config).
@@ -3721,6 +4079,8 @@ def init_settings(argv: list[str]) -> Settings:
             settings.lyrics_lookup = False
         elif opt == "--lyrics_file":
             settings.lyrics_file = arg or None
+        elif opt == "--title_note":
+            settings.title_note = os_helper.clean_title_note(arg) or None
         elif opt == "--lyrics_sources_dir":
             settings.lyrics_sources_dir = arg or None
         elif opt in ("--disable_reference_lyrics"):
@@ -3779,6 +4139,7 @@ def init_settings(argv: list[str]) -> Settings:
                       f"Use: {blue_highlighted(', '.join(REMOTE_STT_PROVIDERS))}")
                 sys.exit(1)
             settings.remote_stt_provider = arg.strip().lower()
+            settings.remote_stt_provider_given = True
         elif opt == "--remote_stt_gemini_model":
             model_id = gemini_model_id(arg)
             if model_id is None:
@@ -3874,6 +4235,7 @@ def init_settings(argv: list[str]) -> Settings:
         settings.chart_style = "singable"
     if not settings.ptakf_refit_explicit:
         settings.ptakf_refit = settings.chart_style == "score"
+    _keep_the_endpoint_of_its_key()
 
     # The interactive mode asks for the input itself
     if not settings.input_file_path and not settings.interactive_mode:
@@ -3891,6 +4253,36 @@ def init_settings(argv: list[str]) -> Settings:
     return settings
 
 
+def _print_remote_stt_option() -> None:
+    """The option line of remote speech-to-text, with a note when it kept the
+    OpenAI-compatible endpoint for its key (see ``_keep_the_endpoint_of_its_key``)."""
+    remote_url, remote_model = _remote_stt_endpoint()
+    print(f"{ULTRASINGER_HEAD} {bright_green_highlighted('Option:')} {cyan_highlighted(f'Remote speech-to-text enabled ({settings.remote_stt_provider}, model: {remote_model}) — audio will be sent to {remote_url}')}")
+    if settings.remote_stt_provider_kept_for_key:
+        print(f"{ULTRASINGER_HEAD} {gold_highlighted('Note:')} no --remote_stt_provider is given and only a "
+              f"key of the OpenAI-compatible endpoint is set, so that endpoint is used (the default "
+              f"provider is the hosted multimodal model, gemini, with its own key). Choose explicitly with "
+              f"{blue_highlighted('--remote_stt_provider openai-compatible')} or "
+              f"{blue_highlighted('--remote_stt_provider gemini')} (key: --remote_stt_gemini_api_key)")
+
+
+def _keep_the_endpoint_of_its_key() -> None:
+    """Remote STT without --remote_stt_provider, without a key of the hosted model
+    (the default provider) but with one of the OpenAI-compatible endpoint (the default
+    before): keep that endpoint, so such a command line goes on as it did (the
+    option line at the start says so)."""
+    settings.remote_stt_provider_kept_for_key = False
+    if not settings.remote_stt or settings.remote_stt_provider_given:
+        return
+    if settings.remote_stt_provider != PROVIDER_GEMINI:
+        return
+    gemini_key = settings.remote_stt_gemini_api_key or os.environ.get("ULTRASINGER_REMOTE_STT_GEMINI_API_KEY")
+    endpoint_key = settings.remote_stt_api_key or os.environ.get("ULTRASINGER_REMOTE_STT_API_KEY")
+    if not gemini_key and endpoint_key:
+        settings.remote_stt_provider = PROVIDER_OPENAI_COMPATIBLE
+        settings.remote_stt_provider_kept_for_key = True
+
+
 #For convenience, made True/False options into noargs
 def arg_options():
     short = "hi:o:amv:"
@@ -3905,6 +4297,8 @@ def arg_options():
         "whisper=",
         "transcriber=",
         "whisper_align_model=",
+        "disable_singing_aligner",
+        "singing_aligner_model=",
         "whisper_batch_size=",
         "whisper_compute_type=",
         "vad_onset=",
@@ -3924,6 +4318,8 @@ def arg_options():
         "format_version=",
         "linebreak_timing=",
         "disable_line_splitting",
+        "disable_notes_without_lyrics",
+        "disable_held_note_joining",
         "keep_cache",
         "cache_folder=",
         "musescore_path=",
@@ -3946,6 +4342,11 @@ def arg_options():
         "segmentation_model=",
         "segmentation_model_repo=",
         "segmentation_model_token=",
+        "note_model=",
+        "disable_second_pitch",
+        "download_note_model",
+        "accept_note_model_license=",
+        "remove_note_model",
         "repository_plugins",
         "disable_lead_vocal_pitch",
         "pitch_context=",
@@ -3955,6 +4356,7 @@ def arg_options():
         "chart_confidence_model=",
         "disable_lyrics_lookup",
         "lyrics_file=",
+        "title_note=",
         "lyrics_sources_dir=",
         "disable_reference_lyrics",
         "no_metadata_tags",

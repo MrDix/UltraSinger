@@ -294,6 +294,105 @@ class TestContentKey:
         assert len(cc.content_key(str(a))) == cc.KEY_CHARS
 
 
+class TestResultFiles:
+    DATA = us.PitchedData([0.0], [440.0], [0.9])
+
+    def test_a_broken_off_write_leaves_the_old_file(self, tmp_path, monkeypatch):
+        path = tmp_path / "pitch.json"
+        cc.write_result(str(path), self.DATA)
+        old = path.read_bytes()
+
+        def broken_off(*_args):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(cc.os, "replace", broken_off)
+        with pytest.raises(KeyboardInterrupt):
+            cc.write_result(str(path), us.PitchedData([1.0], [1.0], [1.0]))
+        assert path.read_bytes() == old and list(tmp_path.iterdir()) == [path]
+
+    def test_a_target_that_is_read_meanwhile(self, tmp_path, monkeypatch):
+        replace, failures = os.replace, [PermissionError(), PermissionError()]
+
+        def busy(source, target):
+            if failures:
+                raise failures.pop()
+            replace(source, target)
+        monkeypatch.setattr(cc.os, "replace", busy)
+        path = str(tmp_path / "pitch.json")
+        cc.write_result(path, self.DATA)
+        assert not failures and cc.read_result(path, us.PitchedData) == self.DATA
+
+    @pytest.mark.parametrize("error, tries", [
+        (PermissionError(13, "in use"), cc.REPLACE_TRIES), (OSError(28, "disk full"), 1)])
+    def test_a_file_that_cannot_be_replaced(self, tmp_path, monkeypatch, capsys, error, tries):
+        """A warning, and the old file stays as it was."""
+        path = tmp_path / "pitch.json"
+        cc.write_result(str(path), self.DATA)
+        calls = []
+
+        def fail(*args):
+            calls.append(args)
+            raise error
+        with monkeypatch.context() as patched:
+            patched.setattr(cc, "REPLACE_PAUSE_S", 0)
+            patched.setattr(cc.os, "replace", fail)
+            cc.write_result(str(path), us.PitchedData([1.0], [1.0], [1.0]))
+        assert len(calls) == tries
+        assert f"pitch.json cannot be written ({error.strerror})" in capsys.readouterr().out
+        assert list(tmp_path.iterdir()) == [path] and cc.read_result(str(path), us.PitchedData) == self.DATA
+
+    def test_a_folder_that_cannot_be_written(self, tmp_path, capsys):
+        cc.write_result(str(tmp_path / "gone" / "pitch.json"), self.DATA)
+        assert "pitch.json cannot be written" in capsys.readouterr().out
+
+    def test_the_pitch_of_a_conversion_goes_on(self, tmp_path, monkeypatch):
+        """Both kinds of pitch data are used although they cannot be kept, and an old file
+        that could not be replaced is only taken for the audio it was made from."""
+        tracks = {}
+
+        def pitch(path):
+            tracks[Path(path).read_bytes()] = track = us.PitchedData([float(len(tracks))], [440.0], [0.9])
+            return track
+        monkeypatch.setattr(us, "get_pitch_with_file", pitch)
+        monkeypatch.setattr(us.settings, "pitcher", "swiftf0")
+        monkeypatch.setattr(us.settings, "skip_cache_pitch_detection", False)
+        monkeypatch.setattr(cc, "REPLACE_PAUSE_S", 0)
+        audio = tmp_path / "vocals.wav"
+        paths = us.ProcessDataPaths(processing_audio_path=str(audio), cache_folder_path=str(tmp_path))
+
+        def stem():
+            return us._stem_pitch_track(us.ProcessData(process_data_paths=paths), str(audio))
+
+        def fail(*_args):
+            raise PermissionError(13, "in use")
+        for step in (lambda: us.pitch_audio(paths), stem):
+            tracks.clear()
+            audio.write_bytes(b"vocal A")
+            assert step() == tracks[b"vocal A"]
+            with monkeypatch.context() as patched:
+                patched.setattr(cc.os, "replace", fail)
+                audio.write_bytes(b"vocal B")
+                first = step()
+                assert first is tracks[b"vocal B"]
+                again = step()
+                assert again is tracks[b"vocal B"] and again is not first  # (nothing was kept)
+                # a damaged old file that cannot be replaced stays a miss
+                audio.write_bytes(b"vocal A")
+                files = {file: file.read_bytes() for file in tmp_path.glob("*.json")}
+                for file in files:
+                    file.write_bytes(b"{")
+                before = tracks[b"vocal A"]
+                assert step() is tracks[b"vocal A"] is not before
+                assert step() is tracks[b"vocal A"]
+            assert not list(tmp_path.glob("*.part"))
+
+    def test_what_cannot_be_read_is_none(self, tmp_path, capsys):
+        path = tmp_path / "pitch.json"
+        for content in (b"", b"{", b"[]", b"null", b"3", b"{}", b"\xff"):
+            path.write_bytes(content)
+            assert cc.read_result(str(path), us.PitchedData) is None, content
+            assert "the cache file pitch.json cannot be read" in capsys.readouterr().out
+
+
 class TestCachedSteps:
     """A cached step result is only reused for the audio it was made from (cache folder used again)."""
 
@@ -315,6 +414,11 @@ class TestCachedSteps:
         audio.write_bytes(b"vocal B")  # e.g. separated with another model
         us.pitch_audio(paths)
         assert len(calls) == 2
+        for file in tmp_path.glob("*.json"):  # damaged: pitched again, and kept again
+            file.write_text(file.read_text(encoding="utf-8")[:20], encoding="utf-8")
+        for _ in range(2):
+            assert us.pitch_audio(paths) == us.PitchedData([0.0], [440.0], [0.9])
+        assert len(calls) == 3
 
     def test_denoised_vocal(self, tmp_path, monkeypatch):
         song = tmp_path / "Artist - Title.ogg"

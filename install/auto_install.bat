@@ -69,7 +69,7 @@ if !errorlevel! neq 0 (
     set "NVIDIA_SMI_MISSING=1"
 ) else (
     for /f "usebackq delims=" %%L in (`powershell -NoProfile -Command ^
-        "$p = (nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1) -split ','; if ($p.Count -ge 2) { $cc = 0; $c = nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>$null | Select-Object -First 1; if ($c -match '^\s*(\d+)\.(\d+)') { $cc = [int]$matches[1] * 10 + [int]$matches[2] }; $cu = 0; $h = (nvidia-smi 2>$null) -join ' '; if ($h -match 'CUDA Version:\s*(\d+)') { $cu = [int]$matches[1] }; Write-Output ($p[0].Trim() + '|' + $p[1].Trim() + '|' + $cc + '|' + $cu) }"`) do (
+        "$p = (nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1) -split ','; if ($p.Count -ge 2) { $cc = 0; foreach ($c in (nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>$null)) { if ($c -match '^\s*(\d+)\.(\d+)') { $v = [int]$matches[1] * 10 + [int]$matches[2]; if ($v -gt $cc) { $cc = $v } } }; $cu = 0; $h = (nvidia-smi 2>$null) -join ' '; if ($h -match 'CUDA Version:\s*(\d+)') { $cu = [int]$matches[1] }; Write-Output ($p[0].Trim() + '|' + $p[1].Trim() + '|' + $cc + '|' + $cu) }"`) do (
         set "GPU_LINE=%%L"
     )
     if defined GPU_LINE (
@@ -107,16 +107,17 @@ if "!GPU_DETECTED!"=="1" (
 echo.
 
 REM --- Can the GPU run the CUDA build? -----------------------------------------
-REM The Windows CUDA build of PyTorch installed here (CUDA 12.8) only has
-REM kernels for GPUs with compute capability 6.1 or newer (the Linux build
-REM starts at 7.0) and needs a driver that supports CUDA 12. On older GPUs or
-REM drivers it fails at runtime, so they get the CPU build unless --cuda forces
-REM it. A value nvidia-smi could not report (0) is not held against the GPU.
+REM The CUDA builds of PyTorch installed here have kernels for GPUs with
+REM compute capability 5.0 or newer (CUDA 12.8 from 7.5 on, CUDA 12.6 for the
+REM older ones: install\helpers\cuda_variant.bat picks) and need a driver that
+REM supports CUDA 12. On older GPUs or drivers they fail at runtime, so those
+REM get the CPU build unless --cuda forces it. A value nvidia-smi could not
+REM report (0) is not held against the GPU.
 set "CUDA_UNSUITABLE="
 if "!GPU_DETECTED!"=="1" (
     set /a "GPU_CC=GPU_CC+0, GPU_DRIVER_CUDA=GPU_DRIVER_CUDA+0" >nul 2>&1
     if !GPU_DRIVER_CUDA! GTR 0 if !GPU_DRIVER_CUDA! LSS 12 set "CUDA_UNSUITABLE=its driver does not support CUDA 12 - update the NVIDIA driver to use the GPU"
-    if !GPU_CC! GTR 0 if !GPU_CC! LSS 61 set "CUDA_UNSUITABLE=its compute capability is below 6.1"
+    if !GPU_CC! GTR 0 if !GPU_CC! LSS 50 set "CUDA_UNSUITABLE=its compute capability is below 5.0"
 )
 
 REM --- Decide which build to install -------------------------------------------
@@ -249,12 +250,12 @@ if "!BUILD!"=="cpu" (
     echo can take several minutes per song.
     echo.
     echo Cost-saving tip: get a free API key at https://console.groq.com and run
-    echo UltraSinger with --remote_stt ^(plus --remote_stt_api_key, or the
+    echo UltraSinger with --remote_stt --remote_stt_provider openai-compatible ^(plus --remote_stt_api_key, or the
     echo ULTRASINGER_REMOTE_STT_API_KEY env var^) to offload the slow transcription
     echo step to the cloud ^(a few seconds, free tier available^); everything else
     echo still runs locally.
     echo GUI users: enable this under Settings -^> 'Remote Speech-to-Text'
-    echo ^(paste the API key there; 'Fetch' lists the available models^).
+    echo ^(Provider 'OpenAI-compatible endpoint', paste the API key there; 'Fetch' lists the models^).
 ) else (
     if not defined GPU_VRAM (
         echo GPU VRAM could not be verified ^(forced CUDA build^).
@@ -271,9 +272,10 @@ if "!BUILD!"=="cpu" (
         echo GUI users: Settings -^> 'Transcription ^(Whisper^)' -^> lower
         echo 'Batch Size' first, then set 'Compute Type' to int8 if needed.
         echo.
-        echo Alternative: a free API key at https://console.groq.com plus --remote_stt
+        echo Alternative: a free API key at https://console.groq.com plus --remote_stt --remote_stt_provider openai-compatible
         echo runs transcription in the cloud instead of on your GPU.
-        echo GUI users: enable this under Settings -^> 'Remote Speech-to-Text'.
+        echo GUI users: enable this under Settings -^> 'Remote Speech-to-Text'
+        echo ^(Provider 'OpenAI-compatible endpoint'^).
     ) else (
         if !GPU_VRAM! LSS 8192 (
             echo Your GPU has less than 8 GB VRAM. UltraSinger scales the
@@ -292,9 +294,10 @@ if "!BUILD!"=="cpu" (
             echo GUI users: Settings -^> 'Transcription ^(Whisper^)' -^> lower
             echo 'Batch Size' first, then set 'Compute Type' to int8 if needed.
             echo.
-            echo Alternative: a free API key at https://console.groq.com plus --remote_stt
+            echo Alternative: a free API key at https://console.groq.com plus --remote_stt --remote_stt_provider openai-compatible
             echo runs transcription in the cloud instead of on your GPU ^(also saves VRAM^).
-            echo GUI users: enable this under Settings -^> 'Remote Speech-to-Text'.
+            echo GUI users: enable this under Settings -^> 'Remote Speech-to-Text'
+            echo ^(Provider 'OpenAI-compatible endpoint'^).
         ) else (
             echo All set, defaults are fine.
         )

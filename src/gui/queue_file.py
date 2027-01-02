@@ -28,6 +28,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from modules.note_models.choice import NOTE_MODEL_CHOICES
+
 from .config import (
     _DEFAULTS, _INVALID, LIMIT_SETTINGS, _back_up_file, _fit_type, _is_secret_key, config_dir, is_limit,
 )
@@ -60,6 +62,7 @@ _GLOBAL_ONLY = frozenset({
     "potoken_base_url", "llm_providers", "llm_api_base_url", "llm_model",
     "llm_legacy_provider_id", "training_library", "training_workdir",
     "training_exclude", "training_model", "training_epochs", "training_pitch_context_model",
+    "training_aligner_language", "training_aligner_folder",
     "check_for_updates", "update_skipped_commit", "queue_files_folder",
 })
 
@@ -73,14 +76,37 @@ PER_SONG_SETTINGS = frozenset(
 # Per-song settings that name a path, a web address or a model. An imported
 # file, which may come from someone else, does not set them: a program or
 # model it names could run code, and a server would get the API key. Nor
-# does it switch on the plugins of the repository (downloaded code).
+# does it switch on the plugins of the repository (downloaded code), or
+# choose the LLM provider (whose server gets its key) and how long and how
+# often an online service is asked.
 _NOT_IMPORTED = frozenset({
     "ffmpeg_path", "musescore_path", "cache_folder", "segmentation_model",
     "segmentation_model_repo", "repository_plugins", "pitch_context_model", "chart_confidence_model",
-    "whisper_model", "whisper_align_model",
+    "whisper_model", "whisper_align_model", "singing_aligner_model",
     "audio_separator_model", "demucs_model", "remote_stt_api_base_url",
     "remote_stt_model", "remote_stt_provider", "remote_stt_gemini_model",
+    "remote_stt_timeout", "remote_stt_retry_on_rate_limit", "remote_stt_retry_wait", "remote_stt_retry_max",
+    "llm_provider_id", "llm_retry_on_rate_limit", "llm_retry_wait", "llm_retry_max",
 })
+
+# Steps an imported file may switch off, but never on: the value that switches each one off.
+# Services on the internet: they get the lyrics or the vocals of the song and the user's API
+# key, and can cost money.
+_PAID_SERVICES_OFF = {
+    "remote_stt": False,
+    "llm_correct": False,
+}
+# Steps that can take their model from the model repository, which is asked with the
+# user's access token, or that use the downloaded note model.
+_IMPORTED_OFF_ONLY = {
+    **_PAID_SERVICES_OFF,
+    "disable_lyrics_lookup": True,  # the lyrics database gets the artist and the title
+    "disable_singing_aligner": True,
+    "disable_chart_confidence": True,
+    "pitch_context": "off",
+    "note_model": "none",
+    "disable_second_pitch": True,
+}
 
 # What an imported file may set for the other per-song text settings: the values
 # the per-song settings dialog offers. Such a text goes into the command line,
@@ -91,7 +117,8 @@ _IMPORT_VALUES = {
     "language_mode": ("auto", "manual"),
     "language": re.compile(r"[a-z]{2,3}"),
     "octave_consistency": ("model", "all", "off"),
-    "pitch_context": ("off", "balanced", "strong"),
+    "pitch_context": ("off", "balanced", "strong"),  # (see _IMPORTED_OFF_ONLY)
+    "note_model": NOTE_MODEL_CHOICES,  # (likewise)
     "format_version": ("0.3.0", "1.0.0", "1.1.0", "1.2.0"),
     "linebreak_timing": ("yass", "usdx", "after_last_note"),
     "pitcher": ("swiftf0", "fcpe"),
@@ -99,9 +126,11 @@ _IMPORT_VALUES = {
     "chart_style": ("singable", "score"),
     "bpm_override": re.compile(r"([1-9][0-9]{0,2}([.,][0-9]{1,2})?)?"),
     "octave_shift": re.compile(r"([+-]?([0-9]|10))?"),
-    "llm_provider_id": re.compile(r"([0-9a-f]{8})?"),
     # The user's own lyrics of the song: any text, as long as a song's lyrics get
     "lyrics_text": re.compile(r"[\s\S]{0,100000}"),
+    # The note after the title of the song: one line without control characters (a NUL
+    # could not go into the command line), as long as the field takes
+    "title_note": re.compile(r"[^\x00-\x1f\x7f-\x9f]{0,120}"),
 }
 
 # Notes on the left-out settings of one entry, and on one file; more are only
@@ -134,8 +163,8 @@ def _checked_setting(key, value, imported: bool):
             return None, "ignored (API keys and tokens are never kept in a queue file)"
         return None, "ignored (not a per-song setting)"
     if imported and key in _NOT_IMPORTED:
-        return None, ("not imported (it names a path, web address or model, or lets code be "
-                      "downloaded; your own setting applies)")
+        return None, ("not imported (it names a path, web address or model, lets code be downloaded, "
+                      "or is for an online service; your own setting applies)")
     fitted = _fit_type(value, _DEFAULTS.get(key, ""))
     if fitted is _INVALID:
         return None, "ignored (wrong type)"
@@ -146,6 +175,13 @@ def _checked_setting(key, value, imported: bool):
     if allowed is not None and not (allowed.fullmatch(fitted) if isinstance(allowed, re.Pattern)
                                     else fitted in allowed):
         return None, ("not imported (a value the per-song settings do not offer; "
+                      "your own setting applies)")
+    if imported and key in _IMPORTED_OFF_ONLY and fitted != _IMPORTED_OFF_ONLY[key]:
+        reason = ("uses an online service with your API key, which can cost money"
+                  if key in _PAID_SERVICES_OFF else
+                  "asks an online lyrics database" if key == "disable_lyrics_lookup" else
+                  "can use a model of your repository or a downloaded one")
+        return None, (f"not imported (an imported file may only switch this step off, because it {reason}; "
                       "your own setting applies)")
     return fitted, None
 
@@ -235,6 +271,11 @@ def _item(entry, number: int, imported: bool, problems: list[str]) -> QueueItem 
         # It becomes part of a file name (the download of a browser stream)
         problems.append(f"{where}: video ID ignored (not a plain video ID)")
         video_id = ""
+    listed = entry.get("settings_overrides")
+    settings = _stored_settings(listed, imported, problems, where)
+    # (a setting without a value is none)
+    left_out = (len(settings) < sum(value is not None for value in listed.values()) if isinstance(listed, dict)
+                else listed is not None)
     return QueueItem(
         input_source=source,
         input_type=input_type,
@@ -242,7 +283,8 @@ def _item(entry, number: int, imported: bool, problems: list[str]) -> QueueItem 
         # An imported song is added to be converted; a restored failed one stays marked
         status="failed" if status == "failed" and not imported else "pending",
         video_id=video_id,
-        settings_overrides=_stored_settings(entry.get("settings_overrides"), imported, problems, where),
+        settings_overrides=settings,
+        settings_left_out=imported and left_out,
     )
 
 
@@ -392,14 +434,17 @@ def without_duplicates(imported: list[QueueItem],
     """The imported songs that do not wait in the queue already, and how many were left out.
 
     A song waits already when an item that has not finished (pending or
-    running) has the same source and the same per-song settings, as far as an
-    imported file can set them: re-importing an export adds nothing twice. A
-    song the queue has finished, or that failed or was cancelled, is added again.
+    running) has the same source and exactly the same per-song settings. When
+    that is not certain it is added: a song too many can be removed, one that
+    is missing is not noticed. So a waiting song with a setting an import never
+    takes (e.g. a model of its own) is another one, and a song that lost
+    settings in the import (``settings_left_out``) is always added. A song the
+    queue has finished, or that failed or was cancelled, is added again.
     """
     def key(item: QueueItem):
-        settings = _stored_settings(item.settings_overrides, imported=True)
-        return (item.input_type, item.input_source, json.dumps(settings, sort_keys=True))
+        settings = {name: value for name, value in item.settings_overrides.items() if value is not None}
+        return (item.input_type, item.input_source, json.dumps(settings, sort_keys=True, default=repr))
 
     waiting = {key(item) for item in queue if item.status in ("pending", "running")}
-    added = [item for item in imported if key(item) not in waiting]
+    added = [item for item in imported if item.settings_left_out or key(item) not in waiting]
     return added, len(imported) - len(added)

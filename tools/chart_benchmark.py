@@ -212,9 +212,13 @@ SUMMARY_METRICS = [
     "vocal_hits_ref_pct", "vocal_hits_gen_pct",
     "lyrics_agreement_pct", "lyrics_agree_pct", "lyrics_words_found_pct",
     "word_start_100_pct", "word_start_250_pct", "syllable_notes_pct", "syllable_extra_pct",
+    "line_first_early_500_pct",
     "repeat_consistency_gen_pct", "repeat_consistency_ref_pct", "repeat_groups_ref",
     "notes_per_word_gen", "notes_per_word_ref", "line_count_ratio", "median_line_ms_gen", "median_line_ms_ref",
     "line_start_250_pct", "line_start_500_pct", "line_start_precision_500_pct",
+    "tilde_pct_gen", "tilde_pct_ref", "tilde_same_pitch_pct_gen", "tilde_same_pitch_pct_ref",
+    "tilde_after_rest_pct_gen", "tilde_after_rest_pct_ref", "tilde_line_start_pct_gen", "tilde_line_start_pct_ref",
+    "jumps_10_pct_gen", "jumps_10_pct_ref",
 ]
 
 
@@ -515,6 +519,7 @@ class ChartWord:
     text: str  # normalized, see normalize_word()
     spans: list[tuple[float, float]]  # (start_ms, end_ms) per note
     syllables: int = 1  # notes with a text of their own (not "~"); 0: the note has several words
+    line_start: bool = False  # the first word of a line
 
     @property
     def start_ms(self) -> float:
@@ -547,6 +552,8 @@ def load_words(path: str | Path, shift_ms: float = 0.0) -> list[ChartWord]:
     parsed = parse_ultrastar(path)
     words: list[list] = []  # [raw text, spans, syllable notes, shares a note]
     new_word = True
+    new_line = True
+    line_starts: set[int] = set()  # words that start a line
     for raw in absolute_chart_text(read_chart_text(path)).splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -554,7 +561,7 @@ def load_words(path: str | Path, shift_ms: float = 0.0) -> list[ChartWord]:
         if line.upper() == "E":
             break
         if line.startswith("-"):
-            new_word = True
+            new_word = new_line = True
             continue
         parts = line.split(None, 4)
         if len(parts) < 4 or parts[0] not in PITCHED_TYPES | FREESTYLE_TYPES:
@@ -568,12 +575,16 @@ def load_words(path: str | Path, shift_ms: float = 0.0) -> list[ChartWord]:
         text = (match.group(1) or "") if match else ""
         start = _beat_to_ms(beat, parsed.bpm, parsed.gap) + shift_ms
         end = _beat_to_ms(beat + length, parsed.bpm, parsed.gap) + shift_ms
+        count = len(words)
         new_word = _add_syllable(words, text, start, end, new_word)
+        if new_line and len(words) > count:
+            line_starts.add(count)
+            new_line = False
     out = []
-    for raw_text, spans, syllables, shared in words:
+    for k, (raw_text, spans, syllables, shared) in enumerate(words):
         key = normalize_word(raw_text)
         if key:
-            out.append(ChartWord(key, spans, 0 if shared else syllables))
+            out.append(ChartWord(key, spans, 0 if shared else syllables, k in line_starts))
     return out
 
 
@@ -666,7 +677,11 @@ def words_before(words: list[ChartWord], end_ms: float) -> list[ChartWord]:
 
 
 LYRICS_METRICS = ("lyrics_agreement_pct", "lyrics_agree_pct", "lyrics_words_found_pct",
-                  "word_start_100_pct", "word_start_250_pct", "syllable_notes_pct", "syllable_extra_pct")
+                  "word_start_100_pct", "word_start_250_pct", "syllable_notes_pct", "syllable_extra_pct",
+                  "line_first_early_500_pct")
+# A word that starts a generated line counts as early when it starts this much
+# before the same word of the reference (line_first_early_500_pct)
+LINE_FIRST_EARLY_MS = 500.0
 
 
 def lyrics_metrics(ref: list[ChartWord], gen: list[ChartWord]) -> dict:
@@ -688,6 +703,7 @@ def lyrics_metrics(ref: list[ChartWord], gen: list[ChartWord]) -> dict:
     counted = [(ref[i].syllables, gen[j].syllables) for i, j in pairs if ref[i].syllables and gen[j].syllables]
     several = [g == r for r, g in counted if r >= 2]
     one = [g > 1 for r, g in counted if r == 1]
+    first = [gen[j].start_ms - ref[i].start_ms < -LINE_FIRST_EARLY_MS for i, j in pairs if gen[j].line_start]
     return {
         **counts,
         "lyrics_agreement_pct": _pct(float(same.sum() / r_on.sum())) if r_on.any() else None,
@@ -697,6 +713,7 @@ def lyrics_metrics(ref: list[ChartWord], gen: list[ChartWord]) -> dict:
         "word_start_250_pct": _pct(float(np.mean(dt <= 250))) if len(dt) else None,
         "syllable_notes_pct": _pct(float(np.mean(several))) if several else None,
         "syllable_extra_pct": _pct(float(np.mean(one))) if one else None,
+        "line_first_early_500_pct": _pct(float(np.mean(first))) if first else None,
     }
 
 
@@ -934,6 +951,57 @@ def line_metrics(ref: list[ChartLine], gen: list[ChartLine]) -> dict:
         "line_start_250_pct": _pct(_onset_hits(ref_starts, gen_starts, 250)),
         "line_start_500_pct": _pct(_onset_hits(ref_starts, gen_starts, 500)),
         "line_start_precision_500_pct": _pct(_onset_hits(gen_starts, ref_starts, 500)),
+        **{f"{k}_gen": v for k, v in note_style(gen).items()},
+        **{f"{k}_ref": v for k, v in note_style(ref0).items()},
+    }
+
+
+# A "~" note after a rest at least this long holds nothing on (tilde_after_rest_pct)
+TILDE_REST_MS = 300.0
+# Neighbouring notes further apart than this are no jump (jumps_10_pct)
+JUMP_MAX_REST_MS = 1000.0
+JUMP_SEMITONES = 10
+
+
+def note_style(lines: list[ChartLine]) -> dict:
+    """How a chart uses "~" notes and how far its melody jumps (one voice).
+
+    A "~" note is a pitched note whose text starts with "~": it holds the
+    syllable before it on. Hand-made charts write one only directly after a
+    note of the same syllable, on another pitch: hardly ever on the same pitch
+    without a rest (``tilde_same_pitch_pct``: of the "~" notes, those on the
+    pitch of the note before with a rest shorter than ``TILDE_REST_MS``),
+    after a rest (``tilde_after_rest_pct``: a rest of at least
+    ``TILDE_REST_MS``) or as the first note of a line
+    (``tilde_line_start_pct``: of the lines, those that begin with one).
+    ``jumps_10_pct``: of the neighbouring pitched notes at most
+    ``JUMP_MAX_REST_MS`` apart, those a jump of ``JUMP_SEMITONES`` or more
+    apart (octaves not folded: they show on screen).
+    """
+    notes = sorted((n for line in lines for n in line.notes), key=lambda n: n.start_ms)
+    pitched = [n for n in notes if n.pitched]
+    tildes = same = after_rest = 0
+    for a, b in zip(notes, notes[1:]):
+        if not (b.pitched and b.word.strip().startswith("~")):
+            continue
+        tildes += 1
+        rest = b.start_ms - a.end_ms
+        if rest >= TILDE_REST_MS:
+            after_rest += 1
+        elif a.pitched and a.midi == b.midi:
+            same += 1
+    if notes and notes[0].pitched and notes[0].word.strip().startswith("~"):
+        tildes += 1
+    starts = sum(1 for line in lines if line.notes and line.notes[0].pitched
+                 and line.notes[0].word.strip().startswith("~"))
+    pairs = [(a, b) for a, b in zip(pitched, pitched[1:]) if b.start_ms - a.end_ms <= JUMP_MAX_REST_MS]
+    return {
+        "tilde_pct": _pct(tildes / len(pitched)) if pitched else None,
+        "tilde_same_pitch_pct": _pct(same / tildes) if tildes else None,
+        "tilde_after_rest_pct": _pct(after_rest / tildes) if tildes else None,
+        "tilde_line_start_pct": _pct(starts / len(lines)) if lines else None,
+        "jumps_10_pct": _pct(sum(abs(b.midi - a.midi) >= JUMP_SEMITONES for a, b in pairs) / len(pairs))
+        if pairs else None,
     }
 
 

@@ -562,6 +562,54 @@ class TestLyricsMetrics:
 
 # ── library discovery ────────────────────────────────────────────────────────
 
+class TestLineFirstWords:
+    def test_line_starts_are_marked(self, tmp_path):
+        p = _write_chart(tmp_path / "a.txt", [": 0 2 60 one ", ": 2 2 60 two ", "- 5", ": 6 2 60 three ",
+                                              ": 8 2 60 four "])
+        assert [w.line_start for w in cb.load_words(p)] == [True, False, True, False]
+
+    def test_early_line_first_words(self):
+        ref = [_word(t, (i * 1000, i * 1000 + 400)) for i, t in enumerate(["one", "two", "three", "four"])]
+        gen = [cb.ChartWord("one", [(0, 400)], 1, True), cb.ChartWord("two", [(1000, 1400)]),
+               cb.ChartWord("three", [(1300, 2400)], 1, True), cb.ChartWord("four", [(2200, 3400)])]
+        m = cb.lyrics_metrics(ref, gen)
+        # "three" starts a line 700 ms before the reference; "four" is early too, but starts no line
+        assert m["line_first_early_500_pct"] == 50.0
+
+
+class TestNoteStyle:
+    def _chart(self, specs):
+        """Lines of (start_ms, end_ms, midi, kind, text)."""
+        return [cb.ChartLine([ChartNote(a, b, m, k, t) for a, b, m, k, t in line]) for line in specs]
+
+    def test_tilde_kinds_and_jumps(self):
+        lines = self._chart([
+            [(0, 400, 60, ":", "oh"), (400, 800, 60, ":", "~"),  # same pitch, no rest
+             (800, 1200, 64, ":", "~"),  # another pitch: a hold as hand-made charts write it
+             (1600, 2000, 64, ":", "~ ")],  # after a rest of 0.4 s
+            [(3000, 3400, 76, ":", "~"),  # a line that begins with one, 12 semitones above the note before
+             (3400, 3800, 60, "F", "~ ")],  # freestyle: no hold
+        ])
+        m = cb.note_style(lines)
+        assert m["tilde_pct"] == 80.0  # 4 of 5 pitched notes
+        assert m["tilde_same_pitch_pct"] == 25.0
+        assert m["tilde_after_rest_pct"] == 50.0  # also the one that begins the second line
+        assert m["tilde_line_start_pct"] == 50.0
+        # pitched neighbours at most 1 s apart: 60-60, 60-64, 64-64, 64-76 (1 s rest: counted)
+        assert m["jumps_10_pct"] == 25.0
+
+    def test_empty(self):
+        m = cb.note_style([])
+        assert all(v is None for v in m.values())
+
+    def test_in_line_metrics(self):
+        ref = [_line([0, 4], [60, 72])]
+        gen = [_line([0, 4], [60, 61])]
+        m = cb.line_metrics(ref, gen)
+        assert m["jumps_10_pct_ref"] == 100.0 and m["jumps_10_pct_gen"] == 0.0
+        assert "tilde_pct_gen" in m and "tilde_line_start_pct_ref" in m
+
+
 class TestInspectSongFolder:
     def _song(self, tmp_path, name="Artist - Title", lines=None, headers=None, media=("song.mp3",)):
         d = tmp_path / name

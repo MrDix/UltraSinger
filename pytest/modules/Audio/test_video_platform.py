@@ -1384,7 +1384,8 @@ class TestSongLookup(unittest.TestCase):
 
     def test_the_length_of_the_video(self):
         lookup, extract_info = self._lookup({"title": "Artist - Title - Chapter 2", "duration": 238})
-        lookup.assert_called_once_with("Title - Chapter 2", "Artist", quick=False, duration=238)
+        lookup.assert_called_once_with("Title - Chapter 2", "Artist", duration=238, fallback=False, quiet=False,
+                                       images=True, on_name=None, stop=None)
         # The title and the length come from one extraction
         extract_info.assert_called_once_with("https://fakeUrl", download=False)
 
@@ -1399,11 +1400,11 @@ class TestSongLookup(unittest.TestCase):
 class TestLiveMark(unittest.TestCase):
     """The song of a video marked as a live recording keeps " (Live)" in its title."""
 
-    def _find(self, video_title, found_title="Title", quick=False):
+    def _find(self, video_title, found_title="Title", quiet=False):
         out = io.StringIO()
         with patch.object(video_platform, "search_musicbrainz",
                           return_value=SongInfo(title=found_title, artist="Artist")), redirect_stdout(out):
-            song = video_platform.find_song("Artist", "Title", video_title, quick=quick)
+            song = video_platform.find_song("Artist", "Title", video_title, quiet=quiet)
         return song.title, out.getvalue()
 
     def test_live_video(self):
@@ -1411,8 +1412,8 @@ class TestLiveMark(unittest.TestCase):
         self.assertEqual(title, "Title (Live)")
         self.assertIn("The video is a live recording", out)
 
-    def test_quick_lookup_is_silent(self):
-        self.assertEqual(self._find("Artist - Title (Live)", quick=True), ("Title (Live)", ""))
+    def test_a_quiet_lookup_is_silent(self):
+        self.assertEqual(self._find("Artist - Title (Live)", quiet=True), ("Title (Live)", ""))
 
     def test_studio_video_and_marked_title(self):
         self.assertEqual(self._find("Artist - Title (Official Video)")[0], "Title")
@@ -1420,11 +1421,42 @@ class TestLiveMark(unittest.TestCase):
 
     def test_live_by_the_description(self):
         with patch.object(video_platform, "search_musicbrainz", return_value=SongInfo(title="Title", artist="Artist")):
-            self.assertEqual(video_platform.find_song("Artist", "Title", "Artist - Title", quick=True,
+            self.assertEqual(video_platform.find_song("Artist", "Title", "Artist - Title", quiet=True,
                                                       description="Recorded live at Some Hall.").title,
                              "Title (Live)")
-            self.assertEqual(video_platform.find_song("Artist", "Title", "Artist - Title", quick=True,
+            self.assertEqual(video_platform.find_song("Artist", "Title", "Artist - Title", quiet=True,
                                                       description="See me live on tour!").title, "Title")
+
+
+class TestCoverMarkOfTheSong(unittest.TestCase):
+    """The song of a video that is a cover keeps the cover mark of the video title, whether the
+    song database knows the song or not: two conversions of the same video were named once after
+    the song database and once after the video title."""
+
+    def _find(self, found_title, quiet=False):
+        out = io.StringIO()
+        with patch.object(video_platform, "search_musicbrainz",
+                          return_value=SongInfo(title=found_title, artist="Artist")), redirect_stdout(out):
+            song = video_platform.find_song("Artist", "Title (Somebody Vocal Cover)",
+                                            "Artist - Title (Somebody Vocal Cover)", quiet=quiet)
+        return song.title, out.getvalue()
+
+    def test_found_and_not_found_name_the_cover_alike(self):
+        found, out = self._find("Title")
+        self.assertEqual(found, "Title (Somebody Vocal Cover)")
+        self.assertIn("The video is a cover", out)
+        # not found: the title as given, which has the mark
+        self.assertEqual(self._find("Title (Somebody Vocal Cover)")[0], found)
+
+    def test_a_quiet_lookup_is_silent(self):
+        self.assertEqual(self._find("Title", quiet=True), ("Title (Somebody Vocal Cover)", ""))
+
+    def test_a_live_cover(self):
+        found = SongInfo(title="Title", artist="Artist")
+        with patch.object(video_platform, "search_musicbrainz", return_value=found), redirect_stdout(io.StringIO()):
+            song = video_platform.find_song("Artist", "Title (Somebody Cover)",
+                                            "Artist - Title (Somebody Cover) (Live at Some Arena)")
+        self.assertEqual(song.title, "Title (Somebody Cover) (Live)")
 
 
 class TestCoverOfLiveRecording(unittest.TestCase):
@@ -1473,6 +1505,16 @@ class TestCoverOfLiveRecording(unittest.TestCase):
         self.assertEqual(media_info.title, "Title (Live)")
         self.assertEqual((media_info.cover_url, media_info.cover_from_video), (self._THUMBNAIL, True))
         self.assertEqual(saved, [])
+
+    def test_a_cover_gets_the_thumbnail(self):
+        media_info, saved, _, _ = self._download({"title": "Artist - Title (Somebody Vocal Cover)"})
+        self.assertEqual(media_info.title, "Title (Somebody Vocal Cover)")
+        self.assertEqual((media_info.cover_url, media_info.cover_from_video), (self._THUMBNAIL, True))
+        self.assertEqual(saved, [])
+        # the year still comes from the song database
+        media_info, _, _, _ = self._download({"title": "Artist - Title (Somebody Vocal Cover)"},
+                                             song=SongInfo(title="Title", artist="Artist", year="2025"))
+        self.assertEqual(media_info.year, "2025")
 
     def test_the_cover_from_the_song_database_without_a_thumbnail(self):
         for thumbnail in ("", OSError("HTTP Error 404: Not Found")):
@@ -1542,6 +1584,154 @@ class TestCoverOfLiveRecording(unittest.TestCase):
         self.assertEqual(saved, [b"thumbnail"])
         self.assertEqual((media_info.cover_url, media_info.cover_from_video, media_info.video_thumbnail_url),
                          ("https://thumb.example/info.jpg", True, "https://thumb.example/info.jpg"))
+
+
+
+class TestArtistOfTheChannel(unittest.TestCase):
+    """A video title "A - B" without artist and track metadata: B is the artist when the
+    channel is named after B and not after A."""
+
+    @staticmethod
+    def _names(title, channel):
+        artist, track, _, _ = video_platform.video_title_from_info(
+            {"title": title, "channel": channel}, verbose=False)
+        return artist, track
+
+    def test_artist_before_the_dash(self):
+        self.assertEqual(self._names("Some Artist - Song Title", "Some Artist"), ("Some Artist", "Song Title"))
+
+    def test_artist_after_the_dash(self):
+        self.assertEqual(self._names("Song Title - Some Artist", "Some Artist"), ("Some Artist", "Song Title"))
+        self.assertEqual(self._names("Song Title - Some Artist (Official Video)", "SomeArtistVEVO"),
+                         ("Some Artist", "Song Title"))
+
+    def test_a_channel_named_after_neither(self):
+        self.assertEqual(self._names("Song Title - Some Artist", "Music Label Records"),
+                         ("Song Title", "Some Artist"))
+        self.assertEqual(self._names("Song Title - Some Artist", ""), ("Song Title", "Some Artist"))
+
+    def test_a_channel_named_after_both(self):
+        self.assertEqual(self._names("Echo - Echo Live", "Echo"), ("Echo", "Echo Live"))
+
+    def test_a_channel_with_more_words_is_no_match(self):
+        for channel in ("Blue Sky Music", "Blue Sky Live", "Blue Sky Records"):
+            with self.subTest(channel=channel):
+                self.assertEqual(self._names("Main Singer - Blue Sky", channel), ("Main Singer", "Blue Sky"))
+
+    def test_a_curator_channel_in_capitals(self):
+        self.assertEqual(self._names("Main Singer - Home", "HOME"), ("Main Singer", "Home"))
+        # An artist whose name is written in capitals in the title as well
+        self.assertEqual(self._names("Home - BAND", "BAND"), ("BAND", "Home"))
+
+    def test_a_channel_without_letters_or_digits(self):
+        for channel in ("???", "✨✨", "- - -"):
+            with self.subTest(channel=channel):
+                self.assertEqual(self._names("Main Singer - !!!", channel), ("Main Singer", "!!!"))
+
+    def test_an_artist_channel_of_several_words_in_capitals(self):
+        self.assertEqual(self._names("Blue Sky - Main Singer", "MAIN SINGER"), ("Main Singer", "Blue Sky"))
+
+    def test_one_of_several_artists_is_the_channel(self):
+        for artist in ("Main Singer feat. Blue Sky", "Main Singer & Blue Sky", "Main Singer, Blue Sky",
+                       "Main Singer x Blue Sky", "Main Singer and Blue Sky"):
+            with self.subTest(artist=artist):
+                self.assertEqual(self._names(f"{artist} - Blue Sky", "Blue Sky"), (artist, "Blue Sky"))
+
+    def test_metadata_wins(self):
+        artist, track, _, _ = video_platform.video_title_from_info(
+            {"title": "Song Title - Some Artist", "channel": "Song Title",
+             "artist": "Some Artist", "track": "Song Title"}, verbose=False)
+        self.assertEqual((artist, track), ("Some Artist", "Song Title"))
+
+
+class TestRememberedSongName(unittest.TestCase):
+    """The name that the song database gave a video stands in when it does not answer a later
+    lookup of the same video."""
+
+    def test_a_later_lookup_without_an_answer(self):
+        found = SongInfo(title="Song Title", artist="Some Artist", year="1999", found=True)
+        given = SongInfo(title="Some Artist", artist="Song Title", unanswered=True)
+        out = io.StringIO()
+        with patch.object(video_platform, "search_musicbrainz", side_effect=[found, given]), redirect_stdout(out):
+            first = video_platform.find_song("Song Title", "Some Artist", "Song Title - Some Artist (Live)",
+                                             video_id="vid1")
+            second = video_platform.find_song("Song Title", "Some Artist", "Song Title - Some Artist (Live)",
+                                              video_id="vid1")
+        self.assertEqual((first.artist, first.title), ("Some Artist", "Song Title (Live)"))
+        # The live mark still comes from the video title
+        self.assertEqual((second.artist, second.title, second.year), ("Some Artist", "Song Title (Live)", "1999"))
+        self.assertIn("found before", out.getvalue())
+
+    def test_another_video_is_named_as_given(self):
+        found = SongInfo(title="Song Title", artist="Some Artist", found=True)
+        given = SongInfo(title="Other Title", artist="Other Artist", unanswered=True)
+        with patch.object(video_platform, "search_musicbrainz", side_effect=[found, given]), \
+                redirect_stdout(io.StringIO()):
+            video_platform.find_song("Some Artist", "Song Title", "Some Artist - Song Title", video_id="vid1")
+            other = video_platform.find_song("Other Artist", "Other Title", "Other Artist - Other Title",
+                                             video_id="vid2")
+        self.assertEqual((other.artist, other.title), ("Other Artist", "Other Title"))
+
+    def test_the_key_names_the_site(self):
+        from src.modules.song_name_memory import video_key
+        self.assertEqual(video_key({"id": "abc", "extractor_key": "SiteA"}), "SiteA:abc")
+        self.assertEqual(video_key({"id": "abc"}), "abc")
+        self.assertEqual(video_key({"extractor_key": "SiteA"}), "")
+
+    def test_the_download_passes_the_video_key(self):
+        with patch.object(video_platform, "find_song", side_effect=RuntimeError("stop")) as find, \
+                patch.object(video_platform, "get_video_info",
+                             return_value={"title": "A - B", "id": "vid9", "extractor_key": "SiteA"}), \
+                self.assertRaises(RuntimeError):
+            video_platform.download_from_video_platform("https://fakeUrl", "out")
+        self.assertEqual(find.call_args.kwargs["video_id"], "SiteA:vid9")
+
+    def test_the_download_passes_the_video_id(self):
+        with patch.object(video_platform, "find_song", side_effect=RuntimeError("stop")) as find, \
+                patch.object(video_platform, "get_video_info", return_value={"title": "A - B", "id": "vid9"}), \
+                self.assertRaises(RuntimeError):
+            video_platform.download_from_video_platform("https://fakeUrl", "out")
+        self.assertEqual(find.call_args.kwargs["video_id"], "vid9")
+
+
+class TestReviewFindingsOfTheSwapRule(unittest.TestCase):
+    """Finding 1: the names of several artists are split at whole words only."""
+
+    def test_featuring_is_split_whole(self):
+        self.assertEqual(video_platform._COLLABORATION_RE.split("Main Singer featuring Blue Sky"),
+                         ["Main Singer", "Blue Sky"])
+        self.assertEqual(TestArtistOfTheChannel._names("Main Singer featuring Blue Sky - Blue Sky", "Blue Sky"),
+                         ("Main Singer featuring Blue Sky", "Blue Sky"))
+
+    def test_a_name_with_feat_inside_is_not_split(self):
+        self.assertEqual(video_platform._COLLABORATION_RE.split("Feathers"), ["Feathers"])
+        self.assertEqual(TestArtistOfTheChannel._names("Feathers - Hers", "Hers"), ("Hers", "Feathers"))
+
+    def test_the_lookup_is_that_of_the_video(self):
+        """The lookup goes through song_lookup.look_up (not made again within a day, nor by two
+        processes at once, see test_song_lookup) with this module's search."""
+        found = SongInfo(title="T", artist="A", found=True)
+        with patch.object(video_platform, "look_up", return_value=copy.copy(found)) as look_up, \
+                patch.object(video_platform, "search_musicbrainz", return_value=copy.copy(found)) as search, \
+                redirect_stdout(io.StringIO()):
+            video_platform.find_song("A", "T", "A - T", duration=200, video_id="vid1")
+        self.assertEqual(look_up.call_args.args, ("vid1", "T", "A", 200))
+        self.assertIs(look_up.call_args.kwargs["search"], search)
+        search.assert_not_called()
+
+    def test_the_name_is_told_with_the_marks_of_the_video(self):
+        """The GUI's lookup tells the song's name as soon as it is known, named as here."""
+        told = []
+
+        def look_up(video_id, title, artist, duration, on_name=None, **kwargs):
+            on_name(SongInfo(title="Song Title", artist="Artist", found=True))
+            return SongInfo(title="Song Title", artist="Artist", found=True)
+        with patch.object(video_platform, "look_up", side_effect=look_up), redirect_stdout(io.StringIO()) as out:
+            song = video_platform.find_song("Artist", "Song Title", "Artist - Song Title (Live)", video_id="vid1",
+                                            quiet=True, on_name=told.append)
+        self.assertEqual([name.title for name in told], ["Song Title (Live)"])
+        self.assertEqual(song.title, "Song Title (Live)")
+        self.assertEqual(out.getvalue(), "")
 
 
 if __name__ == "__main__":

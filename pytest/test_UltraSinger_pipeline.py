@@ -7,6 +7,7 @@ import io
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -86,6 +87,8 @@ def _run(process_data, pitched_data, transcribe, *, early_lyrics=None, fast_lang
         vocal_center_correction=False, octave_shift=None, freestyle_detection=False, refine_from_vocal=False,
         ptakf_refit=False, calculate_score=False, golden_notes=False, create_plot=False, create_midi=False,
         write_settings_info=False, remote_stt=False, llm_correct_lyrics=False, keep_numbers=False,
+        # (the tests of the hosted model name it: remote_stt alone is the OpenAI-compatible endpoint here)
+        remote_stt_provider="openai-compatible",
         cache_folder=None, keep_cache=False, use_separated_vocal=True, create_karaoke=True,
         check_synced_lyrics=False,
     )
@@ -166,6 +169,25 @@ class TestReferenceRecoveredAfterLanguageCorrection(unittest.TestCase):
             early_lyrics=SimpleNamespace(duration=None, synced_lyrics="[00:01.00] hello world", plain_lyrics=None),
             fast_language=("cy", 0.95), align=lambda **kwargs: next(aligned),
         )
+        self.assertIn("Reference pipeline recovered after language correction", out)
+        self.assertEqual(notes, [("hello ", 1.0, 1.4, "C4"), ("world ", 1.5, 2.0, "D4")])
+
+    def test_remote_speech_to_text_was_asked_before_the_synced_lyrics_aligned(self):
+        """What the texts about remote speech-to-text say: synced lyrics that align only after
+        the fallback transcription corrected the language make the notes, but the OpenAI-
+        compatible provider was asked (the audio sent) after their first alignment failed."""
+        reference = [us.MidiSegment("C4", 1.0, 1.4, "hello "), us.MidiSegment("D4", 1.5, 2.0, "world ")]
+        aligned = iter([[], reference])  # fast-detected language fails, the corrected one works
+        mocks = {}
+        notes, out, _ = _run(
+            _process_data(), _pitch_track([(1.0, 1.4, "C4"), (1.5, 2.0, "D4")], length=2.5),
+            _transcription([("hello ", 1.0, 1.4), ("world ", 1.5, 2.0)], "en"),
+            early_lyrics=SimpleNamespace(duration=None, synced_lyrics="[00:01.00] hello world", plain_lyrics=None),
+            fast_language=("cy", 0.95), align=lambda **kwargs: next(aligned),
+            remote=lambda **kwargs: _HEARD, mocks=mocks, remote_stt=True,
+        )
+        mocks["remote"].assert_called_once()  # asked after the first synced alignment failed
+        mocks["TranscribeAudio"].assert_called_once()  # the fallback that corrected the language
         self.assertIn("Reference pipeline recovered after language correction", out)
         self.assertEqual(notes, [("hello ", 1.0, 1.4, "C4"), ("world ", 1.5, 2.0, "D4")])
 
@@ -360,6 +382,8 @@ class TestRemoteSpeechToText(unittest.TestCase):
         call = mocks["plain_align"].call_args.kwargs
         self.assertEqual((call["plain_lyrics"], call["transcription_words"], call["words_from"]),
                          ("hello world", _HEARD.words, "remote transcription"))
+        # the remote word times place lines, but time no word of the chart
+        self.assertFalse(call["word_times"])
         self.assertEqual(notes, _ALIGNED_NOTES)
         self.assertIn("LRCLIB synced lyrics:     found (but alignment failed)", info)
         self.assertIn("Used this run:            yes (its words placed the lines of the plain lyrics)", info)
@@ -1124,7 +1148,7 @@ class TestVideoUrlNaming(unittest.TestCase):
                 patch("yt_dlp.YoutubeDL") as ydl, \
                 patch.object(us, "get_duration", return_value=file_length) as length_of_file, \
                 patch.object(us, "search_musicbrainz",
-                             side_effect=lambda title, artist, duration=None: SongInfo(title=title, artist=artist)) \
+                             side_effect=lambda title, artist, duration=None, fallback=False, **kwargs: SongInfo(title=title, artist=artist)) \
                 as lookup, \
                 patch.object(us, "is_video_file", return_value=False), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1142,7 +1166,8 @@ class TestVideoUrlNaming(unittest.TestCase):
 
             # The title and the length of the video come from one extraction
             extract_info.assert_called_once_with(url, download=False)
-            lookup.assert_called_once_with("Song: Title?", "Artist", duration=238)
+            lookup.assert_called_once_with("Song: Title?", "Artist", duration=238, fallback=False,
+                                           quiet=False, images=True, on_name=None, stop=None)
             length_of_file.assert_not_called()
             basename = us.os_helper.sanitize_filename("Artist - Song: Title?")
             self.assertEqual(process_data.basename, basename)
@@ -1160,7 +1185,8 @@ class TestVideoUrlNaming(unittest.TestCase):
                 _, _, lookup, extract_info, length_of_file = self._init(folder, info, file_length=238.5)
                 extract_info.assert_called_once()
                 length_of_file.assert_called_once_with(os.path.join(folder, "_intercepted_abc.mp3"))
-                lookup.assert_called_once_with("Title - Chapter 2", "Artist", duration=238.5)
+                lookup.assert_called_once_with("Title - Chapter 2", "Artist", duration=238.5, fallback=False,
+                                               quiet=False, images=True, on_name=None, stop=None)
 
 
 class TestCoverOfLiveVideoUrl(unittest.TestCase):
@@ -1170,25 +1196,27 @@ class TestCoverOfLiveVideoUrl(unittest.TestCase):
     _URL = "https://example.invalid/watch?v=abc"
     _THUMBNAIL = "https://thumb.example/t.jpg"
 
-    def _init(self, info, thumbnail=_THUMBNAIL):
-        """InitProcessData for a local file and the --video_url video of ``info``, whose song has a
-        cover in the song database; ``thumbnail``: what the thumbnail download gives. Returns the
-        process data, the covers saved from the song database and the thumbnail download."""
+    def _init(self, info, thumbnail=_THUMBNAIL, video_url=_URL, file_name="_intercepted_abc.mp3", found_title="Title"):
+        """InitProcessData for a local file (``file_name``) and the --video_url video of ``info``
+        (none without ``video_url``), whose song has a cover in the song database; ``thumbnail``:
+        what the thumbnail download gives. Returns the process data, the covers saved from the song
+        database and the thumbnail download."""
         from modules.musicbrainz_client import SongInfo
 
         saved = []
         with tempfile.TemporaryDirectory() as folder:
-            source = os.path.join(folder, "_intercepted_abc.mp3")
+            source = os.path.join(folder, file_name)
             with open(source, "wb") as file:
                 file.write(b"audio")
             with patch.object(us.settings, "input_file_path", source), \
                     patch.object(us.settings, "output_folder_path", folder), \
                     patch.object(us.settings, "ignore_audio", False), \
                     patch.object(us.settings, "input_file_is_ultrastar_txt", False), \
-                    patch.object(us.settings, "video_url", self._URL), \
-                    patch("modules.Audio.video_platform.get_video_info", return_value=info), \
+                    patch.object(us.settings, "video_url", video_url), \
+                    patch("modules.Audio.video_platform.get_video_info",
+                          **({"side_effect": info} if isinstance(info, Exception) else {"return_value": info})), \
                     patch.object(us, "search_musicbrainz", return_value=SongInfo(
-                        title="Title", artist="Artist", cover_url="https://cover.example/c.jpg",
+                        title=found_title, artist="Artist", cover_url="https://cover.example/c.jpg",
                         cover_image_data=b"cover")), \
                     patch.object(us, "save_image", side_effect=lambda data, name, folder: saved.append(data)), \
                     patch("modules.Audio.video_platform.download_thumbnail", return_value=thumbnail) as download, \
@@ -1211,6 +1239,65 @@ class TestCoverOfLiveVideoUrl(unittest.TestCase):
         self.assertEqual(download.call_args.kwargs["thumbnail_url"], "https://thumb.example/info.jpg")
         self.assertEqual((media.video_thumbnail_url, media.video_thumbnail_tried),
                          ("https://thumb.example/info.jpg", True))
+
+    def test_a_cover_keeps_its_mark_and_gets_the_thumbnail(self):
+        process_data, saved, download, song_folder = self._init(
+            {"title": "Artist - Title (Somebody Vocal Cover)", "duration": 200})
+        media = process_data.media_info
+        self.assertEqual(media.title, "Title (Somebody Vocal Cover)")
+        self.assertEqual((media.cover_url, media.cover_from_video), (self._THUMBNAIL, True))
+        self.assertEqual(saved, [])
+        self.assertEqual(download.call_args.args[:3],
+                         (self._URL, "Artist - Title (Somebody Vocal Cover)", song_folder))
+
+    def test_a_suffix_of_the_song_database_goes_before_the_cover_mark_is_added(self):
+        """As for a download of the video: a "(Live)" that the video title does not have goes."""
+        process_data, _, _, _ = self._init({"title": "Artist - Title (Somebody Vocal Cover)", "duration": 200},
+                                           found_title="Title (Live)")
+        self.assertEqual(process_data.media_info.title, "Title (Somebody Vocal Cover)")
+
+    def test_a_cover_by_the_file_name(self):
+        """Without a video: the cover mark of the file name stays, and the cover from the song
+        database is the only one there is."""
+        process_data, saved, download, _ = self._init(
+            {}, video_url=None, file_name="Artist - Title (Somebody Cover).mp3")
+        self.assertEqual(process_data.media_info.title, "Title (Somebody Cover)")
+        self.assertEqual(saved, [b"cover"])
+        download.assert_not_called()
+
+    def test_a_suffix_not_in_the_file_name_goes(self):
+        """Without a video, the file name is what a suffix of the song database is checked against."""
+        process_data, _, _, _ = self._init({}, video_url=None, file_name="Artist - Title (Somebody Cover).mp3",
+                                           found_title="Title (Live)")
+        self.assertEqual(process_data.media_info.title, "Title (Somebody Cover)")
+        process_data, _, _, _ = self._init({}, video_url=None, file_name="Artist - Title (Live).mp3",
+                                           found_title="Title (Live)")
+        self.assertEqual(process_data.media_info.title, "Title (Live)")
+
+    def test_a_live_file_keeps_its_live_mark(self):
+        """Without a video, a live mark of the file name stays, whatever the song database calls the
+        live recording."""
+        process_data, _, _, _ = self._init({}, video_url=None, file_name="Artist - Title (Live).mp3",
+                                           found_title="Title (Live at Some Hall)")
+        self.assertEqual(process_data.media_info.title, "Title (Live)")
+
+    def test_a_cover_by_the_file_name_without_the_video_metadata(self):
+        """--video_url whose metadata could not be had: the cover mark of the file name still gets
+        the video's thumbnail."""
+        process_data, saved, download, _ = self._init(OSError("no metadata"),
+                                                      file_name="Artist - Title (Somebody Cover).mp3")
+        media = process_data.media_info
+        self.assertEqual(media.title, "Title (Somebody Cover)")
+        self.assertEqual((media.cover_url, media.cover_from_video), (self._THUMBNAIL, True))
+        self.assertEqual(saved, [])
+        download.assert_called_once()
+
+    def test_the_cover_mark_of_the_file_name_with_a_video(self):
+        """With --video_url, a cover mark of the file name that the video title does not have stays."""
+        process_data, _, download, _ = self._init({"title": "Artist - Title", "duration": 200},
+                                                  file_name="Artist - Title (Somebody Cover).mp3")
+        self.assertEqual(process_data.media_info.title, "Title (Somebody Cover)")
+        download.assert_called_once()
 
     def test_the_cover_from_the_song_database_without_a_thumbnail(self):
         process_data, saved, download, _ = self._init({"title": "Artist - Title (Live)", "duration": 200},
@@ -1384,7 +1471,8 @@ class TestLocalFileLookup(unittest.TestCase):
                         contextlib.redirect_stdout(io.StringIO()):
                     process_data = us.InitProcessData()
                 length_of_file.assert_called_once_with(source)
-                lookup.assert_called_once_with("Title - Chapter 2", "Artist", duration=file_length)
+                lookup.assert_called_once_with("Title - Chapter 2", "Artist", duration=file_length, fallback=False,
+                                               quiet=False, images=True, on_name=None, stop=None)
                 self.assertEqual(process_data.basename, "Artist - Title")
 
 
@@ -2027,10 +2115,15 @@ class TestNotesComparedWithTheVocalStem(unittest.TestCase):
         self.assertEqual(self._passes(model="stem.wav", pitch_context="strong", pitch_context_model=__file__),
                          [("freestyle", "stem.wav"), ("refine", "stem.wav"), ("pitch context", "stem.wav")])
 
-    def test_no_pitch_context_unless_it_is_switched_on(self):
-        # a model file alone does nothing
+    def test_the_pitch_context_is_on_with_a_model_file_unless_it_is_switched_off(self):
         names = [name for name, _ in self._passes(model="lead.wav", pitch_context_model=__file__)]
+        self.assertIn("pitch context", names)
+        names = [name for name, _ in self._passes(model="lead.wav", pitch_context="off",
+                                                  pitch_context_model=__file__)]
         self.assertNotIn("pitch context", names)
+
+    def test_the_default_without_a_model_does_not_even_run(self):
+        self.assertNotIn("pitch context", [name for name, _ in self._passes(model="lead.wav")])
 
     def test_no_pitch_context_for_word_based_notes(self):
         names = [name for name, _ in self._passes(pitch_context="strong", pitch_context_model=__file__)]
@@ -2085,8 +2178,8 @@ class TestNotesComparedWithTheVocalStem(unittest.TestCase):
     def test_the_reason_names_the_refit(self):
         out = io.StringIO()
         with patch.object(us.settings, "ptakf_refit", True), patch.object(us.settings, "chart_style", "singable"), \
-                contextlib.redirect_stdout(out):
-            result = us._note_pitches_from_context(_process_data(), "lead.wav", True, notes_refit=True)
+                patch.object(us.settings, "pitch_context", "strong"), contextlib.redirect_stdout(out):
+            result = us._note_pitches_from_context(_process_data(), "lead.wav", "own", notes_refit=True)
         self.assertFalse(result.applied)
         self.assertEqual(result.reason, "the notes are refit to the games' pitch detection (ptAKF refit)")
         self.assertIn(f"pitch context not applied: {result.reason}", out.getvalue())
@@ -2096,7 +2189,7 @@ class TestNotesComparedWithTheVocalStem(unittest.TestCase):
         out = io.StringIO()
         with patch.object(us.settings, "ptakf_refit", True), patch.object(us.settings, "pitch_context", "strong"), \
                 patch.object(us.settings, "pitch_context_model", None), contextlib.redirect_stdout(out):
-            result = us._note_pitches_from_context(_process_data(), "lead.wav", True, notes_refit=False)
+            result = us._note_pitches_from_context(_process_data(), "lead.wav", "own", notes_refit=False)
         self.assertEqual(result.reason, "no model file is set (--pitch_context_model)")
         self.assertNotIn("refit", out.getvalue())
 
@@ -2224,12 +2317,88 @@ class TestNotePitchesFromContext(unittest.TestCase):
                                         pitch_context_model=self._model_file(folder))
         self.assertEqual([int(librosa.note_to_midi(note)) for note in notes], [60, 64, 60])
 
-    def test_off_by_default(self):
+    def test_switched_off(self):
         with tempfile.TemporaryDirectory() as folder:
-            notes, out, info = self._convert(pitch_context_model=self._model_file(folder))
+            notes, out, info = self._convert(pitch_context="off", pitch_context_model=self._model_file(folder))
         self.assertEqual(notes, ["C4", "E4", "C4"])
         self.assertNotIn("itch context", out)
         self.assertIn("  Pitch context:            off\n", info)
+
+    def test_balanced_by_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            notes, out, info = self._convert(pitch_context_model=self._model_file(folder))
+        self.assertEqual([int(librosa.note_to_midi(note)) for note in notes], [61, 64, 60])
+        self.assertIn("Pitch context (balanced, model", out)
+        self.assertIn("  Pitch context:            balanced (pitch_context.npz): 1 of 2", info)
+
+    def test_the_default_is_silent_when_it_cannot_apply(self):
+        """Most users have no model for the step, or no segmentation model: the default
+        says nothing on the console, the info file tells why."""
+        with tempfile.TemporaryDirectory() as folder:
+            model = self._model_file(folder)
+            for values, reason in (
+                    ({}, "no pitch context model is set"),
+                    ({"model_notes": False}, "no segmentation model is set"),
+                    ({"model_notes": False, "pitch_context_model": model}, "no segmentation model is set"),
+                    ({"model_notes": False, "pitch_context_model": model, "segmentation_model": "gone.pt"},
+                     "the notes are not from a segmentation model")):
+                with self.subTest(reason=reason, values=list(values)):
+                    notes, out, info = self._convert(**values)
+                    self.assertEqual(notes, ["C4", "E4", "C4"])
+                    self.assertNotIn("itch context not applied", out)
+                    if "segmentation_model" not in values:
+                        self.assertNotIn("musical context", out)
+                    self.assertIn("  Pitch context:            balanced (", info)
+                    self.assertIn(f"not applied ({reason})", info)
+
+    def test_a_model_repository_without_the_model_is_no_message(self):
+        import urllib.error
+
+        missing = urllib.error.HTTPError("https://example.invalid", 404, "x", None, None)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("modules.repository.cache_root", return_value=Path(folder)), \
+                patch("modules.repository.remote_file", side_effect=missing) as asked:
+            with contextlib.redirect_stdout(io.StringIO()) as out, \
+                    patch.object(us.settings, "segmentation_model_repo", "owner/repo"):
+                for _ in range(2):  # the answer is remembered: the repository is asked once
+                    result = us._note_pitches_from_context(_process_data(), "lead.wav", "own")
+                self.assertFalse(result.applied)
+                self.assertEqual(out.getvalue(), "")
+                asked.assert_called_once()
+                # asked for, the step tells
+                with patch.object(us.settings, "pitch_context_asked", True):
+                    us._note_pitches_from_context(_process_data(), "lead.wav", "own")
+                self.assertIn("pitch context not applied: no model could be had from the repository "
+                              "owner/repo/pitch_context.npz", out.getvalue())
+
+    def test_the_model_of_a_repository_is_told_once_it_is_there(self):
+        """A repository may have no model for the step: the default does not announce it before."""
+        line = "Note pitches from their musical context (balanced): repository owner/repo/pitch_context.npz"
+        with tempfile.TemporaryDirectory() as folder:
+            model = self._model_file(folder)
+            for values, found, told in (({}, None, 0), ({}, model, 1),
+                                        ({"pitch_context_asked": True}, None, 1),
+                                        ({"pitch_context_asked": True}, model, 1),
+                                        ({"pitch_context_model_repo": "owner/repo"}, None, 1)):
+                with self.subTest(values=values, found=bool(found)), \
+                        patch("modules.Pitcher.pitch_context_source.fetch_pitch_context_model", return_value=found):
+                    _, out, info = self._convert(segmentation_model_repo="owner/repo", **values)
+                    self.assertEqual(out.count(line), told)
+                    self.assertEqual("pitch context not applied" in out, bool(values) and not found)
+                    self.assertIn("1 of 2 note pitches moved" if found else "no model could be had", info)
+
+    def test_the_option_makes_a_missing_model_a_message(self):
+        settings = us.init_settings(["-i", "test.mp3", "--pitch_context", "balanced"])
+        self.assertTrue(settings.pitch_context_asked)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            us._note_pitches_from_context(_process_data(), "lead.wav", "own")
+        self.assertIn("pitch context not applied: no model file is set", out.getvalue())
+        self.assertFalse(us.init_settings(["-i", "test.mp3"]).pitch_context_asked)
+
+    def test_a_model_file_that_is_gone_is_a_message_for_the_default_too(self):
+        notes, out, _ = self._convert(pitch_context_model=os.path.join("no", "such", "model.npz"))
+        self.assertEqual(notes, ["C4", "E4", "C4"])
+        self.assertIn("pitch context not applied: model file not found", out)
 
     def test_without_a_model_file_the_conversion_says_so_and_goes_on(self):
         for model, reason in ((None, "no model file is set (--pitch_context_model)"),

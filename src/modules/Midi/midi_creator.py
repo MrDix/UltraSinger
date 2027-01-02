@@ -531,10 +531,57 @@ def snap_isolated_octave_spikes(
     return midi_segments
 
 
+# Notes whose pitch two tracks agree on (see _sure_pitch) keep their octave
+# where the singing says so: phase 1 of correct_octave_outliers leaves them
+# where they are, phase 2 leaves a phrase alone when at least
+# SURE_PITCH_PHRASE_SHARE of its notes are such notes (None: it does not look
+# at them), and an octave move costs SURE_PITCH_WEIGHT times as much in
+# enforce_octave_consistency. On the benchmark (100 songs) the notes in the
+# octave of the reference rose from 93.9 % to 94.8 % (53 songs up, 15 down;
+# worst -5.2, a phrase that both tracks hear an octave from where the
+# reference writes it, next -2.2); jumps of 10 semitones or more went from
+# 0.7 % to 1.4 % of the neighbouring notes (the references: 1.1 %).
+SURE_PITCH_KEEP_PHASE1 = True
+SURE_PITCH_PHRASE_SHARE: float | None = 0.75
+SURE_PITCH_WEIGHT = 3.0
+
+
+def _sure_pitch(seg: MidiSegment, midi: int | None) -> bool:
+    """Whether two tracks agree on the pitch ``midi`` of the note: its own pitch
+    track held confident pitch in most of it (``pitch_locked``) and the second
+    track measured it within a semitone, in the same octave (``check_midi``)."""
+    return (midi is not None and getattr(seg, "pitch_locked", False) and seg.note_type not in ("F", "R")
+            and seg.check_midi is not None and abs(seg.check_midi - midi) <= 1)
+
+
+# A held tone (see enforce_octave_consistency): notes that follow each other
+# with a rest of at most HELD_MAX_REST_S, measured at most HELD_MAX_STEP
+# semitones apart. On the benchmark (100 songs) 36 such pairs of notes in 21
+# songs ended up an octave apart, and none with the notes of a held tone
+# moved together; the notes in the octave of the reference went from 94.88 %
+# to 94.93 % (10 songs up, 4 down). Keeping every note less than two octaves
+# from where it was measured as well cost 0.16 points of them (9 up, 20
+# down): the passes before are mostly right when they move a note that far.
+HELD_MAX_REST_S = 0.05
+HELD_MAX_STEP = 2
+
+
+def segment_midis(midi_segments: list[MidiSegment]) -> list[int | None]:
+    """The MIDI pitch of each note (None: it has none)."""
+    midis: list[int | None] = []
+    for seg in midi_segments:
+        try:
+            midis.append(int(librosa.note_to_midi(seg.note)))
+        except (ValueError, KeyError, librosa.ParameterError):
+            midis.append(None)
+    return midis
+
+
 def enforce_octave_consistency(
     midi_segments: list[MidiSegment],
     fidelity_weight: float = 2.0,
     jump_hinge: float = 8.0,
+    measured: list[int | None] | None = None,
 ) -> list[MidiSegment]:
     """Choose each note's octave so the melody line is consistent to sing.
 
@@ -561,35 +608,62 @@ def enforce_octave_consistency(
     octave-sensitive pitch agreement unchanged within 1pp). Octave is
     scoring-irrelevant (the ptAKF scorer folds octaves), so the game score
     is unaffected.
+
+    With ``measured`` (the pitch of each note as it was measured, before
+    the octave passes moved single notes and phrases; the same notes in the
+    same order), a held tone keeps one octave: notes that follow each other
+    without a rest and were measured at most ``HELD_MAX_STEP`` semitones
+    apart are one tone or a step within it, and all get the same move from
+    where they were measured. The passes before choose the octave note by
+    note and phrase by phrase, and left a long note an octave below the
+    short ones that carry its tone on.
     """
     idx = [i for i, seg in enumerate(midi_segments)]
-    midis: list[int | None] = []
-    for seg in midi_segments:
-        try:
-            midis.append(int(librosa.note_to_midi(seg.note)))
-        except (ValueError, KeyError, librosa.ParameterError):
-            midis.append(None)
+    midis = segment_midis(midi_segments)
     voiced = [i for i in idx if midis[i] is not None]
     if len(voiced) < 3:
         return midi_segments
+    weight = [fidelity_weight * (SURE_PITCH_WEIGHT if _sure_pitch(midi_segments[i], midis[i]) else 1.0)
+              for i in voiced]
+    # Octaves each note was moved before, and whether it holds on the tone of the note before it
+    moved_before = [0] * len(voiced)
+    held = [False] * len(voiced)
+    if measured is not None and len(measured) == len(midi_segments):
+        for t, i in enumerate(voiced):
+            if measured[i] is None or (midis[i] - measured[i]) % 12:
+                continue
+            moved_before[t] = (midis[i] - measured[i]) // 12
+            j = voiced[t - 1] if t else None
+            held[t] = (j is not None and j == i - 1 and measured[j] is not None
+                       and (midis[j] - measured[j]) % 12 == 0
+                       and abs(measured[i] - measured[j]) <= HELD_MAX_STEP
+                       and midi_segments[i].start - midi_segments[j].end <= HELD_MAX_REST_S)
 
     octave_ks = (0, -1, 1)  # the detected octave first, so it wins ties
-    prev_cost = {k: fidelity_weight * abs(k) for k in octave_ks}
+    inf = float("inf")
+    prev_cost = {k: weight[0] * abs(k) for k in octave_ks}
     backptr: list[dict[int, int]] = []
     for t in range(1, len(voiced)):
         m_prev = midis[voiced[t - 1]]
         m_cur = midis[voiced[t]]
+        # A held tone: only the moves that put both notes as far from where
+        # they were measured (when the passes before left them more than two
+        # octaves apart there is none, and the notes are free)
+        same = held[t] and any(moved_before[t] + k == moved_before[t - 1] + pk and prev_cost[pk] < inf
+                               for k in octave_ks for pk in octave_ks)
         cur_cost: dict[int, float] = {}
         cur_back: dict[int, int] = {}
         for k in octave_ks:
             cand = m_cur + 12 * k
-            best_c, best_pk = float("inf"), 0
+            best_c, best_pk = inf, 0
             for pk in octave_ks:
+                if same and moved_before[t] + k != moved_before[t - 1] + pk:
+                    continue
                 jump = abs(cand - (m_prev + 12 * pk))
                 c = prev_cost[pk] + max(0.0, jump - jump_hinge)
                 if c < best_c:
                     best_c, best_pk = c, pk
-            cur_cost[k] = best_c + fidelity_weight * abs(k)
+            cur_cost[k] = best_c + weight[t] * abs(k)
             cur_back[k] = best_pk
         prev_cost = cur_cost
         backptr.append(cur_back)
@@ -679,7 +753,10 @@ def _fold_phrases_toward_median(midi_segments: list[MidiSegment]) -> int:
         while joined(j, j + 1):
             j += 1
         phrase_median = float(np.median(midis[i:j + 1]))
-        if abs(phrase_median - global_median) >= 12:
+        sure_share = (sum(_sure_pitch(midi_segments[k], midis[k]) for k in range(i, j + 1)) / (j + 1 - i)
+                      if SURE_PITCH_PHRASE_SHARE is not None else 0.0)
+        if abs(phrase_median - global_median) >= 12 and (
+                SURE_PITCH_PHRASE_SHARE is None or sure_share < SURE_PITCH_PHRASE_SHARE):
             # Of the shifts that bring the phrase within an octave of the
             # median, the closest one that joins it to a note next to it: the
             # note before as moved so far, the note after as detected.  A
@@ -790,6 +867,8 @@ def correct_octave_outliers(
         for i, seg in enumerate(midi_segments):
             if midi_values[i] is None:
                 continue
+            if SURE_PITCH_KEEP_PHASE1 and _sure_pitch(seg, midi_values[i]):
+                continue
 
             # Collect valid neighbour MIDI values
             lo = max(0, i - window)
@@ -863,6 +942,44 @@ def correct_octave_outliers(
               f"of phrases an octave off")
         pipeline_numbers.note(pipeline_numbers.GLOBAL_CONSENSUS, moved)
     return midi_segments
+
+
+# A "~" note that starts less than this after the note before it (no rest
+# between them) and repeats its pitch is joined to it (join_held_repeats)
+_HELD_REPEAT_MAX_REST_S = 0.1
+
+
+def join_held_repeats(midi_segments: list[MidiSegment]) -> tuple[list[MidiSegment], int]:
+    """Join each "~" note that repeats the pitch of the note before it, with no
+    rest between them, to that note.
+
+    A "~" holds the syllable before it on; on the same pitch without a rest it
+    only cuts one sung tone in two. Hand-made charts write a "~" there for 1 %
+    of their "~" notes, generated charts for a quarter (100 songs). Only notes
+    of the same type are joined (normal with normal, golden with golden), and
+    not across a line break; the joined note ends where the "~" ended, and
+    takes over its word end and line break. Returns the notes and the number
+    of notes joined away.
+    """
+    out: list[MidiSegment] = []
+    joined = 0
+    for seg in midi_segments:
+        before = out[-1] if out else None
+        if (before is not None and seg.word.strip() == "~" and seg.note_type in (":", "*")
+                and seg.note_type == before.note_type and seg.note == before.note
+                and not before.line_break_after
+                and seg.start - before.end < _HELD_REPEAT_MAX_REST_S):
+            before.end = max(before.end, seg.end)
+            if seg.word.endswith(" ") and not before.word.endswith(" "):
+                before.word += " "
+            before.line_break_after = seg.line_break_after
+            joined += 1
+            continue
+        out.append(seg)
+    if joined:
+        print(f"{ULTRASINGER_HEAD} Joined {blue_highlighted(str(joined))} \"~\" "
+              f"note{'s' if joined != 1 else ''} to the note before on the same pitch")
+    return out, joined
 
 
 def create_midi_file(

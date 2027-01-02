@@ -9,12 +9,20 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .config import LIMIT_SETTINGS, limit_setting, octave_consistency_choice
+from modules.note_models.choice import NOTE_MODEL_CHOICES
+
+from .config import (
+    _DEFAULTS, LIMIT_SETTINGS, clean_title_note, limit_setting, octave_consistency_choice, remote_stt_provider_choice,
+)
 from .cookie_file import copy_cookie_file, remove_cookie_file
 from .own_lyrics import own_lyrics_path, write_own_lyrics
 from .uv_locator import find_uv
+from .venv_python import venv_python, with_venv
 
 logger = logging.getLogger(__name__)
+
+PITCH_CONTEXT_DEFAULT = _DEFAULTS["pitch_context"]
+NOTE_MODEL_DEFAULT = _DEFAULTS["note_model"]
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -58,12 +66,31 @@ def redact_secrets(cmd: list[str]) -> list[str]:
 
 
 def _build_command(project_root: Path) -> list[str]:
-    """Determine the best way to invoke UltraSinger."""
+    """Determine the best way to invoke UltraSinger.
+
+    The Python of the project's ``.venv`` first (see ``venv_python``), then
+    ``uv run`` (which creates the environment if there is none yet), then the
+    Python running the GUI.
+    """
     entry = project_root / "src" / "UltraSinger.py"
+    python = venv_python(project_root)
+    if python is not None:
+        return [str(python), str(entry)]
     uv = find_uv()
     if uv:
         return [uv, "run", "python", str(entry)]
     return [sys.executable, str(entry)]
+
+
+def child_env(project_root: Path) -> dict[str, str]:
+    """Environment for a tool run by the GUI: the GUI's own, unbuffered, and with the
+    project's ``.venv`` activated when the tool runs with its Python."""
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    python = venv_python(project_root)
+    if python is not None:
+        with_venv(env, python)
+    return env
 
 
 def _with_private_cookie_copy(args: list[str]) -> tuple[list[str], Path | None]:
@@ -136,8 +163,7 @@ class ConversionWorker(QObject):
             # process is immediately visible in the GUI — without this,
             # Python block-buffers piped stdout and the user sees nothing
             # until the buffer fills (e.g. silence after demucs 100%).
-            env = os.environ.copy()
-            env["PYTHONUNBUFFERED"] = "1"
+            env = child_env(project_root)
             # Apply the GUI's current proxy settings to the child's env.
             # This is deliberately re-applied here (not just relying on the
             # app's own os.environ, set once at startup) so that proxy
@@ -372,14 +398,16 @@ class UltraSingerRunner(QObject):
 
     @staticmethod
     def _pitch_context_strength(config: dict) -> str:
-        return config.get("pitch_context") or "off"
+        return config.get("pitch_context") or PITCH_CONTEXT_DEFAULT
 
     @classmethod
     def _repository_used(cls, config: dict) -> bool:
         """Whether the conversion takes something from the model repository:
-        the segmentation model (no local file is set), the pitch context
+        the segmentation model (no local file is set, or the repository's is
+        chosen, and the notes do not follow the words), the pitch context
         model or the chart confidence model (the step is on and no local
-        file is set) or the plugins."""
+        file is set), the alignment models for singing (switched on; a local
+        folder need not have every language) or the plugins."""
         if not config.get("segmentation_model_repo"):
             return False
         local_pitch_model = config.get("pitch_context_model")
@@ -387,8 +415,18 @@ class UltraSingerRunner(QObject):
                        and not (isinstance(local_pitch_model, str) and local_pitch_model.strip()))
         confidence_model = (not config.get("disable_chart_confidence")
                             and not cls._chart_confidence_model(config))
-        return bool(not config.get("segmentation_model") or pitch_model or confidence_model
-                    or config.get("repository_plugins"))
+        note_model = cls._note_model(config)
+        segmentation = (note_model != "none"
+                        and (note_model == "repository" or not config.get("segmentation_model")))
+        return bool(segmentation or pitch_model or confidence_model
+                    or config.get("repository_plugins")
+                    or not (config.get("disable_singing_aligner") or config.get("whisper_align_model")))
+
+    @staticmethod
+    def _note_model(config: dict) -> str:
+        """The chosen source of the notes ("auto" for a value that is none)."""
+        choice = config.get("note_model")
+        return choice if choice in NOTE_MODEL_CHOICES else NOTE_MODEL_DEFAULT
 
     @staticmethod
     def _chart_confidence_model(config: dict) -> str:
@@ -411,7 +449,7 @@ class UltraSingerRunner(QObject):
                 env[LLM_KEY_ENV] = api_key
         # Only the key of the chosen provider: it goes to that provider's host
         if config.get("remote_stt"):
-            if config.get("remote_stt_provider") == "gemini":
+            if remote_stt_provider_choice(config.get("remote_stt_provider")) == "gemini":
                 if config.get("remote_stt_gemini_api_key"):
                     env[REMOTE_STT_GEMINI_KEY_ENV] = config["remote_stt_gemini_api_key"]
             elif config.get("remote_stt_api_key"):
@@ -475,6 +513,12 @@ class UltraSingerRunner(QObject):
             args.extend(["--whisper_compute_type", config["whisper_compute_type"]])
         if config.get("whisper_align_model"):
             args.extend(["--whisper_align_model", config["whisper_align_model"]])
+        # Alignment models for singing (on by default; nothing happens without one)
+        aligner_model = config.get("singing_aligner_model")
+        if config.get("disable_singing_aligner"):
+            args.append("--disable_singing_aligner")
+        elif isinstance(aligner_model, str) and aligner_model.strip():
+            args.extend(["--singing_aligner_model", aligner_model.strip()])
 
         # VAD / ASR thresholds
         vad_onset = config.get("vad_onset", 0.35)
@@ -551,6 +595,10 @@ class UltraSingerRunner(QObject):
                 logger.warning("Own lyrics not written: %s", exc)
                 lyrics_path = own_lyrics_path(lyrics_text)
             args.extend(["--lyrics_file", str(lyrics_path)])
+        # The note after the song's title (per-song setting): folder name and #TITLE only
+        title_note = clean_title_note(config.get("title_note"))
+        if title_note:
+            args.extend(["--title_note", title_note])
         if config.get("disable_reference_lyrics"):
             args.append("--disable_reference_lyrics")
         if config.get("disable_synced_lyrics_check"):
@@ -566,6 +614,10 @@ class UltraSingerRunner(QObject):
             args.append("--disable_phoneme_word_starts")
         if config.get("disable_heard_word_starts"):
             args.append("--disable_heard_word_starts")
+        if config.get("disable_notes_without_lyrics"):
+            args.append("--disable_notes_without_lyrics")
+        if config.get("disable_held_note_joining"):
+            args.append("--disable_held_note_joining")
         if config.get("disable_denoise_track_noise"):
             args.append("--disable_denoise_track_noise")
         if not config.get("hyphenation", True):
@@ -615,6 +667,10 @@ class UltraSingerRunner(QObject):
             args.append("--no_pitch_change_split")
         if config.get("pitch_notes"):
             args.append("--pitch_notes")
+        if self._note_model(config) != NOTE_MODEL_DEFAULT:
+            args.extend(["--note_model", self._note_model(config)])
+        if config.get("disable_second_pitch"):
+            args.append("--disable_second_pitch")
         if config.get("segmentation_model"):
             args.extend(["--segmentation_model", config["segmentation_model"]])
         if self._repository_used(config):
@@ -626,19 +682,24 @@ class UltraSingerRunner(QObject):
                 args.append("--repository_plugins")
         if not config.get("lead_vocal_pitch", True):
             args.append("--disable_lead_vocal_pitch")
-        # Note pitches from their musical context (off by default). A strength
-        # without a model file is passed on: the conversion then takes the model
-        # of the repository, or says that the model is missing and goes on
-        # without the step.
+        # Note pitches from their musical context (balanced by default). The default
+        # is not passed on: without a model file the conversion takes the model of the
+        # repository, or goes on without the step and without a message. For another
+        # strength it says when the model is missing. (A saved configuration holds
+        # "balanced" for everyone, so it cannot tell who chose it; the settings info file
+        # names the reason when the step did not run.)
         pitch_context = self._pitch_context_strength(config)
         if pitch_context in ("balanced", "strong"):
-            args.extend(["--pitch_context", pitch_context])
+            if pitch_context != PITCH_CONTEXT_DEFAULT:
+                args.extend(["--pitch_context", pitch_context])
             model_file = config.get("pitch_context_model")
             if isinstance(model_file, str) and model_file.strip():
                 args.extend(["--pitch_context_model", model_file.strip()])
-        elif pitch_context != "off":
-            # e.g. from a hand-edited queue file: the CLI would stop instead of converting
-            logger.warning("Pitch context %r is not off, balanced or strong; using off", pitch_context)
+        else:
+            if pitch_context != "off":
+                # e.g. from a hand-edited queue file: the CLI would stop instead of converting
+                logger.warning("Pitch context %r is not off, balanced or strong; using off", pitch_context)
+            args.extend(["--pitch_context", "off"])
         # Chart confidence (on by default): without a model file the conversion takes
         # the model of the repository, or says in one line that there is none
         if config.get("disable_chart_confidence"):
@@ -681,10 +742,14 @@ class UltraSingerRunner(QObject):
         # Remote speech-to-text (Whisper alternative)
         if config.get("remote_stt"):
             args.append("--remote_stt")
-            if config.get("remote_stt_provider") == "gemini":
+            # Always named (the settings and the command line may differ in their default),
+            # as the settings show it and build_env sends its key
+            if remote_stt_provider_choice(config.get("remote_stt_provider")) == "gemini":
                 args.extend(["--remote_stt_provider", "gemini"])
                 if config.get("remote_stt_gemini_model"):
                     args.extend(["--remote_stt_gemini_model", config["remote_stt_gemini_model"]])
+            else:
+                args.extend(["--remote_stt_provider", "openai-compatible"])
             if config.get("remote_stt_api_base_url"):
                 args.extend(["--remote_stt_api_base_url", config["remote_stt_api_base_url"]])
             # The API key goes through the environment (build_env)

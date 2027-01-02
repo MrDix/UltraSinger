@@ -85,9 +85,10 @@ class TestSegmentationModelRepoSetting(unittest.TestCase):
         self.assertEqual(UltraSingerRunner().build_env({"segmentation_model_repo": "owner/repo"}), {})
 
     def test_local_file_wins_over_repo(self):
-        # (the chart confidence is off: its model would come from the repository as well)
+        # (the steps whose models would come from the repository as well are off)
         config = {"segmentation_model": "m.pt", "segmentation_model_repo": "owner/repo",
-                  "segmentation_model_token": "tok", "disable_chart_confidence": True}
+                  "segmentation_model_token": "tok", "disable_chart_confidence": True,
+                  "disable_singing_aligner": True, "pitch_context": "off"}
         runner = UltraSingerRunner()
         args = runner.build_args(config, "test.mp3")
         self.assertIn("--segmentation_model", args)

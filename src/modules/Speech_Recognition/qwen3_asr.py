@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 from modules.Confidence import pipeline_numbers
 from modules.console_colors import ULTRASINGER_HEAD, blue_highlighted
-from modules.DeviceDetection.device_detection import free_gpu_memory, release_gpu_memory
+from modules.DeviceDetection.device_detection import free_gpu_memory, gpu_index, release_gpu_memory
 from modules.Speech_Recognition.TranscriptionResult import TranscriptionResult
 
 QWEN3_SIZE = "1.7B"
@@ -150,7 +150,7 @@ def transcribe_with_qwen3(audio_path: str, choice: TranscriberChoice, device: st
     try:
         pieces = audio_pieces(audio)
         if not pieces:
-            return TranscriptionResult([], language or "en")
+            return _result([], language or "en", alignment_model)
         print(f"{ULTRASINGER_HEAD} Loading {blue_highlighted('Qwen3-ASR')} ({choice.reason})")
         model = _load_model(choice)
         print(f"{ULTRASINGER_HEAD} Transcribing {audio_path} in {len(pieces)} pieces")
@@ -171,14 +171,21 @@ def transcribe_with_qwen3(audio_path: str, choice: TranscriberChoice, device: st
                 for (wav, offset), r in zip(pieces, results) if r.text and r.text.strip()]
     if not segments:
         # nothing heard at all: the same pieces again would give the same
-        return TranscriptionResult([], detected)
+        return _result([], detected, alignment_model)
     transcribed_data = align_segments(segments, audio, detected, device, alignment_model, keep_numbers)
     # the model is loaded once more for these (it was released for the alignment)
     spans = unheard_spans(transcribed_data, audio)
     if spans:
         transcribed_data = _with_spans_heard_again(transcribed_data, spans, audio, choice, detected, device,
                                                    alignment_model, keep_numbers)
-    return TranscriptionResult(transcribed_data, detected)
+    return _result(transcribed_data, detected, alignment_model)
+
+
+def _result(words: list, language: str, alignment_model: str | None) -> TranscriptionResult:
+    """The transcription, with what aligned its words."""
+    from modules.Speech_Recognition import singing_aligner
+
+    return TranscriptionResult(words, language, singing_aligner.words_tag(language, alignment_model), language)
 
 
 def unheard_spans(words: list, audio) -> list[tuple[float, float]]:
@@ -316,7 +323,10 @@ def _load_model(choice: TranscriberChoice):
     generation_logger = logging.getLogger(_GENERATION_CONFIG_LOGGER)
     generation_logger.addFilter(_without_temperature_notice)
     try:
-        return Qwen3ASRModel.from_pretrained(QWEN3_MODEL, dtype=dtype, device_map="cuda:0",
+        # GPU 0, or the one the start chose when the installed PyTorch build
+        # does not support GPU 0
+        device = f"cuda:{gpu_index()}"
+        return Qwen3ASRModel.from_pretrained(QWEN3_MODEL, dtype=dtype, device_map=device,
                                              max_inference_batch_size=choice.batch_size,
                                              max_new_tokens=MAX_PIECE_TOKENS)
     finally:

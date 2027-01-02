@@ -64,6 +64,7 @@ This will help me a lot to keep this project alive and improve it.
     - [Line Break Timing](#line-break-timing)
     - [Line Splitting](#line-splitting)
     - [Cache Folder](#cache-folder)
+    - [Title Note](#title-note)
     - [Your Own Lyrics](#your-own-lyrics)
     - [Lyrics Sources of Your Own](#lyrics-sources-of-your-own)
     - [Freestyle Detection](#freestyle-detection)
@@ -73,6 +74,7 @@ This will help me a lot to keep this project alive and improve it.
       - [Chart Review Tool](#chart-review-tool)
       - [Model-Based Note Segmentation](#model-based-note-segmentation---segmentation_model)
       - [Note Pitches from Their Musical Context](#note-pitches-from-their-musical-context---pitch_context)
+      - [Downloadable Note Model](#downloadable-note-model---note_model)
       - [LLM Lyric Correction](#llm-lyric-correction---llm_correct)
       - [Remote Speech-to-Text](#remote-speech-to-text---remote_stt)
       - [Syllable-Level Note Splitting](#syllable-level-note-splitting---syllable_split)
@@ -107,20 +109,21 @@ This will help me a lot to keep this project alive and improve it.
    cd UltraSinger
    ```
 2. Run the installer — `install\auto_install.bat` (Windows) or `install/auto_install.sh` (Linux/macOS). It takes care of everything:
-   * detects your NVIDIA GPU via `nvidia-smi` and picks the CUDA or CPU build automatically (force with `--cuda` / `--cpu`); a GPU the CUDA build cannot run (compute capability below 7.0 on Linux or below 6.1 on Windows, or a driver without CUDA 12 support) gets the CPU build,
+   * detects your NVIDIA GPU via `nvidia-smi` and picks the CUDA or CPU build automatically (force with `--cuda` / `--cpu`); the CUDA build is the CUDA 12.8 one, or the CUDA 12.6 one when every NVIDIA GPU is older than compute capability 7.5 (with several GPUs the newest one decides; `nvidia-smi --query-gpu=compute_cap --format=csv` shows it); a GPU no CUDA build can run (compute capability below 5.0, or a driver without CUDA 12 support) gets the CPU build,
+   * on Linux, without an NVIDIA GPU, detects an AMD GPU (via `rocminfo`, or via `lspci` when the `amdgpu` kernel driver runs it) and picks the ROCm build (force with `--rocm`) — see [Use GPU](#-use-gpu),
    * installs all dependencies including the GUI, scoring engine and PO-token plugin,
    * installs the newest `yt-dlp` release — video platforms change their internals often, so the version pinned in `uv.lock` soon fails to download; it is only used when the upgrade is not possible (e.g. offline),
    * builds the local PO-token provider when Node.js is available,
    * detects proxy environment variables and enables OS-store TLS for uv automatically,
-   * and prints tailored advice when your GPU has little VRAM (< 8 GB) or none was found — including how a free cloud key can replace the slowest local step (`--remote_stt`).
+   * and prints tailored advice when your GPU has little VRAM (< 8 GB) or none was found — including how a free cloud key can replace the slowest local step (`--remote_stt --remote_stt_provider openai-compatible`).
 
    An existing installation keeps working if the install fails (e.g. offline): the previous environment is only replaced once the new one is complete.
 
-   You can also run a specific sub-script directly: `install/CUDA/…` (NVIDIA GPU, Windows/Linux) or `install/CPU/…` (no NVIDIA GPU, or macOS — Apple Silicon has no CUDA).
+   You can also run a specific sub-script directly: `install/CUDA/…` (NVIDIA GPU, Windows/Linux), `install/ROCm/…` (AMD GPU, Linux) or `install/CPU/…` (no such GPU, or macOS — Apple Silicon has no CUDA).
 
 **Update an existing installation**
 
-Run `install\update.bat` (Windows) or `install/update.sh` (Linux/macOS). **This is the only command you need to update** — you never have to re-run `auto_install`. It pulls the latest changes, upgrades `yt-dlp` to its newest release (keeping the pinned version if that is not possible, e.g. offline), syncs the Python packages into `.venv` (so newer dependency versions land too), refreshes the PO-token provider, and re-checks ffmpeg — and it transparently handles the CUDA case, where the installer protects `pyproject.toml`/`uv.lock` from git resets (a plain `git pull` would refuse to update those files with "Your local changes ... would be overwritten"). The CUDA variant of the PyTorch index you use (e.g. `cu126` instead of the default `cu128`) is kept; other local changes to `pyproject.toml` are replaced, and the update says where it kept a copy of your file. Local changes to `uv.lock` from the in-app **Update yt-dlp** button are replaced the same way, since the newest `yt-dlp` is locked again anyway. If the Python packages cannot be updated after the new code was pulled (e.g. no internet), the update says so: fix the cause and run it again. `auto_install` is only for the first-time install.
+Run `install\update.bat` (Windows) or `install/update.sh` (Linux/macOS). **This is the only command you need to update** — you never have to re-run `auto_install`. It pulls the latest changes, upgrades `yt-dlp` to its newest release (keeping the pinned version if that is not possible, e.g. offline), syncs the Python packages into `.venv` (so newer dependency versions land too), refreshes the PO-token provider, and re-checks ffmpeg — and it transparently handles the GPU case (CUDA or ROCm build), where the installer protects `pyproject.toml`/`uv.lock` from git resets (a plain `git pull` would refuse to update those files with "Your local changes ... would be overwritten"). The GPU variant of the PyTorch index you use (`cu128`, `cu126`, `rocm7.2`) is kept — except that an installation with `cu128` on a GPU older than compute capability 7.5 moves to `cu126`, the build that still supports it (on Linux only with the update after the one that brings this change, because the update that brings it still runs the previous `update.sh`: until then UltraSinger says at its start that the build does not support the GPU, and uses the CPU, so run `install/update.sh` a second time), and an installation with `cu126` on a GPU newer than compute capability 9.0 moves to `cu128`, unless a GPU older than compute capability 7.5 is in the machine as well (then `cu126` stays, and UltraSinger runs on that GPU); with several NVIDIA GPUs the newest one decides, and if `nvidia-smi` does not report the compute capability of every GPU within 30 s, the build is kept; `ULTRASINGER_PYTORCH_INDEX=cu126` (or `cu128`) chooses the build by hand for the update too; other local changes to `pyproject.toml` are replaced, and the update says where it kept a copy of your file. Local changes to `uv.lock` from the in-app **Update yt-dlp** button are replaced the same way, since the newest `yt-dlp` is locked again anyway. If the Python packages cannot be updated after the new code was pulled (e.g. no internet), the update says so: fix the cause and run it again. On Linux and macOS, if you made one of the scripts executable yourself (`chmod +x`) and the update stops with "Your local changes to the following files would be overwritten" for it: the scripts are executable in the repository now, so reset only the files the message lists with `git checkout -- <file> ...` (this also drops other edits you made to those files: save them first), then run the update again with `bash install/update.sh` (a reset script is executable again only after that update). `auto_install` is only for the first-time install.
 
 The GUI looks for a new version on start (in the background, with `git fetch`) and asks whether to update, listing the new changes. **Update Now** saves the settings and the queue, closes the GUI, runs `install\update.bat` in a console window of its own and starts the GUI again when the update has completed (on Linux/macOS it tells you to run `install/update.sh`). **Later** asks again on the next start, **Skip This Version** only once there is a newer version still. While a conversion runs, it asks when the queue has finished. A checkout with commits of its own (a development checkout) or without an upstream branch is never asked. Switch the check off under **Settings → Updates**.
 
@@ -166,6 +169,14 @@ Or use the platform-specific launcher scripts:
 - **Linux:** `./run_gui_on_linux.sh`
 - **macOS:** `./run_gui_on_mac.command`
 
+The launchers start the GUI with the Python of the virtual environment (`.venv`) that the install
+script created, and the GUI runs conversions and trainings with the same Python. uv is not started
+for this, so security software that holds or reports the uv executable does not get in the way.
+Before that they check that the environment's Python starts and can load Qt with WebEngine.
+uv is only used when there is no such `.venv` yet (it then creates or completes it), when `UV_PROJECT_ENVIRONMENT` names another environment, by the install and update
+scripts, which keep the environment up to date, and by the *Update yt-dlp* button. After pulling a new version by hand, run the update script (or
+`uv sync` with all extras, see above) before starting the GUI.
+
 #### Desktop shortcut (Windows)
 
 The installer offers to create Desktop and Start Menu shortcuts for the GUI
@@ -200,10 +211,11 @@ groups onto the pinned icon.
 - **Queue kept between sessions** — The queue is saved while you work and comes back the next time you start the GUI, also after an update. It never starts by itself: press **Start All**.
   - Waiting songs, the song that was running and songs stopped with **Cancel All** come back as waiting songs. Failed songs come back marked as failed: **↻** lets one wait again, and **×** removes it from the list. Finished songs are left out.
   - The menu button (**☰**) next to **Clear** also has **Export Queue…**, which saves the songs that are not finished to a file, and **Import Queue…**, which adds the songs of such a file as waiting songs. A song that already waits in the queue with the same settings is skipped. Both open in the folder of the last export or import.
-  - Per-song settings are kept, API keys and tokens never. An imported file may come from someone else, so it does not set per-song settings that name a program, folder, web address or model, and takes the other settings only with values the per-song settings dialog offers; your own settings apply there.
+  - Per-song settings are kept, API keys and tokens never. An imported file may come from someone else, so it does not set per-song settings that name a program, folder, web address or model or belong to an online service, and takes the other settings only with values the per-song settings dialog offers. Such a file can switch some steps off, but not on: remote speech-to-text and the LLM correction (they send data to an online service with your API key and can cost money), the online lyrics lookup, and the steps that can use a model of your repository or a downloaded one. Your own settings apply to everything that is not taken.
   - The queue is stored in `~/.ultrasinger/queue.json`. A queue file is read up to its 1000th song. If the GUI cannot read the file, or has to leave songs or settings in it out, it first keeps a copy as `queue.json.<date>-<time>.bak`; a file it cannot read starts an empty queue. If even the copy fails, the GUI tells you and saves the queue only once the copy works: it tries again with every change and when it closes.
+- **Note model** — **Manage...** in the Note Models card downloads and deletes a [third-party note model](#downloadable-note-model---note_model), after you agreed to its licence.
 - **Preferences** — Default output folder, LLM/Groq API configuration, the video platform sign-in switch and cookie management.
-- **Model training** — **Train...** next to the Segmentation Model setting trains a [segmentation model](#model-based-note-segmentation---segmentation_model) on your own song library: pick the library, a work folder and the model file and follow the progress; the finished model is set for your conversions automatically. **Train Pitch Context Model** in the same window trains a [pitch context model](#note-pitches-from-their-musical-context---pitch_context) from the data already extracted to the work folder and sets it as Pitch Context Model. Both models learn only from hand-made charts: charts that UltraSinger made are skipped, and a library with too few usable songs is refused (see [Which songs to train on](#which-songs-to-train-on)).
+- **Model training** — **Train...** next to the Segmentation Model setting trains a [segmentation model](#model-based-note-segmentation---segmentation_model) on your own song library: pick the library, a work folder and the model file and follow the progress; the finished model is set for your conversions automatically. **Train...** next to the Pitch Context Model setting opens a window of its own that trains a [pitch context model](#note-pitches-from-their-musical-context---pitch_context) from the data the segmentation training extracted to the work folder and sets it as Pitch Context Model. **Train...** next to the Singing Aligner Models setting trains a [word alignment model for singing](#word-alignment-for-singing---singing_aligner_model) in one language from the same work folder. One training runs at a time. **Train...** next to the Chart Confidence Model only explains how that model is trained (the app cannot make its training data; see [docs/chart-confidence.md](docs/chart-confidence.md)). All of them learn only from hand-made charts: charts that UltraSinger made are skipped, and a library with too few usable songs is refused (see [Which songs to train on](#which-songs-to-train-on)).
 
 > **Note:** The GUI is a native desktop application (Qt). It requires a display and cannot run inside a Docker container. Use the [CLI](#run-cli) for containerized workflows.
 
@@ -294,17 +306,26 @@ _Not all options working now!_
                             Choosing a Whisper model chooses Whisper, unless --transcriber is given too.
     --whisper_align_model   Custom wav2vec2 forced-alignment model from HuggingFace
                             (e.g. --whisper_align_model gigant/romanian-wav2vec2)
+    --singing_aligner_model  Folder with word alignment models fine-tuned on singing, or one such file
+                            (singing_aligner_<language>.npz), made with tools/train_singing_aligner.py (see
+                            docs/singing-aligner.md). They place the words more exactly than the default model,
+                            which knows only speech. No model is shipped. For a language without a file there,
+                            the file of the model repository is used when one is set
+                            (--segmentation_model_repo), else the default model. Not used with
+                            --whisper_align_model.
+    --disable_singing_aligner  Always align the words with the default model.
     --language              Language of the singing (e.g. en, de) for the transcription, the alignment
                             and the hyphenation. Without it the language is detected: by the
                             transcription when it runs (this replaces any earlier guess), else quickly
                             via Whisper tiny (~2-3s). Only when found synced lyrics let the
-                            transcription be skipped (without --remote_stt, or with --remote_stt_provider
-                            gemini, which keeps the local transcription), the language metadata of
-                            a video URL is used instead.
+                            transcription be skipped (without remote speech-to-text of the
+                            OpenAI-compatible provider, which replaces the local transcription), the
+                            language metadata of a video URL is used instead.
                             WARNING: setting this for non-matching songs will degrade
                             alignment quality (e.g. --language en for German songs).
     --whisper_batch_size    Segments processed in parallel. 'auto' (default) scales to GPU VRAM: 16 (~8GB and larger) / 8 (5-7GB) / 4 (smaller). Lower manually if still low on GPU mem: slower, but transcription is UNCHANGED (the safe lever)
     --whisper_compute_type  Change to "int8" to save more GPU mem at a small accuracy cost; use only if lowering the batch size is not enough >> ((default) is "float16" for cuda devices, "int8" for cpu)
+                            With an AMD GPU (ROCm build of PyTorch) Whisper always runs on the CPU with "int8"; the other steps use the GPU.
     --keep_numbers          Numbers will be transcribed as numerics instead of as words
     --vad_onset             VAD (Voice Activity Detection) speech activation threshold (0.0-1.0). Lower
                             values capture more vocal segments including soft/breathy singing.
@@ -355,15 +376,38 @@ _Not all options working now!_
                             melismatic songs with runs and slides. Notes are segmented by pitch stability, then
                             split at word boundaries so each word gets its own note. When lyrics lookup is active,
                             reference lyrics fill remaining placeholder notes. Disabled by default.
-    --pitch_context         off|balanced|strong, default off. With a segmentation model and a pitch context model
+    --note_model            auto|own|repository|sheetsage2|none, default auto. Which model makes the notes. auto takes
+                            the --segmentation_model file, else the model of --segmentation_model_repo, else
+                            SheetSage2 once it is downloaded (see --download_note_model), else none: the notes
+                            made without a model, from the word timing (or with --pitch_notes, from the pitch).
+                            Another choice wins over that order; when it is not set or not downloaded, the
+                            conversion says so and goes on as with auto. When the model cannot be used in the
+                            end (e.g. a repository without one), no other takes its place: the conversion keeps
+                            the notes it has. The models need the separated vocal.
+    --disable_second_pitch  Do not ask SheetSage2 for a second opinion on the note pitches. Enabled by default, but
+                            only runs once SheetSage2 is downloaded, and only on the notes of a segmentation model
+                            (--segmentation_model or --segmentation_model_repo): a note takes the pitch that the
+                            melody SheetSage2 writes down has there, in the octave nearest to the note. Not
+                            freestyle notes, notes the melody hardly covers, songs in which the two agree for less
+                            than half of the note time, and charts with the ptAKF refit (see docs/note-models.md).
+    --download_note_model   Download SheetSage2, a third-party model that writes down the melody of a song (2.8 GB),
+                            and exit. It is licensed CC BY-NC 4.0 (non-commercial use, with attribution): as
+                            long as you have not agreed to that, the option only shows the terms and downloads
+                            nothing, unless --accept_note_model_license is given as well. After a stopped download,
+                            the option goes on where it was. A conversion never downloads it.
+    --accept_note_model_license  The exact name of the licence you agree to, "CC BY-NC 4.0". Only
+                            with --download_note_model; the consent is kept for later downloads.
+    --remove_note_model     Delete the files of SheetSage2, also of an unfinished download, and exit.
+    --pitch_context         off|balanced|strong, default balanced. With a segmentation model and a pitch context model
                             (--pitch_context_model): move single notes by up to two semitones, from the pitch that
                             was sung to the pitch a hand-made chart would write, judged from the note's pitch
                             frames, its neighbour notes and the song's key. balanced moves about one note in eighteen:
                             more notes exactly on the charted pitch, as many within one semitone of it. strong
                             moves about one note in nine: the most exact pitches, a few less within one semitone.
                             The octave of a note stays; freestyle notes and the notes the pitch refinement moved
-                            are never touched. Without a usable model file the conversion says so and goes on
-                            without it.
+                            are never touched. Without a segmentation model or a pitch context model the default
+                            does nothing; when the option is given, the conversion says what is missing and goes
+                            on without the step.
     --pitch_context_model   Path to a trained pitch context model (.npz). Train your own on the hand-made charts of
                             your UltraStar library with tools/train_pitch_context.py (see docs/pitch-context-model.md).
                             No model is shipped. Only used together with --pitch_context balanced or strong. Without
@@ -406,8 +450,9 @@ _Not all options working now!_
                             song is transcribed too (also when synced lyrics were found), and its words
                             check the lines: a line sung far from its time moves there, and a sung part
                             the lyrics lack (incomplete lyrics) gets the transcribed words. Not with
-                            --remote_stt (it runs with --remote_stt_provider gemini, which keeps the
-                            local transcription); turning it off saves the time of the transcription.
+                            --remote_stt --remote_stt_provider openai-compatible (it runs with the
+                            default provider gemini, which keeps the local transcription); turning it
+                            off saves the time of the transcription.
 
     [freestyle detection]
     --disable_freestyle_detection   Chart every note with a pitch. Enabled by default: notes that are sung
@@ -445,10 +490,13 @@ _Not all options working now!_
     --ptakf_refit               (legacy) Explicitly enable the ptAKF chart refit (now the default)
     --disable_ptakf_refit       Disable the ptAKF chart refit (rebuilds note boundaries and pitches from
                                 the game's own pitch detector; enabled by default)
-    --ptakf_refit_min_note_ms   Merge refit notes shorter than this when score-neutral >> ((default) is 100)
+    --ptakf_refit_min_note_ms   Merge refit notes shorter than this into a neighbour when no beat is lost on
+                                Medium (a tone that flutters between two semitones); one that is left is
+                                left out, but for the first note of a syllable (0: keep all)
+                                >> ((default) is 100)
     --ptakf_refit_fill          (legacy) Explicitly enable refit fill (now the default)
     --disable_ptakf_refit_fill  Disable charting sung regions outside all notes (ad-libs, vocalises,
-                                melisma tails; enabled by default when the refit is on)
+                                melisma tails, as freestyle "~" lines; enabled by default when the refit is on)
     --ptakf_refit_fill_min_ms   Minimum uncharted voiced run length before it is filled >> ((default) is 300)
     --disable_score             Skip the score calculation (internal + game score) at the end of the
                                 conversion. Scoring is enabled by default
@@ -487,13 +535,16 @@ _Not all options working now!_
     --llm_retry_max         Maximum retries per text chunk >> ((default) is 3)
 
     [remote speech-to-text]
-    --remote_stt                 Enable remote (cloud) speech-to-text as a Whisper alternative
-                                  for GPU-less machines (disabled by default). Its rough word
-                                  times only place the lines -- the notes are timed locally.
-    --remote_stt_provider        openai-compatible|gemini >> ((default) is openai-compatible)
+    --remote_stt                 Enable remote (cloud) speech-to-text (disabled by default): a service
+                                  writes down the sung lyrics; not asked when synced lyrics align at
+                                  the first attempt.
+                                  The notes are always timed locally.
+    --remote_stt_provider        gemini|openai-compatible >> ((default) is gemini)
                                   gemini: a hosted multimodal model transcribes the sung lyrics
                                   (text only, its lines placed by the words of the local
                                   transcription, which then still runs; its own API key)
+                                  openai-compatible: an "/audio/transcriptions" endpoint that
+                                  replaces the local transcription (useful without a capable GPU)
     --remote_stt_gemini_model    Model id for --remote_stt_provider gemini >> ((default) is gemini-flash-latest)
     --remote_stt_gemini_api_key  API key for --remote_stt_provider gemini, its own key (or set the
                                   ULTRASINGER_REMOTE_STT_GEMINI_API_KEY env var)
@@ -509,6 +560,14 @@ _Not all options working now!_
     --remote_stt_retry_max       Maximum retries >> ((default) is 3)
 
     [output]
+    --title_note            Text added after the song title, e.g. "[confidence on]" or "(live, 1999 tour)":
+                            only in the song folder name, its file names and the chart's #TITLE, so that
+                            conversions of one song with other settings can be told apart. Every lookup
+                            (song database, cover, lyrics, second lyrics database, LLM correction) and the
+                            audio tags keep the title without it. Line breaks are removed. In the folder
+                            and file names the note takes at most 30 characters (#TITLE keeps all of
+                            it). For an UltraStar txt input the chart's title is kept as it is; when
+                            converting an earlier output again, clear or change the note. Off by default
     --format_version        0.3.0|1.0.0|1.1.0|1.2.0 >> ((default) is 1.2.0)
     --linebreak_timing      yass|usdx|after_last_note: when the view changes to the next line >> ((default) is yass)
                             yass: in a pause of 2 s or more the sung line stays 1-2 s after its last note,
@@ -519,6 +578,12 @@ _Not all options working now!_
     --disable_line_splitting  Keep the lines as the lyrics (or the pauses found) give them. Enabled by
                             default: lines are split at pauses of the singing (0.25 s or more) and lines
                             longer than 3 s at their best pause, and repeated lines are split alike
+    --disable_notes_without_lyrics  With a segmentation model: give every note lyrics, as before. Enabled by
+                            default: notes in a gap of the lyrics (an intro vocalise, an ad-lib, a backing
+                            hook) stay without lyrics, as freestyle "~" notes in lines of their own,
+                            instead of pulling the next word onto them seconds early
+    --disable_held_note_joining  Keep a "~" note that repeats the pitch of the note before it without a rest.
+                            Enabled by default: such a note is joined to the note before
     --disable_karaoke       Disable creation of karaoke txt file. Karaoke is enabled by default.
     --create_audio_chunks   Enable creation of audio chunks. Disabled by default.
     --disable_midi          Disable MIDI file creation. MIDI is created by default.
@@ -672,6 +737,18 @@ Example for romanian:
 -i XYZ --whisper_align_model "gigant/romanian-wav2vec2"
 ```
 
+##### Word alignment for singing (`--singing_aligner_model`)
+
+The word times come from an alignment model that was trained on speech. Sung words are held and slurred, and it misplaces some of them. A model that was trained further on singing places them better: on 100 benchmark songs (72 in English, 14 in German) that it was not trained on, 88 % instead of 85 % of the words start within 0.1 s of the hand-made chart, and half as many are more than a second off. 69 songs got better by more than half a point, 8 got worse.
+
+No model is shipped. Train one per language on your own song library (English, German, French, Spanish or Italian; only English and German are measured) with `tools/train_singing_aligner.py` or in the GUI, see [docs/singing-aligner.md](docs/singing-aligner.md). Name the folder that holds the files, or put them into the root of the [model repository](#model-based-note-segmentation---segmentation_model):
+
+```commandline
+-i XYZ --singing_aligner_model D:\Models
+```
+
+It is used by default when there is a model for the language of the song; otherwise the default model aligns the words as before. Switch it off with `--disable_singing_aligner`. GUI: Settings → Transcription → "Singing Aligner".
+
 Without `--language`, Whisper finds the language of the song before it transcribes, in the first 30 s of the vocal track. An instrumental intro is near silence there, and for that Whisper may name a rare language (Norwegian Nynorsk for three songs in English, on a benchmark of 100 vocal tracks). So when the language found is not one of the languages listed above, it is detected again in the first 30 s of singing, and the song is transcribed in the language found there; on the benchmark, this gave English for the three songs and changed no other song.
 
 #### ✍️ Hyphenation
@@ -754,7 +831,7 @@ Separately from a whole-song shift, the pitch tracker occasionally lifts or drop
 
 #### Octave consistency (`--octave_consistency` / `--disable_octave_consistency`, GUI: Settings → Post-Processing → "Octave Consistency")
 
-The stronger octave repair: pitch trackers scatter individual notes *and short runs* into the wrong octave — measured against professional reference charts, generated charts contained about **10× as many jarring octave-size jumps** between adjacent notes (507 vs 47 across 8 songs), which makes passages extremely confusing to sing. `--octave_consistency` keeps every note's pitch class and re-chooses only its octave via dynamic programming over the whole song, balancing melodic smoothness against fidelity to what the tracker detected. The balance is self-limiting: short wrong-octave scatter (roughly 1–3 notes) is folded onto the melody line, while a genuine octave passage of about five notes or more is cheaper to keep — so real octave jumps and wide-range songs survive (validated on the same 8 reference songs: jumps dropped to professional-chart level while octave-sensitive pitch agreement with the references stayed within 1 percentage point). The game score is unaffected because scoring folds octaves. The octave outlier pass before it moves whole phrases (notes joined by small steps) instead of every single note that is an octave or more away from the middle of the song — which pulled a correctly sung run into the low or high end of a wide-range song, or a head-voice note of a singer who sings mostly low, an octave up or down — and only a phrase whose move turns the jump into or out of it into a small step. A single note needs a jump of at least 10 semitones there, so a high note reached by a sixth and left again keeps its octave. A word-based note far from its neighbours goes to the octave nearest the middle of the song, unless that octave is more than 7 semitones from the neighbours: then to the one nearest them, so a note read two octaves too high in a high phrase goes down one octave, not two. By default `--octave_consistency` is applied to the notes of a [segmentation model](#model-based-note-segmentation---segmentation_model) only: for them the outlier pass also compares a note only with the notes up to the next rest, so a part sung an octave higher or lower after a rest keeps its octave; this pass then removes the scattered wrong-octave notes. Measured on 99 benchmark songs: jumps of 10+ semitones that the reference chart does not have went down from 1.16 to 0.36 per 100 notes, while the share of notes in the same octave as the reference stayed within 0.2 points. `--octave_consistency` (GUI: "All notes") applies the pass to word-based notes as well, and `--disable_octave_consistency` (GUI: "Off") to no notes at all — it can flatten a sung leap of a note or two.
+The stronger octave repair: pitch trackers scatter individual notes *and short runs* into the wrong octave — measured against professional reference charts, generated charts contained about **10× as many jarring octave-size jumps** between adjacent notes (507 vs 47 across 8 songs), which makes passages extremely confusing to sing. `--octave_consistency` keeps every note's pitch class and re-chooses only its octave via dynamic programming over the whole song, balancing melodic smoothness against fidelity to what the tracker detected. The balance is self-limiting: short wrong-octave scatter (roughly 1–3 notes) is folded onto the melody line, while a genuine octave passage of about five notes or more is cheaper to keep — so real octave jumps and wide-range songs survive (validated on the same 8 reference songs: jumps dropped to professional-chart level while octave-sensitive pitch agreement with the references stayed within 1 percentage point). The game score is unaffected because scoring folds octaves. The octave outlier pass before it moves whole phrases (notes joined by small steps) instead of every single note that is an octave or more away from the middle of the song — which pulled a correctly sung run into the low or high end of a wide-range song, or a head-voice note of a singer who sings mostly low, an octave up or down — and only a phrase whose move turns the jump into or out of it into a small step. A single note needs a jump of at least 10 semitones there, so a high note reached by a sixth and left again keeps its octave. A word-based note far from its neighbours goes to the octave nearest the middle of the song, unless that octave is more than 7 semitones from the neighbours: then to the one nearest them, so a note read two octaves too high in a high phrase goes down one octave, not two. By default `--octave_consistency` is applied to the notes of a [segmentation model](#model-based-note-segmentation---segmentation_model) only: for them the outlier pass also compares a note only with the notes up to the next rest, so a part sung an octave higher or lower after a rest keeps its octave; this pass then removes the scattered wrong-octave notes. Measured on 99 benchmark songs: jumps of 10+ semitones that the reference chart does not have went down from 1.16 to 0.36 per 100 notes, while the share of notes in the same octave as the reference stayed within 0.2 points. `--octave_consistency` (GUI: "All notes") applies the pass to word-based notes as well, and `--disable_octave_consistency` (GUI: "Off") to no notes at all — it can flatten a sung leap of a note or two. A note of the segmentation model whose pitch two tracks agree on (the pitch track of the stem its pitch comes from held confident pitch in most of it, and the second stem measured it within a semitone, in the same octave) keeps its octave where the singing says so: the outlier pass does not move it, a phrase of mostly such notes is not moved toward the middle of the song, and the consistency pass moves it only for a much smoother melody. On 100 benchmark songs the notes in the octave of the reference rose from 93.9 % to 94.8 % (53 songs up, 15 down; the worst by 5.2 points, a phrase both tracks hear an octave from where the reference writes it), and jumps of 10 semitones or more went from 0.7 % to 1.4 % of the neighbouring notes (the reference charts: 1.1 %). The notes of a held tone keep one octave: notes that follow each other without a rest and were measured at most 2 semitones apart (one tone, or a step within it) all get the same move from where they were measured. The passes choose the octave note by note and phrase by phrase, and sometimes left a long note an octave below the short notes that carry its tone on. On the same 100 songs, 36 such pairs of notes in 21 songs were an octave apart and none is now; the notes in the octave of the reference went from 94.88 % to 94.93 % (10 songs up, 4 down). Keeping every note less than two octaves from where it was measured was tried as well and is not done: it cost 0.16 points of them (9 songs up, 20 down).
 
 ### Sheet Music
 
@@ -831,6 +908,7 @@ When enabled, UltraSinger writes a `ultrasinger_parameter.info` file to the outp
 - LLM correction results and score breakdown
 - Whether a segmentation model was set and actually applied (`--segmentation_model`)
 - Whether the pitch context step ran and how many note pitches it moved (`--pitch_context`)
+- What the second opinion on the note pitches changed, and the credits of the downloadable note model when it was used (`--note_model`)
 
 ```commandline
 -i XYZ --write_settings_info
@@ -845,13 +923,21 @@ When LRCLIB provides **synced (timestamped) lyrics** for a song, UltraSinger use
 - **~2 minutes faster** — the expensive Whisper transcription step is skipped entirely
 - **Automatic language detection** — language is resolved in this order:
   1. `--language` CLI flag (highest priority, manual override)
-  2. Video platform metadata (yt-dlp extracts the video's language automatically; not used with `--remote_stt` unless `--remote_stt_provider gemini`, which keeps the local transcription)
+  2. Video platform metadata (yt-dlp extracts the video's language automatically; not used with remote speech-to-text of the OpenAI-compatible provider, `--remote_stt --remote_stt_provider openai-compatible`, which replaces the local transcription)
   3. Whisper tiny fast-detect (~2-3 seconds)
   4. Full transcription, when the pipeline falls back to it: its detection then replaces 2. and 3.
 
 The pipeline is **enabled by default** and falls back to the standard transcription (Qwen3-ASR or Whisper, see [Transcriber](#-transcriber)) when LRCLIB has no lyrics for the song or they cannot be aligned. Use `--disable_reference_lyrics` to force the transcription path.
 
 **Note lengths:** The alignment often stretches a word over the pause after it, so each word is cut to the part where the pitch tracker hears singing, and a long word is split where the singing pauses. A head voice, a breathy line or a quiet ad-lib often has a pitch confidence of only 0.5–0.9, so it counts as sung from a confidence of 0.5; with the stricter 0.9 used before, such words were cut to a few frames. On 100 benchmark songs with professional reference charts, the share of the reference notes the generated notes cover went from 74.2 % to 79.3 %, and the agreement with the reference rose in 91 of the 100 songs.
+
+**Naming the song:** The song folder, its files and the chart's `#ARTIST` and `#TITLE` are named after the song database (MusicBrainz), which also gives the year, the genres and the cover; a song it does not know keeps the artist and title it was looked up with (from the video or the file name). A live recording keeps a `(Live)` mark, and a cover keeps the cover mark of the video title or the file name (`Title (Somebody Vocal Cover)`, `Title [Cover by Somebody]`, `Title (Cover)`), whether the song database knows the song or not: someone else sings it, and its notes are not those of the song. Both get the video's thumbnail as their cover, and the cover from the song database only when there is no thumbnail. The requests name UltraSinger, its version and a random id of the installation (`UltraSinger/<version>+<id>`, 8 hex digits, kept in the file `instance_id` in the settings folder), as the song database asks of programs; the id tells installations apart and says nothing about the user. The song database answers at most one request per second from one address. All UltraSinger processes on the computer (the GUI with its quality badge, every conversion and every training run) take turns for their requests to it and to its cover archive, at most one request per 1.1 s together; the turn is kept in the file `song_database_turn.lock` in the settings folder (`~/.ultrasinger`). When that file cannot be used (or its lock stays taken for 30 s), the process keeps its own pace, says so once and tries the file again after a minute.
+
+When the song database is busy or rate-limits (HTTP 503, and other server errors such as 500, 502, 504 or 429), the request is tried again every 15 s, for up to 20 minutes per song (at most about 80 tries, far below the one request per second that the song database allows): such errors pass, but can take many minutes, and each try has about the same chance however long the song has waited. For a video whose name a conversion found before (see below; a name that only the quality badge of an earlier version found does not count, since it has no year and no genres), the request is tried for up to 1 minute only, and the remembered name is taken when there is still no answer; so is the cover search for an UltraStar txt without a cover, whose chart is already named. A `Retry-After` of the server makes a pause longer (up to 300 s). The console names the error ("HTTP 503 (busy / rate limited)") and shows each pause, with the number of the next try and the time into the song's lookup at which it is made ("try 10 at 2:15 of up to 20 min"). The cover archive gets 2 s and then 4 s pauses, for up to 15 s for the whole cover search: a song without a cover gets the video's thumbnail. When there is no answer at all (a dropped connection, a silent server), a request that fails at once is tried again after 2, 4, 8, 16 and 32 s; one that fails slowly was already tried again by the client library, and then nothing more is asked. Once a request is given up, the other requests for the song are tried once only, and such failed requests may take at most 90 s per song. When it still gets no answer, the conversion warns "the song could not be looked up" and the song is named as given; for a video, the name that the song database gave the same video before (in a conversion or in the GUI) is taken instead, with its year and genres. These names are kept by video (its site and id) in `song_names.json` in the settings folder, for the last 5000 videos looked up.
+
+**A song is looked up once:** A lookup that got all it asks for (the name, the year, the genres and which releases to ask for the cover, every request answered) is kept with the search it made (artist, title and length of the video), and for 24 hours a lookup of the same video with the same search takes it as it is: the song database is not asked again, only the cover archive for the cover. The GUI looks a video's song up as soon as the video is shown, in the background and with all a conversion needs; its quality badge waits up to 15 s for the song's name only (else it names the song as found before, or as given), while the lookup goes on for as long as a busy song database takes. So a conversion of a video whose song the GUI found less than a day before (also after a restart, or of a queue saved and loaded again) asks the song database nothing. When the song database answers that it does not know the song, that is kept for 24 hours as well: a lookup of the same video with the same search names the song as given and does not ask again; after a day it asks again, since songs are added to the song database all the time. A song database that does not answer, or a lookup that was stopped, says nothing about the song: that is not kept. One UltraSinger process at a time looks up the song of a video: a conversion that starts while the GUI still looks it up waits for the GUI's answer and takes it (for up to about 26 minutes, longer than any lookup takes; then it looks the song up itself; the locks are files in `song_lookups` in the settings folder; the system frees one when its process ends, however it ends). A lookup of the GUI stops before its next request only when the browser shows another video or a page without one, the video was not queued, and the song is not named yet; a lookup still running when the GUI is closed ends with it, and the conversion then looks the song up itself.
+
+A video title "Title - Artist" without artist and track metadata on the artist's own channel (named exactly after the part after the dash, apart from case, spaces and the additions that channel names often carry, and not after the part before it or one of its artists; a one-word channel name in capitals only, as curators use, needs that part in capitals as well) is read as artist "Artist" and title "Title", for the lookup and for a song named as given.
 
 **Finding the lyrics:** UltraSinger searches LRCLIB by artist and title. Titles taken from a video often carry additions like `(Official Video)`, `- US Version`, `- Live Performance`, `[HD]` or `feat. …`; when nothing is found with them, the search is repeated without them. Other parts of a title, like `(Part 2)`, are kept, since they can tell two songs apart. When still nothing is found and the title has a description of the video after a dash (`Title - Singer Name live in the studio`: at least three words, without a part or volume number and without another dash, which would rather make a medley), the search is repeated with the title before the dash. A part number may be written in many ways: `Title - I`, `Title, Part I`, `Title (Pt. 1)` and `Title Part One` all name the same part, and a title that ends with one is also searched on LRCLIB without it, to find that part under another name. Last, LRCLIB is searched with the title before the dash whatever follows it (`Title - Chapter 2`), but then only a version at most 5 s off the length of the audio is taken: `Title - Part 2` can be another song than `Title`, of another length. The song database is searched the same way. A found song is only used when its artist and its title match (also in the other order, for video titles that name the song first). When LRCLIB has several versions of the song (album, single, live), the one closest in length to the audio is taken, since versions of a different length often differ in their lyrics too. Of the versions about as close as that one (up to 5 s further off), one with synced lyrics is preferred. Apart from that last search, the length never rules a version out: when none has the length of the audio, the closest one is still used.
 
@@ -861,7 +947,7 @@ The pipeline is **enabled by default** and falls back to the standard transcript
 
 **A second lyrics database:** When LRCLIB has no lyrics of the song (and does not know it as instrumental), far too few for the length of the audio (fewer than 20 words per minute: some songs there have a few lines of each chorus only, for the whole song), or only plain ones, the lyrics database of the music service at music.163.com is searched as well, by artist and title (and again without the additions to the title, and without a cover or stripped mark). It has synced lyrics of many songs; only a version whose artist and title match is taken, the one closest in length to the audio, and its credit lines (writers, producers, players) are left out. Its lyrics are used when LRCLIB has none, and instead of far too few only when they have at least 1.5 times their words and are of a recording of about the length of the audio. Instead of plain lyrics, only its synced lyrics are used, when they are the same text and of the same recording: they have at least 75 % of the words of the plain ones (in a sure pair, see below), and their version is not much longer or shorter than the audio (than the version of the plain lyrics, when the length of the audio is not known) and at most 5 s further off its length than the plain ones (as among the versions on LRCLIB, plain lyrics of the length of the audio beat synced ones of another version). When the version closest in length does not fit, the next ones are looked at. Of 30 songs that both databases have, its text had at least 78 % of the words of LRCLIB's in all but one (median: 95 %), the text of another song never more than 6 %. The console and the settings info file name where the lyrics come from. Its synced lyrics are checked and aligned like those of LRCLIB.
 
-It is also asked when the lyrics of LRCLIB have few of the words a transcription hears (another song under the same name, a few lines of the song only): of a transcription of at least 30 words, fewer than 40 % in a sure pair with a word of the lyrics (two words in a row that both have). Its lyrics then replace them when they have at least 25 percentage points more of these words; a transcription that misheard the song has few words of any lyrics, and the lyrics of LRCLIB are kept. In place of plain lyrics, the text of its lyrics is taken (placed by the words of the transcription). Lyrics in languages written without spaces are not compared. On a benchmark of 89 songs, the lyrics of the song had at least half of the transcribed words in all but a few songs (median: 86 %), the lyrics of another song in the same language never more than 8 %. The transcription runs for this anyway: it checks the times of synced lyrics and places the lines of plain ones (synced lyrics are not compared with --disable_synced_lyrics_check or --remote_stt, as they are not checked then; with `--remote_stt_provider gemini` the transcription runs and compares them, unless the check is turned off). The settings info file names both shares ("Lyrics heard").
+It is also asked when the lyrics of LRCLIB have few of the words a transcription hears (another song under the same name, a few lines of the song only): of a transcription of at least 30 words, fewer than 40 % in a sure pair with a word of the lyrics (two words in a row that both have). Its lyrics then replace them when they have at least 25 percentage points more of these words; a transcription that misheard the song has few words of any lyrics, and the lyrics of LRCLIB are kept. In place of plain lyrics, the text of its lyrics is taken (placed by the words of the transcription). Lyrics in languages written without spaces are not compared. On a benchmark of 89 songs, the lyrics of the song had at least half of the transcribed words in all but a few songs (median: 86 %), the lyrics of another song in the same language never more than 8 %. The transcription runs for this anyway: it checks the times of synced lyrics and places the lines of plain ones (synced lyrics are not compared with --disable_synced_lyrics_check or with remote speech-to-text of the OpenAI-compatible provider, as they are not checked then; with the default provider `gemini` the transcription runs and compares them, unless the check is turned off). The settings info file names both shares ("Lyrics heard").
 
 **Lyrics in another language are ignored:** LRCLIB sometimes returns another language version of a song (e.g. the English lyrics of a song sung in German). UltraSinger identifies the language of the found lyrics text and ignores them when it clearly differs from a reliably known sung language — set with `--language`, detected by the full transcription, or detected by the fast detection with at least 80 % confidence. Video platform metadata alone does not count, since it reflects upload settings and is often a default. When the language comes from the metadata or from a less certain detection, the lyrics are kept (and used for the alignment) and a note suggests setting `--language`.
 
@@ -871,15 +957,38 @@ It is also asked when the lyrics of LRCLIB have few of the words a transcription
 
 **Placing the lines:** The words are placed with wav2vec2 forced alignment over the whole vocal track, and the LRC times of the lines check the result. Four alignments are made: with the model run over the whole song or over 30-s pieces, each with two ways of ending the path after the last word. The one with the most lines at their LRC times is used. A line that lands in a poor place moves to a clearly better place near its LRC time, and lines at the end that the recording does not have (lyrics of a longer version) are left out. On a benchmark of 89 songs, the share of words that start more than 1 s off went from 6.5 % to 4.9 %. When the free GPU memory does not hold the run over the whole song at once (about 2 GB for each 100 s of audio with the English model; it is measured on 40 s of the song first), or the memory runs out, the 30-s pieces are used alone. On Windows such a run would not run out of memory but go on in the shared system memory, many times slower and taking the memory from the rest of the system.
 
-**Checking synced lyrics by a transcription:** Synced lyrics on LRCLIB are made by hand and can be wrong: a line at the wrong time, a chorus written where the singer sings something else, or only part of the song (some songs have only the chorus, at times that do not fit). The forced alignment puts every word somewhere, also onto whatever is sung there instead. So the song is also transcribed (Qwen3-ASR or Whisper, see [Transcriber](#-transcriber); this takes about half a minute on a GPU, several minutes on the CPU), and its words check the lines. A line is confirmed where the transcription heard two of its words in a row; with at least 5 confirmed lines, their median offset to the LRC times is the common offset. A confirmed line more than 5 s off its LRC time (after this offset) moves to where it is sung, and a line without such words that then stands out of order is spread anew between the confirmed lines around it. Passages of the transcription that the lyrics do not have are sung with the transcribed words, as for plain lyrics (below), and lines whose time falls into such a passage and that it does not have are left out. On the benchmark (89 songs), the share of words that start more than 1 s off went from 4.9 % to 4.4 % (more than 3 s off: from 3.1 % to 2.5 %); 11 songs got better, 3 worse (by at most 1.5 points). With fewer confirmed lines (another language than the transcriber's, a song the transcription hears badly), the lyrics keep their own times. The settings info file tells what the check changed. Turn it off with `--disable_synced_lyrics_check` (GUI: Settings → "Check Synced Lyrics") to save the time of the transcription; with remote speech-to-text (`--remote_stt`) it does not run (it does with `--remote_stt_provider gemini`, see below).
+**Checking synced lyrics by a transcription:** Synced lyrics on LRCLIB are made by hand and can be wrong: a line at the wrong time, a chorus written where the singer sings something else, or only part of the song (some songs have only the chorus, at times that do not fit). The forced alignment puts every word somewhere, also onto whatever is sung there instead. So the song is also transcribed (Qwen3-ASR or Whisper, see [Transcriber](#-transcriber); this takes about half a minute on a GPU, several minutes on the CPU), and its words check the lines. A line is confirmed where the transcription heard two of its words in a row; with at least 5 confirmed lines, their median offset to the LRC times is the common offset. A confirmed line more than 5 s off its LRC time (after this offset) moves to where it is sung when at least two of its own words are in such pairs (a lone word heard by chance, such as an "I" right before a line that begins with "I", once moved a correct line 8 s; on 96 benchmark songs this took the words more than 1 s off from 3.4 % to 3.2 %), and a line without such words that then stands out of order is spread anew between the confirmed lines around it. Passages of the transcription that the lyrics do not have are sung with the transcribed words, as for plain lyrics (below), and lines whose time falls into such a passage and that it does not have are left out. Lines that are not sung where the alignment puts them are handled by two more rules, for synced and for plain lyrics (see *Lines that are not sung there* below). On the benchmark (89 songs), the share of words that start more than 1 s off went from 4.9 % to 4.4 % (more than 3 s off: from 3.1 % to 2.5 %); 11 songs got better, 3 worse (by at most 1.5 points). With fewer confirmed lines (another language than the transcriber's, a song the transcription hears badly), the lyrics keep their own times. The settings info file tells what the check changed. Turn it off with `--disable_synced_lyrics_check` (GUI: Settings → "Check Synced Lyrics") to save the time of the transcription; with remote speech-to-text of the OpenAI-compatible provider (`--remote_stt --remote_stt_provider openai-compatible`) it does not run (it does with the default provider `gemini`, see below).
 
-**Plain lyrics** from LRCLIB (without timestamps) make the notes when no synced lyrics were found or the synced ones could not be aligned. Their lines are read as above, and each one becomes a line of the chart (split further where the singer pauses, see [Line Splitting](#line-splitting)). The words of the transcription give the lines their times: a line starts where the transcription heard the first of its words (counted back by the words before it in the line), and lines without a heard word are spread between the others by their number of words. When at least half of the lines (and at least 8) get a time this way, the lines are placed as synced lyrics are. Otherwise all lines are placed on one path over the whole vocal track; that is also the case when the transcription was skipped for synced lyrics found before it (and did not run to check them). With remote speech-to-text (`--remote_stt`) of the OpenAI-compatible provider, which replaces the transcription, the words the remote service heard give the lines their times in the same way; the hosted model (`--remote_stt_provider gemini`) gives no word times, so the transcription runs and its words place the lines. On the benchmark, with the LRC lines without their times as plain lyrics, the share of words that start more than 1 s off went from 6.5 % to 4.8 % with the words of a local transcription, and to 5.0 % with those of remote speech-to-text. The settings info file (`--write_settings_info`) tells which way the lines were placed. Only when the plain lyrics cannot be aligned either do the words come from remote speech-to-text (`--remote_stt`) or the transcription. When the transcription runs, the plain lyrics also **post-correct** its words by comparing them against the verified lyrics text, improving recall by ~5 percentage points.
+**Plain lyrics** from LRCLIB (without timestamps) make the notes when no synced lyrics were found or the synced ones could not be aligned. Their lines are read as above, and each one becomes a line of the chart (split further where the singer pauses, see [Line Splitting](#line-splitting)). The words of the transcription give the lines their times: a line starts where the transcription heard the first of its words (counted back by the words before it in the line), and lines without a heard word are spread between the others by their number of words. When at least half of the lines (and at least 8) get a time this way, the lines are placed as synced lyrics are. Otherwise all lines are placed on one path over the whole vocal track; that is also the case when the transcription was skipped for synced lyrics found before it (and did not run to check them). With remote speech-to-text of the OpenAI-compatible provider (`--remote_stt --remote_stt_provider openai-compatible`), which replaces the transcription, the words the remote service heard give the lines their times in the same way; the hosted model (`--remote_stt_provider gemini`, the default) gives no word times, so the transcription runs and its words place the lines. On the benchmark, with the LRC lines without their times as plain lyrics, the share of words that start more than 1 s off went from 6.5 % to 4.8 % with the words of a local transcription, and to 5.0 % with those of remote speech-to-text. The settings info file (`--write_settings_info`) tells which way the lines were placed. Only when the plain lyrics cannot be aligned either do the words come from remote speech-to-text (`--remote_stt`) or the transcription. When the transcription runs, the plain lyrics also **post-correct** its words by comparing them against the verified lyrics text, improving recall by ~5 percentage points.
+
+**Lines that are not sung there:** The forced alignment places every line it is given. Lyrics often have lines that the recording does not have at that place: the lyrics of the studio version for a live recording, a chorus written out more often than it is sung, a part that is sung twice and written once. Such a line is squeezed into the few frames left between its neighbours (four words on two notes), put onto whatever is sung there instead, or its few words are stretched over it (five words over half a minute), and what is sung gets the wrong text. With the words of a transcription (the one that checks synced lyrics, or the one that places plain lyrics), these rules follow the alignment:
+
+- *A line that is not heard is left out.* The words of a line that are heard are those the transcription has, in the same order, from a second before the line to a second after it. Of synced lyrics, a line of which no word is heard is left out only when it was squeezed in: at least two words at more than 6 words per second (a fast line that is sung, such as rap, is heard and stays). Its LRC time places a slower line that the transcriber missed. On 91 benchmark songs with hand-made charts, 2 of the 294 words of such squeezed lines stood within 1 s of where the chart has them (of the lines at 4 to 6 words per second: 24 of 151 words, and of all lines without a heard word 31 %, so these stay); 60 lines in 13 songs were left out. The lines of plain lyrics have no times of their own (they get them from the transcribed words), so nothing but the path places a line that is not heard: it is left out at any pace, and so is a line of five or more words of which only one is heard (a common word is heard somewhere in a long line by chance). In the two benchmark songs with such lines, 4 of their 224 words stood within 1 s of the chart (of the words of the other lines in the three benchmark songs with plain lyrics: 75 %), and leaving them out took the words at a wrong place from 382 to 161, while 226 of the 227 at the right place stayed. The other lines are placed again without the squeezed lines, which took their frames from them (the other lines that are left out leave them where they are), and the notes there stay as notes without lyrics (with a [segmentation model](#model-based-note-segmentation---segmentation_model)).
+- *A stretched word ends where something else is heard.* Where a word takes more than 2 s (up to the next word of its line) and the transcription heard three or more words in a row there that are none of the line's words, the word ends where they start, and a word that starts among them is left out. When at least 60 % of these heard words are words of the lyrics as they follow each other there (a part of the lyrics sung once more than written), they are sung with the transcribed words, as the passages without lyrics are; anything else that was heard gets no words (the transcription shows that the stretched word is not what is sung there, not reliably what is), and its notes stay without lyrics (with a [segmentation model](#model-based-note-segmentation---segmentation_model); without one, no notes are charted there). On the 91 songs this ended 26 words in 15 songs; 39 words were sung from the transcription, 33 of them within 1 s of the same word in the hand-made chart (with the words of every such passage: 64 of 152).
+
+Over the whole conversion of 100 benchmark songs, the words that start more than 1 s from the same word of the hand-made chart went from 3.4 % to 2.9 % (fewer in 12 songs, more in none), and the word starts within 0.1 s of it from 84.6 % to 85.1 % (13 songs up, 1 down). 60 squeezed lines in 13 songs and 56 lines of plain lyrics in 2 songs were left out, and 23 words in 11 songs ended early. As notes without lyrics are not scored, 0.4 points less of the reference notes' time is charted with scored notes (in the two songs with plain lyrics, where about half of the lines were not heard, 20.6 and 6.6 points less).
+
+Both need a transcription that could check the lyrics (at least 5 confirmed lines of synced lyrics; plain lyrics placed line by line), and words to compare (not in Japanese and Chinese, where every character is aligned as a word). `--disable_synced_lyrics_check` turns them off for synced lyrics only: plain lyrics placed line by line still use the words that place them. With remote speech-to-text of the OpenAI-compatible provider these are the words the remote service heard: they place the lines and can leave out a line that is not heard, but they time no word of the chart: no stretched word ends at them, and the passages without lyrics are only sung with the transcribed words when these come from the local transcription.
 
 **Words sung on a held vowel:** A singer often changes the word on a held note: "your" for a moment, then "eyes" held for seconds on the same vowel. The alignment listens for the letters of the words and keeps such a note with the first word, so the next word starts only at its end. After the lyrics are placed, a phoneme recognizer (wav2vec2, many languages) aligns the sounds of the words of each line, as eSpeak NG spells them, accepting vowels that a singer colors differently. A word whose sounds clearly start at least 0.25 s earlier, inside the word before, starts there: the notes of the word before from that time on become its notes. On 100 benchmark songs with hand-made charts in five languages, 202 of the 233 word starts it moved came closer to the reference chart, and the share of them within 0.25 s of it went from 24 % to 87 %; over whole songs, the median share of word starts within 0.1 s of the reference rose from 83.2 % to 84.6 % (61 songs better, 4 worse). It needs the separated vocal and downloads the phoneme model (about 1.3 GB) on first use; languages without phonemes are left as they are. Turn it off with `--disable_phoneme_word_starts` (GUI: Settings → "Phoneme Word Starts").
 
-**Word starts the transcription heard:** The alignment puts every word of the lyrics somewhere along one path of their letters, and on a held note the letters fit about as well anywhere, so a word often starts late there. The transcription that checks the lyrics hears each word by itself, and the notes of a [segmentation model](#model-based-note-segmentation---segmentation_model) tell where a sound begins. Where the alignment starts a word at a time at which no note of the model begins, and the transcription heard the same word start 0.1 to 3 seconds from there at a time at which one does, the word starts there, and the lyrics placement puts it onto that note. A word with a note at both starts stays where the alignment put it: there the alignment is right about as often as the transcription. On 100 songs with hand-made reference charts about one word in ninety starts elsewhere with it, and the share of words that start within 100 ms of the reference rises by 0.4 points (it rises in 40 songs and falls a little in 5); songs with many vocal runs gain the most (+0.5, none of them loses). It needs a segmentation model, found lyrics and the words of the transcription (there are none when the transcription is skipped: with `--remote_stt` (not with `--remote_stt_provider gemini`), or with `--disable_synced_lyrics_check` for synced lyrics that were found before it). Turn it off with `--disable_heard_word_starts` (GUI: Settings → "Heard Word Starts").
+**Word starts the transcription heard:** The alignment puts every word of the lyrics somewhere along one path of their letters, and on a held note the letters fit about as well anywhere, so a word often starts late there. The transcription that checks the lyrics hears each word by itself, and the notes of a [segmentation model](#model-based-note-segmentation---segmentation_model) tell where a sound begins. Where the alignment starts a word at a time at which no note of the model begins, and the transcription heard the same word start 0.1 to 3 seconds from there at a time at which one does, the word starts there, and the lyrics placement puts it onto that note. A word with a note at both starts stays where the alignment put it: there the alignment is right about as often as the transcription. On 100 songs with hand-made reference charts about one word in ninety starts elsewhere with it, and the share of words that start within 100 ms of the reference rises by 0.4 points (it rises in 40 songs and falls a little in 5); songs with many vocal runs gain the most (+0.5, none of them loses). It needs a segmentation model, found lyrics and the words of the transcription (there are none when the transcription is skipped: with `--remote_stt --remote_stt_provider openai-compatible` (not with the default provider `gemini`), or with `--disable_synced_lyrics_check` for synced lyrics that were found before it). Turn it off with `--disable_heard_word_starts` (GUI: Settings → "Heard Word Starts").
+
+**The first word of a line:** In drawn-out singing the alignment often stretches the first word of a line back over the held end of the line before, so the word shows on the note that still holds the last word of that line. The first word of a line now starts at most 0.5 s before the line's time in the synced lyrics (after their common offset): a line that starts earlier is aligned again from there on, within its own end, and kept there unless its letters then fit the singing clearly worse. On 96 benchmark songs the share of the aligned words more than 1 s off fell from 3.9 % to 3.4 %, that of the first words of lines more than 0.5 s early from 8.2 % to 4.4 %, and the words within 0.1 s of the reference rose from 77.8 % to 78.3 % (46 songs up, 13 down, the worst by 4.5 points). Placing all repeats of a line alike (the pattern of word starts that the audio of all repeats fits best laid onto each of them) was tried as well and measured about the same as without, so it is not done.
 
 The GUI's quality badge shows LRCLIB lyrics availability (✅ Synced lyrics / ⚠️ Plain lyrics only / 📝 No lyrics) so you can see at a glance whether the reference-lyrics-first pipeline will be used. It searches as a conversion of the video does: with the artist and title that the conversion takes from the video and looks up in the song database, and with the length of the video.
+
+### Title Note
+
+To convert the same song several times with different settings and tell the charts apart in the game's song selection, or to note details of a live performance, add a **title note**: a short text that is put after the title, with one space between.
+
+```commandline
+-i "Artist - Title.mp3" --title_note "[confidence on]"
+```
+
+makes the folder `Artist - Title [confidence on]` with the files `Artist - Title [confidence on].txt`, `.mp3`, ` [CO].jpg` and so on, and the chart's header `#TITLE:Title [confidence on]` (also for a link). The re-pitch of an UltraStar txt puts the note into the folder name, the name of the new txt and its `#TITLE`; the audio and the other files keep the names the chart refers to. For an UltraStar txt input the chart's title is kept as it is and gets the note once ("Song (Live)" with the note "(Live)" becomes "Song (Live) (Live)"); when converting an earlier output again, clear or change the note, or it is added a second time. A long name is shortened before the note, so the note stays whole; a note takes at most 30 characters of the folder and file names (the folder name has at most 60), a longer one is cut there; `#TITLE` keeps the whole note. Nothing else changes: the song database and cover lookup, the lyrics lookups and your lyrics sources, the second lyrics database and the LLM correction all get the title without the note (remote speech-to-text gets no title), and so do the metadata tags written into the audio files and the sheet music. Line breaks in the note are removed. The settings info file has a line `Title note:`.
+
+- **In the GUI:** the settings of a song in the queue (the gear on its row) have the field **Title Note** at the top. It belongs to that song only (a note in the global settings is never used), and a saved queue file keeps it.
 
 ### Your Own Lyrics
 
@@ -1039,7 +1148,14 @@ UltraSinger.py -i song.mp3 --llm_correct --llm_api_base_url https://api.groq.com
 
 #### Remote Speech-to-Text (`--remote_stt`)
 
-Sends the song's audio to an external OpenAI-compatible speech-to-text API (e.g. Groq's Whisper endpoint) instead of running local Whisper transcription. This is meant for machines without a capable GPU, where local Whisper large-v2 can take several minutes per song.
+A service on the internet writes down the sung lyrics. It is **off by default**. When synced lyrics (found or your own) align at the first attempt, it is not asked and no audio is sent. Otherwise the separated vocal track (the whole song when the vocals are not separated) is sent: by the hosted multimodal model only when no found lyrics could be aligned, by the OpenAI-compatible endpoint whenever synced lyrics do not align at the first attempt, also when plain lyrics then make the notes (its words place their lines). Synced lyrics that align only later (after the local transcription corrected the song's language) still make the notes, but the audio may already have been sent then. There are two kinds of provider:
+
+* **The hosted multimodal model** (`--remote_stt_provider gemini`, **the default**): best results in our tests, see [below](#hosted-multimodal-model). To use it, switch remote speech-to-text on and give its API key (an API key for the provider's Generative Language API): `--remote_stt --remote_stt_gemini_api_key <key>`, or the environment variable `ULTRASINGER_REMOTE_STT_GEMINI_API_KEY`.
+* **An OpenAI-compatible endpoint** (`--remote_stt_provider openai-compatible`), described first below: it replaces the local transcription, for computers without a capable GPU.
+
+In the GUI: Settings → **Remote Speech-to-Text**. The hosted multimodal model is preselected, so switching it on and entering the API Key is enough; the **?** at the top right of the card explains the providers and our measurements. A saved choice of provider stays as it is. A run with remote speech-to-text on but without a key for the chosen provider says which key is missing and goes on with the local transcription. On the command line, `--remote_stt` without `--remote_stt_provider`, without a key of the hosted model but with one of the OpenAI-compatible endpoint (`--remote_stt_api_key` or `ULTRASINGER_REMOTE_STT_API_KEY`) keeps using that endpoint, as before the default changed, and says so at the start; name the provider to choose explicitly.
+
+**The OpenAI-compatible endpoint** sends the song's audio to an external OpenAI-compatible speech-to-text API (e.g. a hosted Whisper endpoint) instead of running local Whisper transcription. This is meant for machines without a capable GPU, where local Whisper large-v2 can take several minutes per song.
 
 **Text and rough times; the notes are timed locally.** The remote service supplies the transcript *text* and, when it returns them, the rough times of its words and segments. The notes never take these times: the words are placed afterward by the same local wav2vec2 CTC forced-alignment model the reference-lyrics-first pipeline already uses for LRCLIB plain-text lyrics. This matters because prior testing (see the Groq API evaluation in project history) showed remote Whisper timestamps are roughly 3x worse than local wav2vec2 alignment. The remote times only tell that alignment where each line is sung: each remote segment becomes a line, and the remote words give the lines their times as the words of a local transcription give them to plain lyrics (see *Plain lyrics* above) — the lines of the remote text, and those of LRCLIB plain lyrics. On the benchmark of 89 songs, the share of words that start more than 1 s off went from 5.5 % to 3.7 % for the remote text, and from 6.5 % to 5.0 % for plain lyrics. A service that does not return times is asked for the text alone, which is then placed on one path over the whole song.
 
@@ -1049,7 +1165,7 @@ Sends the song's audio to an external OpenAI-compatible speech-to-text API (e.g.
 3. **Remote STT text + local alignment** (only if enabled and no LRCLIB lyrics were found or could be aligned)
 4. Local transcription, Qwen3-ASR or Whisper (default fallback, and still the default when remote STT is disabled)
 
-With remote STT enabled, the local transcription is skipped: it only runs when none of the sources above could be aligned. The remote service is asked once per song, when no synced lyrics made the notes (also when synced lyrics were found but could not be aligned); when synced lyrics make the notes, no audio is sent.
+With this provider, the local transcription is skipped: it only runs when none of the sources above could be aligned. The remote service is asked once per song, when synced lyrics did not make the notes at the first attempt (also when synced lyrics were found but could not be aligned); when synced lyrics align at the first attempt, no audio is sent. Synced lyrics that align only later (after the local transcription corrected the language) still make the notes, but the audio was sent before.
 
 Any remote STT failure (network error, timeout, auth error, oversized file, empty response) fails open to the local transcription — a conversion never aborts because of it.
 
@@ -1058,6 +1174,7 @@ Any remote STT failure (network error, timeout, auth error, oversized file, empt
 **Cost/size note:** the audio is uploaded as 16 kHz mono FLAC (about 1 MB per minute of song). Most OpenAI-compatible providers cap uploads around 25 MB; UltraSinger checks the file size before uploading and falls back to local Whisper if it's too large rather than attempting to chunk it.
 
 Related flags:
+* `--remote_stt_provider` -- `gemini` (default) or `openai-compatible`; the flags below up to the model are those of `openai-compatible`
 * `--remote_stt_api_base_url` -- Base URL of the API (default: `https://api.groq.com/openai/v1`)
 * `--remote_stt_api_key` -- API key (can also be set via `ULTRASINGER_REMOTE_STT_API_KEY` environment variable)
 * `--remote_stt_model` -- Model name (default: `whisper-large-v3`)
@@ -1072,20 +1189,22 @@ users who would otherwise want to skip a multi-minute local Whisper fallback. Th
 console and recorded in the `ultrasinger_parameter.info` file (if `--write_settings_info` is enabled).
 
 ```bash
-# With Groq (reference provider, whisper-large-v3)
-UltraSinger.py -i song.mp3 --remote_stt \
+# With a hosted Whisper endpoint (the reference provider, whisper-large-v3)
+UltraSinger.py -i song.mp3 --remote_stt --remote_stt_provider openai-compatible \
   --remote_stt_api_base_url https://api.groq.com/openai/v1 \
   --remote_stt_api_key gsk_xxx \
   --remote_stt_model whisper-large-v3
 
 # API key via environment variable
 export ULTRASINGER_REMOTE_STT_API_KEY=gsk_xxx
-UltraSinger.py -i song.mp3 --remote_stt
+UltraSinger.py -i song.mp3 --remote_stt --remote_stt_provider openai-compatible
 ```
 
-**A hosted multimodal model as the provider (`--remote_stt_provider gemini`).** Instead of an OpenAI-compatible endpoint, the vocals can go to a hosted multimodal model (Generative Language API, model `--remote_stt_gemini_model`, default `gemini-flash-latest`), which is asked for the sung lyrics verbatim, one sung line per line (lines that are only a section label, a description or an instrument, such as `[Verse 1]`, `(Chorus x2)` or `(Guitar solo)`, are dropped; sung backing vocals in parentheses stay). On 100 benchmark songs (vocal stems, word error rate against the lyrics of hand-made charts) it heard the lyrics clearly better than the local transcriber: 21.3 % against 26.9 % pooled, 12.6 % against 31.3 % for German songs. It returns no times at all, so with this provider remote speech-to-text works differently:
+<a id="hosted-multimodal-model"></a>
 
-* The local transcription runs as without `--remote_stt`: synced lyrics are checked by it, the lines of plain lyrics are placed by its words, and nothing is sent when found lyrics make the notes.
+**The hosted multimodal model (`--remote_stt_provider gemini`, the default).** Instead of an OpenAI-compatible endpoint, the vocals can go to a hosted multimodal model (Generative Language API, model `--remote_stt_gemini_model`, default `gemini-flash-latest`), which is asked for the sung lyrics verbatim, one sung line per line (lines that are only a section label, a description or an instrument, such as `[Verse 1]`, `(Chorus x2)` or `(Guitar solo)`, are dropped; sung backing vocals in parentheses stay). On 100 benchmark songs (vocal stems, word error rate against the lyrics of hand-made charts) it heard the lyrics clearly better than the local transcriber: 21.3 % against 26.9 % pooled, 12.6 % against 31.3 % for German songs. On the chart benchmark of 100 songs with the lyrics lookup off, the lyrics agreed 5.3 points better with it, 6.0 points more words were found and word starts were 2 points better; the notes stayed the same. It returns no times at all, so with this provider remote speech-to-text works differently:
+
+* The local transcription runs as without `--remote_stt`: synced lyrics are checked by it, the lines of plain lyrics are placed by its words, and nothing is sent when found lyrics align at the first attempt (found lyrics that align only after the local transcription corrected the language may come after the model was asked).
 * Only when no found lyrics could be aligned is the model asked; its text then replaces the text of the local transcription, each line it wrote is a line of the chart, and the words of the local transcription place these lines (the words themselves are placed by the local alignment, as always).
 * An answer the provider stops (its filter for reproduced lyrics, `RECITATION`, or its safety filter), an empty answer, an exhausted quota (HTTP 429) or used-up prepaid credit (HTTP 402), and any other HTTP error print one line and keep the local transcription. HTTP 429 and 503 ("overloaded") are tried again with the retry settings above, waiting as long as the provider asks; not when its answer names a daily quota or a quota of zero, or asks for a wait of more than 300 s (another try could not help then).
 * The audio goes inline as 16 kHz mono FLAC. A request takes about 20 MB; a longer recording (more than roughly a quarter of an hour) is sent in pieces of at most six minutes, each cut at the quietest moment of the 20 s before that length, and the transcription fails when one piece fails.
@@ -1094,7 +1213,9 @@ UltraSinger.py -i song.mp3 --remote_stt
 **Privacy note:** with this provider too, the song's vocals leave your machine (when the model is asked); review the provider's terms on how it uses uploaded data.
 
 ```bash
-UltraSinger.py -i song.mp3 --remote_stt --remote_stt_provider gemini
+# the default provider; its key can also be given with --remote_stt_gemini_api_key
+export ULTRASINGER_REMOTE_STT_GEMINI_API_KEY=xxx
+UltraSinger.py -i song.mp3 --remote_stt
 ```
 
 #### Syllable-Level Note Splitting (`--syllable_split`)
@@ -1127,6 +1248,10 @@ Notes are segmented by pitch stability (sustained pitch changes of 2+ semitones 
 
 Instead of deriving notes from the word timing, a small neural network predicts directly on the separated vocal where notes start, how long they are, and which passages are charted at all (e.g. spoken parts become freestyle, background vocals are left out). The lyrics from the usual sources (synced lyrics or Whisper, with forced alignment) are then split into syllables and placed onto these notes; syllables held over several notes get `~` continuations, and syllables without a note of their own join a neighbouring note of the same line. A freestyle passage (spoken, shouted, screamed) is one stretch for the network, however many words it has; it is cut at the starts of its words, so every word shows when it is said instead of a whole line in one long note.
 
+The network also finds notes that the lyrics have no words for: an intro vocalise, an ad-lib, a hook of the backing vocals that the separation leaves in the vocal stem. Such notes in a gap of the lyrics (at least 0.3 s after the end of the word before and 0.5 s before the next one, and only after the end of a word) may stay without lyrics; a syllable that has no note of its own and would stand right before them goes to the note after them, so they never cut a word in two. They become freestyle `~` notes in lines of their own (a long run of them is split at its pauses and into lines of at most 3 s), which the games show but do not score, instead of the next word being pulled onto the first of them, seconds early, and held on as `~` over the rest (a page with the first word of the song and thirty `~` notes before the song's first line). A run of them costs the placement as much as a word placed 1.2 s off its time (and 50 ms per note), so notes near a word keep it. On 100 benchmark songs the syllables placed more than 1 s before their aligned time fell from 82 to 32; as the notes without lyrics are not scored, the agreement with the reference notes fell by 1.0 point (in the song with the most such notes by 11.8; the benchmark run with all changes of this version, 98 songs). Turn it off with `--disable_notes_without_lyrics` (GUI: Settings → "Notes Without Lyrics").
+
+A `~` note that repeats the pitch of the note before it without a rest only cuts one sung tone in two; hand-made charts write a `~` there for 1 % of their `~` notes, generated charts did so for a quarter. Such notes are joined to the note before (this holds for all notes, not only those of a model). On the benchmark run with all changes of this version (98 songs) such `~` notes fell from 26.7 % to 0.7 % of the `~` notes, but 2.1 points fewer note starts of the reference have a note start within 0.1 s (where the reference starts a syllable, the lyrics placement had held the word before on). Turn it off with `--disable_held_note_joining` (GUI: Settings → "Join Same-Pitch Holds").
+
 No model is shipped with UltraSinger. You train your own on your UltraStar song library with `tools/train_segmentation.py` or with **Train...** next to the Segmentation Model setting in the GUI — the more well-timed charts it sees, the better. Keep the model and the extracted training data private. Measure the result on songs the model was not trained on with the [Chart Benchmark Tool](#chart-benchmark-tool).
 
 ##### Which songs to train on
@@ -1139,7 +1264,7 @@ Both trained models (this one and the [pitch context model](#note-pitches-from-t
 -i XYZ --segmentation_model D:\Models\segmentation.pt
 ```
 
-GUI: Settings → Experimental Features → "Segmentation Model". Requires vocal separation; if the model file is missing or the step fails, the word-based notes are kept. With a model, the timing refinement (snapping note starts to audio onsets) and the GAP sweep (shifting all notes together to where the game scores them best) are skipped, because the model places note starts more precisely.
+GUI: Settings → Experimental Features → "Segmentation Model". Requires vocal separation; if the model file is missing or the step fails, the conversion keeps the notes it has. With a model, the timing refinement (snapping note starts to audio onsets) and the GAP sweep (shifting all notes together to where the game scores them best) are skipped, because the model places note starts more precisely.
 
 To share one model between computers, keep it in a (private) GitHub repository and let UltraSinger download it: `--segmentation_model_repo owner/repo[/path/model.pt]` (default file `segmentation.pt`) with the `ULTRASINGER_MODEL_TOKEN` environment variable (or `--segmentation_model_token <token>`) for private repositories. The model is cached locally and only downloaded again when it changed; a download is only kept when it arrived complete and loads as a model. GUI: "Model Repository" and "Repository Token" (stored in the system keyring).
 
@@ -1147,12 +1272,13 @@ To share one model between computers, keep it in a (private) GitHub repository a
 -i XYZ --segmentation_model_repo owner/models-repo
 ```
 
-**One repository for the models and the plugins:** the same repository also serves the [pitch context model](#note-pitches-from-their-musical-context---pitch_context), the [chart confidence model](#chart-confidence---chart_confidence_model) and, when you switch that on, plugins. Its layout:
+**One repository for the models and the plugins:** the same repository also serves the [pitch context model](#note-pitches-from-their-musical-context---pitch_context), the [chart confidence model](#chart-confidence---chart_confidence_model), the [word alignment models for singing](#word-alignment-for-singing---singing_aligner_model) and, when you switch that on, plugins. Its layout:
 
 ```
 segmentation.pt                  the segmentation model
 pitch_context.npz                the pitch context model
 chart_confidence.npz             the chart confidence model
+singing_aligner_en.npz           the word alignment model for singing in English (one file per language)
 plugins/my_source.lyrics.py      a plugin: a lyrics source
 plugins/my_source/words.json     a file a plugin ships for itself
 ```
@@ -1176,7 +1302,7 @@ plugins/my_source/words.json     a file a plugin ships for itself
 
 A note of the [segmentation model](#model-based-note-segmentation---segmentation_model) has the pitch that was **sung**: the upper middle of the pitch frames inside it. A hand-made chart writes the pitch the melody **means**, and that is often the semitone next to it: a note sung flat, scooped into or left early still is the note of the scale it belongs to. Of the generated notes that sit one to one on a note of a hand-made chart, 71 % have exactly its pitch and 16 % are one semitone off.
 
-With `--pitch_context`, a second small model moves single notes by up to two semitones. It judges each note from how its pitch frames lie around its pitch, from the two notes before and after it, and from the song as a whole (how often each pitch class is sung, the best-fitting scale, the tuning). Off by default; there are two strengths:
+With `--pitch_context`, a second small model moves single notes by up to two semitones. It judges each note from how its pitch frames lie around its pitch, from the two notes before and after it, and from the song as a whole (how often each pitch class is sung, the best-fitting scale, the tuning). `balanced` is the default; it does nothing (and says nothing) for conversions without a segmentation model or without a pitch context model. `--pitch_context off` switches the step off. There are two strengths:
 
 - `balanced` moves about one note in eighteen. More notes are exactly on the pitch of a hand-made chart, and as many as before within one semitone of it (the tolerance of the games on Medium).
 - `strong` moves about one note in nine. It gains the most exact pitches and gives a little of the agreement within one semitone for them.
@@ -1194,23 +1320,50 @@ Measured on 100 songs with hand-made reference charts, with a model trained on 1
 | Notes moved | 5.6 % | 11.1 % |
 | Songs with more / fewer exact pitches | 92 / 7 | 96 / 4 |
 
-So the step is a trade, not a pure gain: the chart reads more like a hand-made one, while a moved note leaves the pitch that was actually sung, and the original singing scores a little less on it. The game score is the one UltraSinger prints (the games' own pitch detection on the separated vocal). On 25 other songs it drops by 0.1 (Easy), 0.2 (Medium) and 0.1 (Hard) points with `balanced` and by 0.1, 0.4 and 0.2 with `strong`. Convert a song with and without the step and compare.
+So the step is a trade, not a pure gain: the chart reads more like a hand-made one, while a moved note leaves the pitch that was actually sung, and the original singing scores a little less on it. The game score is the one UltraSinger prints (the games' own pitch detection on the separated vocal). On 25 other songs it drops by 0.1 (Easy), 0.2 (Medium) and 0.1 (Hard) points with `balanced` and by 0.1, 0.4 and 0.2 with `strong`. Convert a song with `--pitch_context off` and without it and compare.
 
-No model is shipped. Train your own with **Train Pitch Context Model** in the training window (**Train...** next to the Segmentation Model setting) or with `tools/train_pitch_context.py` from the same extracted examples as the segmentation model; it needs no audio and no GPU and takes a few minutes. In the training window, choose where to save the model file under **Model File** (for example `pitch_context.npz` in the work folder). It learns from hand-made charts only, as the segmentation model does (see [Which songs to train on](#which-songs-to-train-on)). Keep the model private.
+No model is shipped. Train your own with **Train...** next to the Pitch Context Model setting (it needs the work folder of a segmentation training, whose **Start Training** extracts the examples) or with `tools/train_pitch_context.py` from the same extracted examples as the segmentation model; it needs no audio and no GPU and takes a few minutes. In the training window, choose where to save the model file under **Model File** (for example `pitch_context.npz` in the work folder). It learns from hand-made charts only, as the segmentation model does (see [Which songs to train on](#which-songs-to-train-on)). Keep the model private.
 
 * 📄 **[Pitch context model documentation](docs/pitch-context-model.md)**
 
 ```commandline
--i XYZ --segmentation_model D:\Models\segmentation.pt --pitch_context balanced --pitch_context_model D:\Models\pitch_context.npz
+-i XYZ --segmentation_model D:\Models\segmentation.pt --pitch_context_model D:\Models\pitch_context.npz
 ```
 
-With a [model repository](#model-based-note-segmentation---segmentation_model) (`--segmentation_model_repo`, GUI: "Model Repository") the pitch context model can come from it as well: without a local model file, the file `pitch_context.npz` in the root of the repository is downloaded with the same access token, cached, and only kept when it arrived complete and loads as a pitch context model. `--pitch_context_model_repo owner/repo[/path/model.npz]` names another file or repository. Without a usable model the conversion says why and goes on without the step.
+With a [model repository](#model-based-note-segmentation---segmentation_model) (`--segmentation_model_repo`, GUI: "Model Repository") the pitch context model can come from it as well: without a local model file, the file `pitch_context.npz` in the root of the repository is downloaded with the same access token, cached, and only kept when it arrived complete and loads as a pitch context model. `--pitch_context_model_repo owner/repo[/path/model.npz]` names another file or repository. A repository without the file is no error: the step is left out. Only when you ask for it (`--pitch_context balanced` or `strong`, or a file or repository of its own) does the conversion say why it cannot use a model.
 
 ```commandline
--i XYZ --segmentation_model_repo owner/models-repo --pitch_context balanced
+-i XYZ --segmentation_model_repo owner/models-repo
 ```
 
-GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and is the last one that changes pitches; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. Without a usable model file, or when anything goes wrong, the conversion says so and keeps the note pitches as they are.
+GUI: Settings → Experimental Features → "Pitch Context Model" and "Pitch Context" (also in the settings of a single song). The step only runs for the notes of a segmentation model and runs after all other steps that change pitches, except the second opinion of the [downloadable note model](#downloadable-note-model---note_model) (off with `--disable_second_pitch`), which follows it; it is skipped when the ptAKF refit (`--ptakf_refit`, which the `score` chart style switches on) made the notes, whose pitches are then meant to be the ones the games' pitch detection hears. A note keeps its octave. Freestyle notes are never touched, and neither are the notes the pitch refinement moved: it puts a note on the tone the games' pitch detection hears, and moving it back to the sung pitch would undo that. When a model file that is set cannot be used, or anything else goes wrong, the conversion says so and keeps the note pitches as they are.
+
+#### Downloadable Note Model (`--note_model`)
+
+Without a segmentation model of your own you can download one that others trained: [SheetSage2](https://huggingface.co/m-a-p/SheetSage2), which listens to the whole song with the music encoder [MERT-v2](https://huggingface.co/m-a-p/MERT-v2-FullSong) and writes down its vocal melody. It has two uses:
+
+- **The notes themselves**, for users without a segmentation model: the lyrics are placed onto its notes as onto those of a [segmentation model](#model-based-note-segmentation---segmentation_model).
+- **A second opinion on the pitch**, for users with a segmentation model: that model finds the notes better, SheetSage2 knows more often which pitch a chart gives them. A note takes the pitch SheetSage2 hears there, in its own octave. Freestyle notes and notes the melody hardly covers stay as they are, and all notes do when the two melodies agree for less than half of the note time or the chart is made with the ptAKF refit (see the [detailed rules](docs/note-models.md#what-it-is-used-for)). Switch it off with `--disable_second_pitch`.
+
+On 100 songs with hand-made charts (share of the charted time):
+
+| | exactly on the pitch | within one semitone |
+|---|---|---|
+| Notes from the word timing | 53.5 % | 65.7 % |
+| Notes from SheetSage2 | 75.3 % | 83.1 % |
+| Own segmentation model (with pitch context) | 70.9 % | 82.0 % |
+| Own segmentation model, with the second opinion | 80.4 % | 83.3 % |
+
+Both works are licensed [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/): for non-commercial use, with attribution. They are not part of UltraSinger. Nothing is downloaded (2.8 GB) before you agree to the licence, a conversion never downloads them by itself, and every file is checked against its known checksum before it is used. A conversion takes about half a minute longer on a GPU with 4 GB of free memory, one to two minutes on a CPU.
+
+* 📄 **[Downloadable note model documentation](docs/note-models.md)**
+
+```commandline
+--download_note_model --accept_note_model_license "CC BY-NC 4.0"
+-i XYZ --note_model sheetsage2
+```
+
+GUI: Settings → "Note Models". **Manage...** opens the window with the download, the licence, the authors and the removal; "Notes From" and "Second Opinion on Pitch" can also be set for a single song.
 
 #### Chart Confidence (`--chart_confidence_model`)
 
@@ -1247,15 +1400,21 @@ This maximizes the score an exact-match singer (or the extracted vocal track its
 -i XYZ --ptakf_refit
 ```
 
-Notes shorter than `--ptakf_refit_min_note_ms` (default 100) are merged back into a neighbour whenever that loses no score:
+Notes shorter than `--ptakf_refit_min_note_ms` (default 100) are merged back into a neighbour whenever that loses no score, and then whenever it loses no beat on Medium, where a semitone beside the note still counts: the detector hears a held tone flutter between two semitones (a vibrato, a scoop), and cut it into notes of 70 ms that nobody sings one by one. Such a tone is one note now, on the semitone it is on most; a step that lasts longer stays a step. A short note that is left after that is left out, but for the first note of a syllable. On 100 benchmark songs the notes under 0.1 s fell from 35.6 % to 11.6 % of the pitched notes (714 to 537 notes per song); the notes' time in agreement with hand-made charts rose by 3.8 points and their pitch agreement by 1.0. The game score on the vocal stem went from 96.4 to 95.9 % on Medium and from 97.6 to 96.9 % on Easy. On Hard, which counts only the exact semitone, it went from 90.5 to 75.2 %: the flutter that is one note now was hit beat by beat before. Making every note at least that long was measured too and is not done: leaving out short first notes of syllables as well cost 1.7 points on Medium and 1.2 points of the word starts within 0.1 s of the reference, joining every short note to a neighbour at any loss 5.9 points on Medium. `0` keeps every note:
 ```commandline
 -i XYZ --ptakf_refit --ptakf_refit_min_note_ms 150
 ```
 
-With `--ptakf_refit_fill`, sung passages that no note covers (ad-libs, vocalises, melisma tails beyond word boundaries) are additionally charted as `~` notes — the chart then covers everything the singer actually sings. Only uncharted voiced runs of at least `--ptakf_refit_fill_min_ms` (default 300) are filled, so separation bleed and noise stay note-free:
+The game's detector also mishears a tone as another pitch class, a fourth or a fifth off (a harmonic or a subharmonic of the sung tone), most of all high notes: from C6 on they lie above its range. The refit wrote such tones into the chart (an F where a C is held). Where the note that is refit is sure of its pitch (the two pitch tracks of a [segmentation model](#model-based-note-segmentation---segmentation_model) agree on it) or lies that high, a beat that the detector hears a fourth or more from the note's pitch class now counts as heard on the note's; smaller steps are the melody within the note and stay the detector's. On the benchmark, hand-made charts had the pitch class of the sure note in 94 % of the pieces that were a fourth or more off it. The pitch agreement with them rose by another 0.5 points, while the game score, which is measured with the same detector on the vocal stem, fell by another 1.2 points on Medium: a singer who sings the tone that is sung is heard right.
+
+The game's detector often hears a voice an octave low, and the games ignore the octave when they score. So every note keeps the pitch class the detector hears, in the octave of the note it was cut from (whose octave the octave passes before have settled): on one song with wide jumps, the notes an octave off the sung pitch fell from 58 to 12 at the same score.
+
+With `--ptakf_refit_fill`, sung passages that no note covers (ad-libs, vocalises, melisma tails beyond word boundaries) are additionally charted — the chart then covers everything the singer actually sings. These fill notes hold no word, so they are written as freestyle `~` notes in lines of their own, in the octave nearest the note before them (inside a word, where a line of their own would cut the word in two, they are left out). Only uncharted voiced runs of at least `--ptakf_refit_fill_min_ms` (default 300) are filled, so separation bleed and noise stay note-free:
 ```commandline
 -i XYZ --ptakf_refit --ptakf_refit_fill
 ```
+
+Measured end to end on 100 benchmark songs (score chart style, with the notes without lyrics, the joined holds and the octave and alignment steps described above): about a third fewer notes (2.36 to 1.62 times the notes of the reference charts), jumps of 10 semitones or more between neighbouring notes from 12.8 % to 1.6 % (the references: 1.0 %), lines that begin with a `~` from 10.6 % to none, the notes in the octave of the reference from 93.7 % to 95.3 %, the game score (Medium) from 95.8 % to 96.6 % (96 songs up, 1 down by 0.1); 3.9 points less of the reference notes' time is charted (the notes without lyrics and the short notes left out), while 7.9 points more of the charted time agrees with the reference.
 
 Requires the optional scoring dependency (`pip install "ultrastar-score"` — already included by the install scripts). Without it the pass is skipped gracefully.
 
@@ -1324,19 +1483,29 @@ Without the optional `ultrastar-score` package installed, UltraSinger falls back
 
 With a GPU you can speed up the process. Also the quality of the transcription and pitching is better.
 
-You need an NVIDIA CUDA device for this to work. Sorry, there is no CUDA device for macOS.
+You need an NVIDIA CUDA device (Windows, Linux) or an AMD GPU that ROCm supports (Linux only, see [AMD GPU (ROCm)](#amd-gpu-rocm) below) for this to work. Sorry, there is no CUDA device for macOS.
 
-For GPU support on Windows and Linux, the installation script automatically installs PyTorch with CUDA support (CUDA 12.8).
+For GPU support on Windows and Linux, the installation script automatically installs PyTorch with CUDA support (CUDA 12.8; CUDA 12.6 for GPUs older than compute capability 7.5, which the CUDA 12.8 build no longer supports).
 
 It is optional (but recommended) to install the CUDA driver for your GPU: see [CUDA driver](https://developer.nvidia.com/cuda-downloads).
 Also check your GPU CUDA support. See [CUDA support](https://gist.github.com/standaloneSA/99788f30466516dbcc00338b36ad5acf)
-The CUDA build needs a GPU with compute capability 7.0 or newer on Linux (6.1 or newer on Windows) and a driver that supports CUDA 12 (`nvidia-smi` shows the supported CUDA version). `auto_install` checks both and installs the CPU build otherwise.
+The CUDA build needs a GPU with compute capability 5.0 or newer and a driver that supports CUDA 12 (`nvidia-smi` shows the supported CUDA version). `auto_install` checks both and installs the CPU build otherwise. GPUs with compute capability 7.5 or newer get the CUDA 12.8 build (`cu128`), older ones the CUDA 12.6 build (`cu126`; with several GPUs the newest one decides), which in turn has no kernels for GPUs newer than compute capability 9.0. To choose the build yourself, set `ULTRASINGER_PYTORCH_INDEX=cu126` (or `cu128`) before running the CUDA install script. If the installed build does not fit the GPU, UltraSinger says so when it starts and uses the CPU for every step; with several GPUs it first looks for another one the build supports and runs the models there. On GPUs without efficient 16-bit floating point (older than compute capability 7.0) Whisper uses `int8` unless `--whisper_compute_type` says otherwise.
 
-For a manual installation, do what the CUDA install script does: in `pyproject.toml`, change the URL of the `pytorch` index from `https://download.pytorch.org/whl/cpu` to `https://download.pytorch.org/whl/cu128`, then run:
+For a manual installation, do what the CUDA install script does: in `pyproject.toml`, change the URL of the `pytorch` index from `https://download.pytorch.org/whl/cpu` to `https://download.pytorch.org/whl/cu128` (`cu126` for a GPU older than compute capability 7.5, see above), then run:
 ```bash
 uv lock
 uv sync --extra gui --extra scoring --extra potoken
 ```
+
+#### AMD GPU (ROCm)
+
+On Linux, UltraSinger runs on AMD GPUs with the ROCm build of PyTorch (ROCm 7.2, from `https://download.pytorch.org/whl/rocm7.2`). There is no such build for Windows or macOS.
+
+* **Install:** `install/auto_install.sh` picks the ROCm build when it finds no NVIDIA GPU but an AMD one (`rocminfo` lists a `gfx…` device, or `lspci` shows an AMD graphics device that the `amdgpu` kernel driver runs; a machine whose AMD graphics devices all have less than 4 GB of memory — the graphics unit of a processor — gets the CPU build). Force it with `install/auto_install.sh --rocm`, or run `install/ROCm/linux_rocm_gpu.sh` directly. The script sets the `pytorch` index in `pyproject.toml` to `rocm7.2` and protects the file like the CUDA install does; `install/update.sh` keeps it.
+* **System requirements:** the PyTorch package brings the ROCm libraries along, so no ROCm installation is needed — only the `amdgpu` kernel driver of a recent kernel and a user who may use the GPU (member of the groups `render` and `video`). Whether a GPU is supported is up to the build, and the installer does not check it: it has kernels for a list of `gfx…` architectures (`python -c "import torch; print(torch.cuda.get_arch_list())"` prints it). A GPU whose architecture is not on the list is not used: UltraSinger names the architecture at its start and uses the CPU.
+* **What runs where:** PyTorch reports the AMD GPU as a `cuda` device, so the vocal separation, the Qwen3-ASR transcription, the alignment and the pitch models use it. Whisper runs in CTranslate2, which has no ROCm build here: with the ROCm build, the Whisper model always runs on the CPU with `int8` (`--whisper_compute_type` is ignored for it). Whisper is used for languages Qwen3-ASR does not know and with `--transcriber whisper`.
+* **Several GPUs:** with more than one AMD GPU — typically the graphics unit of the processor next to a graphics card — UltraSinger uses the one with the most memory among those the build supports (it sets `HIP_VISIBLE_DEVICES` for itself when it starts). To pick another one, set `HIP_VISIBLE_DEVICES=<number>` (or `ROCR_VISIBLE_DEVICES`) yourself; a value you set is never changed.
+* **Check:** at the start UltraSinger prints `Found GPU: <name> (ROCm) VRAM: … GB.` If it prints that there are no cuda devices, the GPU is not usable for PyTorch: check the kernel driver and the groups of your user.
 
 #### Crashes due to low VRAM
 
@@ -1353,7 +1522,7 @@ levers, in order of preference:
    memory at a small accuracy cost — add it only if lowering the batch size
    alone is not enough.
 
-You can also offload transcription to the cloud with `--remote_stt` (frees the
+You can also offload transcription to the cloud with `--remote_stt --remote_stt_provider openai-compatible` (frees the
 GPU entirely; see [Remote Speech-to-Text](#remote-speech-to-text---remote_stt)),
 use a smaller Whisper model, or force CPU with `--force_cpu`.
 

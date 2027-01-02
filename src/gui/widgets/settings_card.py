@@ -22,6 +22,7 @@ class SettingsCard(QWidget):
         self._layout.setSpacing(0)
 
         self._row_count = 0  # tracks data rows for zebra striping
+        self._header_row: QHBoxLayout | None = None
 
         if title:
             # Horizontal rule above the section title
@@ -33,7 +34,17 @@ class SettingsCard(QWidget):
             title_label = QLabel(title)
             title_label.setObjectName("cardHeader")
             title_label.setContentsMargins(0, 0, 0, 4)
-            self._layout.addWidget(title_label)
+            # The title row: buttons can be added at its right edge (add_header_widget)
+            self._header_row = QHBoxLayout()
+            self._header_row.setContentsMargins(0, 0, 0, 0)
+            self._header_row.addWidget(title_label, 1)
+            self._layout.addLayout(self._header_row)
+
+    def add_header_widget(self, widget):
+        """Add a small widget (e.g. a help button) at the right edge of the title row."""
+        if self._header_row is None:
+            raise ValueError("a card without a title has no title row")
+        self._header_row.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
 
     def add_widget(self, widget):
         """Add a widget to the card layout."""

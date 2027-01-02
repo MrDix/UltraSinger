@@ -181,7 +181,7 @@ class TestRemoteSttModelDropdownWidget(unittest.TestCase):
         self.assertFalse(form._remote_stt_model_fetch_btn.isEnabled())
 
     def test_fetch_button_enabled_when_remote_stt_on(self):
-        form = ConversionSettingsForm({"remote_stt": True})
+        form = ConversionSettingsForm({"remote_stt": True, "remote_stt_provider": "openai-compatible"})
         self.assertTrue(form._remote_stt_model_fetch_btn.isEnabled())
 
     def test_on_models_fetched_populates_and_filters(self):

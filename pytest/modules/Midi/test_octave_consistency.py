@@ -75,3 +75,68 @@ def test_malformed_note_skipped_not_crashing():
     out = enforce_octave_consistency(segs)
     assert out[1].note == "not-a-note"  # untouched
     assert librosa.note_to_midi(out[2].note) == 60  # spike still folded
+
+
+def _held(midis, rests=()):
+    """Notes of half a second that follow each other without a rest, but for a rest of 0.2 s before
+    the notes ``rests``."""
+    segs, t = [], 0.0
+    for i, m in enumerate(midis):
+        t += 0.2 if i in rests else 0.0
+        segs.append(MidiSegment(note=librosa.midi_to_note(m), start=t, end=t + 0.5, word="la"))
+        t += 0.5
+    return segs
+
+
+# A long note that an earlier pass put an octave below where it was measured (84), and the notes
+# that carry its tone on (82, 81), which stayed
+HELD_MEASURED = [76, 76, 84, 82, 81, 79, 79]
+HELD_NOTES = [76, 76, 72, 82, 81, 79, 79]
+
+
+def test_a_held_tone_split_by_an_octave_stays_split_without_the_measured_pitches():
+    # moving the note back costs as much as the jump it leaves: it stays where it is
+    assert _midis(enforce_octave_consistency(_held(HELD_NOTES))) == HELD_NOTES
+
+
+def test_the_notes_of_a_held_tone_get_the_same_octave():
+    out = enforce_octave_consistency(_held(HELD_NOTES), measured=HELD_MEASURED)
+    assert _midis(out) == HELD_MEASURED
+
+
+def test_a_held_tone_moves_as_a_whole():
+    # all three notes go down when that joins them to the notes around them
+    measured = [60, 60, 84, 82, 81, 62, 62]
+    notes = [60, 60, 72, 82, 81, 62, 62]
+    out = enforce_octave_consistency(_held(notes), measured=measured)
+    assert _midis(out) == [60, 60, 72, 70, 69, 62, 62]
+
+
+def test_a_rest_ends_a_held_tone():
+    out = enforce_octave_consistency(_held(HELD_NOTES, rests=(3,)), measured=HELD_MEASURED)
+    assert _midis(out) == HELD_NOTES
+
+
+def test_a_leap_is_no_held_tone():
+    # measured a minor third apart: two tones, each keeps its own octave
+    measured = [76, 76, 84, 81, 81, 79, 79]
+    notes = [76, 76, 72, 81, 81, 79, 79]
+    assert _midis(enforce_octave_consistency(_held(notes), measured=measured)) == notes
+
+
+def test_measured_pitches_of_other_notes_are_ignored():
+    out = enforce_octave_consistency(_held(HELD_NOTES), measured=HELD_MEASURED[:-1])
+    assert _midis(out) == HELD_NOTES
+
+
+def test_notes_that_are_where_they_were_measured_are_chosen_as_before():
+    line = [60, 60, 72, 60, 60, 69, 60, 48, 48, 60]
+    assert (_midis(enforce_octave_consistency(_held(line), measured=list(line)))
+            == _midis(enforce_octave_consistency(_held(line))))
+
+
+def test_segment_midis():
+    from src.modules.Midi.midi_creator import segment_midis
+    segs = _segs([60, 72])
+    segs.append(MidiSegment(note="", start=3, end=3.5, word="la"))
+    assert segment_midis(segs) == [60, 72, None]

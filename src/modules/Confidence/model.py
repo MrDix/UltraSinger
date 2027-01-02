@@ -302,97 +302,14 @@ def _check_loads(file: Path) -> None:
         raise ValueError(f"the downloaded file is not a chart confidence model ({type(e).__name__})") from e
 
 
-MISSING_SUFFIX = ".missing"
-MISSING_TTL_S = 3600  # how long the answer "the repository has no model" is remembered
-
-
-def _token_tag(token: str | None) -> str:
-    """Which token a 404 was seen with, without keeping the token (a private
-    repository answers 404 to a request without a valid one)."""
-    import hashlib
-
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16] if token else "none"
-
-
-def _missing_remembered(marker: Path, token: str | None) -> bool:
-    import time
-
-    try:
-        age = time.time() - marker.stat().st_mtime
-        # a few seconds ahead is the file system's clock or its time stamp resolution, not a marker from the future
-        return -60 <= age < MISSING_TTL_S and marker.read_text(encoding="utf-8").strip() == _token_tag(token)
-    except (OSError, ValueError):
-        return False
-
-
-def _note_missing(marker: Path | None, token: str | None) -> None:
-    """Remember that the repository has no model file (best effort)."""
-    if marker is None:
-        return
-    try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(_token_tag(token), encoding="utf-8")
-    except OSError:
-        pass
-
-
-def _forget_missing(marker: Path) -> None:
-    try:
-        marker.unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
 def fetch_chart_confidence_model(repo: str, token: str | None = None, cache: Path | None = None,
                                  reasons: list[str] | None = None) -> str | None:
     """Local path of the (cached) model ``chart_confidence.npz`` in the root of
-    the repository ``owner/repo``, or ``None`` (see ``modules.repository.fetch_file``).
-
-    The chart is rated by default, so many repositories of a segmentation
-    model will have no such file. While no copy is cached, that is asked
-    first and is no warning (the caller tells in one line that there is no
-    model). The answer "no such file" is remembered for an hour together with
-    the token it was given to (a marker next to the cache location), so that
-    conversions do not ask the repository each time; another token asks
-    again. Without a network and without a cached copy there is nothing to
-    fall back to either: ``None`` without a warning of its own. For a ``None``
-    of this function itself, the reason is appended to ``reasons`` (for the
-    caller's one line). Everything else is left to ``fetch_file``, which warns
-    and uses the cached copy if there is one.
-    """
-    import urllib.error
-
+    the repository ``owner/repo``, or ``None``: the chart is rated by default,
+    so a repository without the file is no warning (see
+    ``modules.repository.fetch_optional_file``)."""
     from modules import repository
 
-    token = token or os.environ.get(repository.TOKEN_ENV) or None
-    missing = None
-    told = reasons if reasons is not None else []
-    try:
-        owner, name, path = repository.parse_repo_spec(repo, DEFAULT_MODEL_FILE)
-        cached = repository.cache_path(cache or repository.cache_root() / "models", owner, name, path, CACHE_KIND)
-        marker = cached.with_name(cached.name + MISSING_SUFFIX)
-        if cached.is_file():
-            _forget_missing(marker)
-        else:
-            missing = marker
-            if _missing_remembered(marker, token):
-                told.append(f"it had no {DEFAULT_MODEL_FILE} when asked less than an hour ago")
-                return None
-            repository.remote_file(owner, name, path, token)
-            _forget_missing(marker)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            _note_missing(missing, token)
-            told.append(f"it has no {DEFAULT_MODEL_FILE} "
-                        + ("(or may not be read with this access token)" if token
-                           else "(a private repository needs an access token)"))
-            return None
-    except (urllib.error.URLError, OSError) as e:
-        if missing is not None:  # no network and no cached copy: nothing fetch_file could fall back to
-            told.append(f"it could not be reached ({repository.describe_error(e)})")
-            return None
-    except Exception:  # noqa: BLE001 - a reference that is none and the like: fetch_file tells
-        pass
-    return repository.fetch_file(repo, DEFAULT_MODEL_FILE, "chart confidence model",
-                                 check=lambda file: _check_loads(file), token=token, cache=cache,
-                                 kind=CACHE_KIND)
+    return repository.fetch_optional_file(repo, DEFAULT_MODEL_FILE, "chart confidence model",
+                                          check=lambda file: _check_loads(file), token=token, cache=cache,
+                                          kind=CACHE_KIND, reasons=reasons)

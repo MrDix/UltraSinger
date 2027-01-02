@@ -20,10 +20,11 @@ def _get_model():
     with _fcpe_lock:
         if _fcpe_model is not None:
             return _fcpe_model
-        import torch
         from torchfcpe import spawn_bundled_infer_model
 
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        from modules.DeviceDetection.device_detection import best_device
+
+        device = best_device()
         # torchfcpe prints noisy INFO/WARN to stdout (device info,
         # harmonic_emb defaults) — suppress to avoid confusing users.
         _prev_stdout = sys.stdout

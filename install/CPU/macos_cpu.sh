@@ -42,6 +42,7 @@ if git ls-files -v pyproject.toml 2>/dev/null | grep -q '^S'; then
 fi
 VENV_MOVED=""
 NEW_VENV=""
+GPU_RECORD_SAVED=""
 restore_previous_install() {
     rc=$?
     set +e  # every restore step is best effort, none may end it early
@@ -59,6 +60,18 @@ restore_previous_install() {
             rm -rf .venv
         fi
         cp -f "$BACKUP_DIR/pyproject.toml" "$BACKUP_DIR/uv.lock" .
+        if [ -n "$GPU_RECORD_SAVED" ]; then
+            # the GPU build record goes back with the installation it belongs to;
+            # a record still in place is the saved one, nothing else is written
+            if [ ! -e .ultrasinger-gpu-build ] && [ ! -L .ultrasinger-gpu-build ]; then
+                saved_build="$(head -n 1 "$BACKUP_DIR/gpu-build" | tr -d '[:space:]')"
+                if ! write_gpu_build_record "$saved_build"; then
+                    echo "The GPU build record could not be put back. The next update writes it"
+                    echo "again; or create the file .ultrasinger-gpu-build with this line:"
+                    echo "$saved_build"
+                fi
+            fi
+        fi
         if [ -n "$WAS_PROTECTED" ]; then
             git update-index --skip-worktree pyproject.toml uv.lock 2>/dev/null || true
         fi
@@ -68,8 +81,31 @@ restore_previous_install() {
     exit "$rc"
 }
 trap restore_previous_install EXIT
+# The CPU build replaces the GPU one: no GPU build for install/update.sh to put
+# back. The record goes first, before pyproject.toml is changed: an install
+# stopped at any later point leaves no record beside a CPU pyproject.toml for
+# the next update to take for an unfinished GPU update. It is saved with the
+# rest of the backup, and a failed run puts it back.
+. install/helpers/gpu_build_record.sh
+if [ -d .ultrasinger-gpu-build ]; then
+    echo "Error: .ultrasinger-gpu-build is a folder - remove it, or the next update"
+    echo "puts the GPU build back."
+    exit 1
+fi
+if [ -e .ultrasinger-gpu-build ] || [ -L .ultrasinger-gpu-build ]; then
+    if [ -f .ultrasinger-gpu-build ]; then
+        cp -f .ultrasinger-gpu-build "$BACKUP_DIR/gpu-build"
+        GPU_RECORD_SAVED=1
+    fi
+    rm -f .ultrasinger-gpu-build 2>/dev/null || true
+    if [ -e .ultrasinger-gpu-build ] || [ -L .ultrasinger-gpu-build ]; then
+        echo "Error: could not remove .ultrasinger-gpu-build - delete it, or the next update"
+        echo "puts the GPU build back."
+        exit 1
+    fi
+fi
 
-# Clear skip-worktree flags if previously set by CUDA install script
+# Clear skip-worktree flags if previously set by a GPU install script
 # (allows git to manage these files normally again since CPU is the default)
 if command -v git &> /dev/null && git rev-parse --is-inside-work-tree &> /dev/null; then
     git update-index --no-skip-worktree pyproject.toml 2>/dev/null || true
@@ -77,8 +113,8 @@ if command -v git &> /dev/null && git rev-parse --is-inside-work-tree &> /dev/nu
 fi
 
 # Ensure PyTorch index is set to CPU in pyproject.toml
-# (restores default if previously changed by CUDA install script)
-sed -i '' 's|whl/cu[0-9]*|whl/cpu|' pyproject.toml
+# (restores default if previously changed by a GPU install script)
+sed -i '' 's|whl/cu[0-9]*|whl/cpu|; s|whl/rocm[0-9.]*|whl/cpu|' pyproject.toml
 
 # Regenerate lockfile with CPU PyTorch index and the newest yt-dlp (video
 # platforms change often, so the yt-dlp pinned in uv.lock soon fails to

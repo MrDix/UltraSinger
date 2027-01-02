@@ -93,7 +93,7 @@ class TestModelFetch:
 
     def test_remote_stt_fetch_runs_once_at_a_time(self, blocking_fetch):
         release, urls = blocking_fetch
-        form = ConversionSettingsForm({**_DEFAULTS, "remote_stt": True})
+        form = ConversionSettingsForm({**_DEFAULTS, "remote_stt": True, "remote_stt_provider": "openai-compatible"})
         form._fetch_remote_stt_models()
         form._remote_stt.setChecked(False)
         form._remote_stt.setChecked(True)  # re-enables the other remote settings, not Fetch
@@ -142,7 +142,7 @@ class TestNoFetchAfterShutdown:
 
     def test_remote_stt_fetch_after_close(self, blocking_fetch):
         release, urls = blocking_fetch
-        form = ConversionSettingsForm({**_DEFAULTS, "remote_stt": True})
+        form = ConversionSettingsForm({**_DEFAULTS, "remote_stt": True, "remote_stt_provider": "openai-compatible"})
         llm_provider_list.shut_down_model_fetches()
         form._fetch_remote_stt_models()
         assert self._running() == [] and urls == []
