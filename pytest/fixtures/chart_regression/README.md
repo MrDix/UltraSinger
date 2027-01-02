@@ -13,8 +13,8 @@ the same, byte for byte, through changes that are not meant to change them
   `python pytest/fixtures/chart_regression/chart_clips.py` after a change to `chart_clips.py`.
 - `expected/<case>/`: the files `run()` wrote for each case (chart, MIDI, info
   file), compared byte for byte (the text files with Unix line ends).
-  The info file names the time and the test's work folder: they are written as
-  `<time>` and `<work>`.
+  The info file names the time, the test's work folder and the PyTorch build of
+  the computer: they are written as `<time>`, `<work>` and `<build>`.
 
 The model stages are replaced by stored results, so no model is loaded, and
 nothing goes over the network: the test fails when a run tries to.

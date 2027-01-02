@@ -205,13 +205,15 @@ def _text(name, data):
 
 def _written(folder, work_folder):
     """The files of the song folder that are compared: name -> bytes. The info file names
-    the folders of the run and the time it was written: the test's work folder is written as
-    <work> (the paths below it with /, as on Windows they have backslashes), the time as <time>
-    (the only two things the test does not compare)."""
+    the folders of the run, the time it was written and the PyTorch build of the computer: the
+    test's work folder is written as <work> (the paths below it with /, as on Windows they have
+    backslashes), the time as <time>, the build (as 2.11.0+cpu) as <build> (the only three things
+    the test does not compare)."""
     written = {name: _text(name, (folder / name).read_bytes())
                for name in sorted(os.listdir(folder)) if name.endswith(COMPARED)}
     written = {name: re.sub(rb"(?m)^Generated: .*$", b"Generated: <time>",
                             data.replace(str(work_folder).encode(), b"<work>")) for name, data in written.items()}
+    written = {name: re.sub(rb"(?m)^(  PyTorch build: +).*$", rb"\1<build>", data) for name, data in written.items()}
     return {name: re.sub(rb"<work>[^\n]*", lambda path: path.group().replace(b"\\", b"/"), data)
             for name, data in written.items()}
 
@@ -249,11 +251,13 @@ def test_files_written_on_windows_compare_as_the_stored_copies(tmp_path):
     (folder / "Song.txt").write_bytes(b"#TITLE:Song\r\n: 0 4 60 la\r\nE\r\n")
     (folder / "Song.mid").write_bytes(b"MThd\r\n")
     (folder / "ultrasinger_parameter.info").write_bytes(
-        b"Generated: 2026-12-07 10:00:00\r\n  Input file: " + str(work).encode() + b"\\songs\\Song.wav\r\n")
+        b"Generated: 2026-12-07 10:00:00\r\n  Input file: " + str(work).encode() + b"\\songs\\Song.wav\r\n"
+        b"  PyTorch build:            2.11.0+cu128\r\n")
     assert _written(folder, work) == {
         "Song.mid": b"MThd\r\n",
         "Song.txt": b"#TITLE:Song\n: 0 4 60 la\nE\n",
-        "ultrasinger_parameter.info": b"Generated: <time>\n  Input file: <work>/songs/Song.wav\n",
+        "ultrasinger_parameter.info": b"Generated: <time>\n  Input file: <work>/songs/Song.wav\n"
+                                      b"  PyTorch build:            <build>\n",
     }
     assert _text("Song.txt", b"a\r\nb\r\n") == b"a\nb\n"
 

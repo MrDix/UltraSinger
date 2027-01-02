@@ -19,6 +19,7 @@ Generated: <time>
   Whisper batch size:       None
   Whisper compute type:     auto
   Whisper align model:      (default)
+  Singing aligner:          not used (default model)
   Separator backend:        audio_separator
   Separator model:          model_mel_band_roformer_ep_3005_sdr_11.4360.ckpt
   Language:                 auto-detect → en
@@ -45,13 +46,14 @@ Generated: <time>
   Syllable split:           False
   Vocal gap fill:           False
   Pitch-change split:       True
+  Join same-pitch holds:    True
   Reference lyrics:         True
   Pitcher backend:          swiftf0
   Pitch-based notes:        False
   Octave spike snap:        False
   Octave consistency:       False
-  Segmentation model:       (none, word-based notes)
-  Pitch context:            off
+  Segmentation model:       (none)
+  Pitch context:            balanced (no model file): not applied (no segmentation model is set)
   Chart confidence:         not estimated (no model)
   Freestyle detection:      True
   Noise reduction:          20 dB
@@ -76,6 +78,7 @@ Generated: <time>
   PyTorch device:           cpu
   Force CPU:                False
   Force Whisper CPU:        False
+  PyTorch build:            <build>
   cuDNN deterministic:      False
   cuDNN benchmark:          False
   Deterministic algorithms: False
