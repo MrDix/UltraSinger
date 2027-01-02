@@ -1,0 +1,33 @@
+#VERSION:1.2.0
+#ARTIST:Test Artist
+#TITLE:Moonlight Song
+#YEAR:2024
+#LANGUAGE:English
+#GENRE:Pop
+#MP3:Test Artist - Moonlight Song.wav
+#AUDIO:Test Artist - Moonlight Song.wav
+#VOCALS:Test Artist - Moonlight Song [Vocals].wav
+#INSTRUMENTAL:Test Artist - Moonlight Song [Instrumental].wav
+#BPM:420.0
+#GAP:384
+#TAGS:key: C major
+#CREATOR:UltraSinger [GitHub] 0.0.0-test
+: 0 15 12 Moonlight
+: 15 16 16 ~
+: 34 17 19 falls
+: 54 8 16 on
+: 65 8 15 quiet
+: 73 9 17 ~
+: 84 20 12 streets
+: 121 7 7 I
+: 129 14 9 hum
+: 145 6 12 a
+: 152 17 14 tune
+: 171 12 16 for
+: 185 10 19 you
+: 195 7 16 ~
+: 216 9 21 Hold
+: 226 8 19 me
+F 238 19 19 yeah
+F 261 19 19 hey
+E

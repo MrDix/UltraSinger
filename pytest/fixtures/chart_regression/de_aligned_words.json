@@ -1,0 +1,107 @@
+[
+ {
+  "word": "Der",
+  "start": 0.4,
+  "end": 0.7,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "Mond",
+  "start": 0.75,
+  "end": 1.3,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "scheint",
+  "start": 1.4,
+  "end": 2.0,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "hell",
+  "start": 2.1,
+  "end": 2.7,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "heut",
+  "start": 2.8,
+  "end": 3.2,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "Nacht",
+  "start": 3.3,
+  "end": 4.1,
+  "backing": false,
+  "line_end": true
+ },
+ {
+  "word": "Ich",
+  "start": 4.7,
+  "end": 5.0,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "sing",
+  "start": 5.05,
+  "end": 5.5,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "ein",
+  "start": 5.6,
+  "end": 5.9,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "Lied",
+  "start": 6.0,
+  "end": 6.6,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "für",
+  "start": 6.7,
+  "end": 7.0,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "dich",
+  "start": 7.1,
+  "end": 7.7,
+  "backing": false,
+  "line_end": true
+ },
+ {
+  "word": "Bleib",
+  "start": 8.1,
+  "end": 8.6,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "bei",
+  "start": 8.65,
+  "end": 9.0,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "Abend",
+  "start": 9.05,
+  "end": 9.7,
+  "backing": false,
+  "line_end": true
+ }
+]

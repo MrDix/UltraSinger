@@ -1,0 +1,107 @@
+[
+ {
+  "word": "Moonlight",
+  "start": 0.4,
+  "end": 1.5,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "falls",
+  "start": 1.6,
+  "end": 2.2,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "on",
+  "start": 2.3,
+  "end": 2.6,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "quiet",
+  "start": 2.7,
+  "end": 3.3,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "streets",
+  "start": 3.4,
+  "end": 4.1,
+  "backing": false,
+  "line_end": true
+ },
+ {
+  "word": "I",
+  "start": 4.7,
+  "end": 4.95,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "hum",
+  "start": 5.0,
+  "end": 5.5,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "a",
+  "start": 5.55,
+  "end": 5.75,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "tune",
+  "start": 5.8,
+  "end": 6.4,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "for",
+  "start": 6.5,
+  "end": 6.9,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "you",
+  "start": 7.0,
+  "end": 7.6,
+  "backing": false,
+  "line_end": true
+ },
+ {
+  "word": "Hold",
+  "start": 8.1,
+  "end": 8.4,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "me",
+  "start": 8.45,
+  "end": 8.75,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "yeah",
+  "start": 8.9,
+  "end": 9.6,
+  "backing": false,
+  "line_end": false
+ },
+ {
+  "word": "hey",
+  "start": 9.7,
+  "end": 10.4,
+  "backing": false,
+  "line_end": true
+ }
+]
