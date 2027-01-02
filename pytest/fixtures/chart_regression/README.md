@@ -19,6 +19,10 @@ the same, byte for byte, through changes that are not meant to change them
 The model stages are replaced by stored results, so no model is loaded, and
 nothing goes over the network: the test fails when a run tries to.
 
+The cases only cover the path without a note segmentation model (the user's own,
+a repository's or the downloadable one): what works on the notes of such a
+model, as the pitch context and the chart confidence, does nothing in them.
+
 A change that is meant to change charts rewrites `expected/`:
 
 ```

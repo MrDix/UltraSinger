@@ -6,6 +6,9 @@ pitch detection, named as ``transcribe_audio`` and ``pitch_audio`` name them, fo
 ``cache_override_path``; the separation; the forced alignment of the lyrics; the phoneme model of
 the word starts), the lyrics and song databases by stored answers, and nothing goes over the
 network. What it writes is compared with the copies in ``pytest/fixtures/chart_regression/expected``.
+The cases only cover the path without a note segmentation model (the user's own, a repository's or
+the downloadable one): what works on the notes of such a model, as the pitch context and the chart
+confidence, does nothing in them.
 A change that is meant to change charts rewrites the copies:
 ``UPDATE_CHART_FIXTURES=1 uv run pytest --import-mode=append pytest/test_chart_regression.py``, and
 the diff of the copies is the review of the change."""
