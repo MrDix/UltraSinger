@@ -26,13 +26,17 @@ model, as the pitch context and the chart confidence, does nothing in them.
 A change that is meant to change charts rewrites `expected/`:
 
 ```
-UPDATE_CHART_FIXTURES=1 uv run pytest --import-mode=append pytest/test_chart_regression.py
+UPDATE_CHART_FIXTURES=1 uv run --extra scoring pytest --import-mode=append pytest/test_chart_regression.py
 ```
 
 and the diff of `expected/` goes into the pull request, so the review sees what
 changed in the charts. The version in the chart header is fixed in the test.
+The refinement needs the `scoring` extra: without it some charts come out
+differently, so the test skips them, and rewriting them stops with an error
+before anything is deleted.
 
 The info file also holds the settings' defaults (models, thresholds): a change
-of a default shows up as a change of `expected/en_other_outputs`, on purpose.
+of a default shows up as a change of `expected/en_other_outputs`, on purpose
+(not of a setting that the test sets itself, as `check_synced_lyrics`).
 The hyphenation dictionaries are not used (pyhyphen downloads them into the
 user's folder): `syllable_table` in `chart_clips.py` stands in for them.

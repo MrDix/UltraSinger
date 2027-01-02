@@ -10,10 +10,11 @@ The cases only cover the path without a note segmentation model (the user's own,
 the downloadable one): what works on the notes of such a model, as the pitch context and the chart
 confidence, does nothing in them.
 A change that is meant to change charts rewrites the copies:
-``UPDATE_CHART_FIXTURES=1 uv run pytest --import-mode=append pytest/test_chart_regression.py``, and
-the diff of the copies is the review of the change."""
+``UPDATE_CHART_FIXTURES=1 uv run --extra scoring pytest --import-mode=append pytest/test_chart_regression.py``,
+and the diff of the copies is the review of the change."""
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -223,6 +224,11 @@ def _written(folder, work_folder):
 
 @pytest.mark.parametrize("case", CASES)
 def test_chart_is_unchanged(case, tmp_path, monkeypatch):
+    # Without ultrastar-score the refinement is skipped and some charts come out differently
+    if UPDATE and importlib.util.find_spec("ultrastar_score") is None:
+        pytest.fail("the copies are only rewritten with the scoring extra (uv run --extra scoring pytest ...): "
+                    "nothing was deleted or rewritten")
+    pytest.importorskip("ultrastar_score", reason="the charts need the scoring extra (uv sync --extra scoring)")
     written = _written(_convert_case(case, tmp_path, monkeypatch), tmp_path)
     expected = os.path.join(EXPECTED, case)
     assert any(name.endswith(".txt") for name in written), sorted(written)
