@@ -35,8 +35,10 @@ The refinement needs the `scoring` extra: without it some charts come out
 differently, so the test skips them, and rewriting them stops with an error
 before anything is deleted.
 
-The info file also holds the settings' defaults (models, thresholds): a change
-of a default shows up as a change of `expected/en_other_outputs`, on purpose
-(not of a setting that the test sets itself, as `check_synced_lyrics`).
+The info file also holds defaults of the settings (models, thresholds): a change
+of a default that is written there shows up as a change of
+`expected/en_other_outputs`, on purpose. Not covered are the settings that the
+test sets itself (as `check_synced_lyrics`) and those that the info file leaves
+out (as `ptakf_refit_min_note_ms` while the refit is off).
 The hyphenation dictionaries are not used (pyhyphen downloads them into the
 user's folder): `syllable_table` in `chart_clips.py` stands in for them.
